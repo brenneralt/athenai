@@ -29,17 +29,43 @@ A remuneração, a carreira e a localização são fatores relevantes, mas a est
 
 ---
 
-## 3. Arquitetura Tecnológica
+## 3. Arquitetura Tecnológica e Topologia Desacoplada
 
-| Camada | Tecnologias Selecionadas |
-|---|---|
-| **Frontend** | React, TypeScript, Vite, TailwindCSS (Interface web responsiva e enxuta) |
-| **Backend** | Python, FastAPI, Pydantic, SQLAlchemy, Alembic |
-| **Persistência Estruturada** | PostgreSQL com extensão `pgvector` (busca híbrida, lexical e vetorial) |
-| **Orquestração de Agentes** | LangGraph, fluxos determinísticos, contratos de ferramentas e checkpoints |
-| **Model Gateway** | Roteamento por tarefa, suporte a Google AI Studio (Free Tier), Groq e Ollama |
-| **Documentos & OCR** | PyMuPDF, Docling, python-docx, OCR modular sob demanda |
-| **Grafo e Exploração Humana** | Integração bidirecional com Obsidian (Markdown + Frontmatter YAML) |
+O AthenAI adota uma arquitetura **local-first com soberania do Core**, comunicando-se com clientes externos e runtimes de agentes via **Model Context Protocol (MCP)**:
+
+```
+[ Usuário ] ──► [ Telegram / WhatsApp / CLI ]
+                           │
+                           ▼
+               ┌────────────────────────┐
+               │   HERMES AGENT         │  ◄── Cliente MCP / Gateway conversacional
+               └───────────┬────────────┘
+                           │ Protocolo MCP (JSON-RPC)
+                           ▼
+        ┌──────────────────────────────────────┐
+        │         ATHENAI CORE                 │  ◄── Servidor MCP + Backend Soberano
+        │  • Perfil & Elegibilidade (Regras)   │
+        │  • Algoritmos de BKT & Roteamento    │
+        │  • PostgreSQL + pgvector             │
+        └──────────────────▲───────────────────┘
+                           │ REST / HTTP
+               ┌───────────┴────────────┐
+               │     ATHENAI WEB        │  ◄── Interface Web direta e soberana
+               └────────────────────────┘
+```
+
+| Camada | Tecnologias Selecionadas | Função Arquitetural |
+|---|---|---|
+| **AthenAI Core (Backend)** | Python, FastAPI, Pydantic, SQLAlchemy, Alembic | Regras de negócio, elegibilidade estrita, BKT, algoritmos determinísticos |
+| **Servidor MCP** | SDK Oficial MCP (Python) | Expõe ferramentas tipadas (`analisar_edital`, `consultar_perfil`) |
+| **Persistência Estruturada** | PostgreSQL com extensão `pgvector` | Fonte oficial única de evidências, histórico, tarefas e vetores |
+| **Interface Web Soberana** | React, TypeScript, Vite, TailwindCSS | Operação e visualização direta sem depender de agentes externos |
+| **Gateway & Agentes (Externo)** | Hermes Agent (Nous Research, MIT) | Cliente MCP, mensageria (Telegram/WhatsApp), agendamento e loops conversacionais |
+| **Exploração Humana & Grafo** | Obsidian (Markdown local + Frontmatter YAML) | Navegação visual do grafo de conhecimento e leitura humana |
+| **Documentos & OCR** | PyMuPDF, Docling, python-docx | Extração estruturada de editais e materiais de estudo |
+| **Modelos Cognitivos** | Google AI Studio (Free Tier), Groq, Ollama (1B-3B) | Interpretação profunda, síntese e tutoria sem custos de API |
+
+> Detalhes da decisão e critérios da Prova de Conceito (PoC) documentados em [`docs/decisions/ADR-001-hermes-agent-runtime-and-mcp-integration.md`](docs/decisions/ADR-001-hermes-agent-runtime-and-mcp-integration.md).
 
 ---
 
