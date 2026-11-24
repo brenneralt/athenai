@@ -1,0 +1,86 @@
+# PROJECT_STATUS — AthenAI
+
+> Formato: Apêndice E do `GEMINI.md`.
+
+## Sessão e fase
+
+- **Data da sessão:** 23/11/2026 — **Fase 0 (Fundação e diagnóstico) — concluída**, aguardando autorização do usuário para iniciar a Fase 1 (GEMINI 17).
+- **Data de congelamento de funcionalidades:** ⏳ não definida — depende da data da prova-alvo (GEMINI 3.4, pergunta 18.1).
+- **Teto semanal de horas de desenvolvimento:** ⏳ não definido (GEMINI 3.3, pergunta 18.2).
+
+## Concluído nesta sessão (com evidência)
+
+| Entrega | Evidência |
+|---|---|
+| Inspeção de ambiente | `uname`, `free -h`, `df -h`, `uv --version`, `python3 --version` — Linux Mint 22.3, i5-1235U, 7,5 GiB RAM (1,6 livres), 82 GB livres, Python 3.12.3, uv 0.13.7, Node 22.14, git 2.43, **sem Docker/Postgres** |
+| Código existente lido, nada alterado | `monitor_concursos.py` (255 linhas: 3 fontes, estado em JSON, alertas zenity/notify-send/som/navegador, **sem Telegram**, SSL sem verificação); Concursando/ConcursoQuestões (React+Vite+**Supabase**, 17.698 questões em JSON — diverge da "FastAPI+SQLite" citada na seção 2.1) |
+| Repositório localizado e clonado | `github.com/brenneralt/athenai` (2 commits, ADR-001 antigo da era v3.0) → clonado em `Documentos/Projeto Padrão/athenai`; clone antigo em `~/.gemini/antigravity/scratch/athenai` **não modificado** |
+| Avaliação de viabilidade | Ver "Problemas e riscos" abaixo |
+| Estrutura mínima (seção 7) | `src/athenai/__init__.py`, `tests/unit/`, `docs/decisions/`, `pyproject.toml`, `.python-version`, `.env.example`, `AGENTS.md`, `GEMINI.md` — só com conteúdo real, sem pastas vazias |
+| `GEMINI.md` | Cópia integral da especificação v4.0 congelada (961 linhas, seções 0–19 + apêndices A–F) |
+| `ARCHITECTURE.md`, `README.md` | Escritos e sincronizados com o que existe (README anterior era a especificação v3.0 e foi substituído) |
+| ADR-001 (atualizado) | [`ADR-001-orquestracao-e-mcp.md`](decisions/ADR-001-orquestracao-e-mcp.md) — funções simples na Fase 1; LangGraph/Hermes/MCP só com PoC; substitui o ADR-001 antigo (renomeado por `git mv`) |
+| ADR-002 | [`ADR-002-sqlite-vs-postgresql.md`](decisions/ADR-002-sqlite-vs-postgresql.md) — SQLite WAL+FTS5, gatilhos de migração medidos |
+| Ambiente + teste trivial | `uv sync` → `.venv` com Python 3.12.3 do sistema; **`uv run pytest -q` → 2 passed in 0.01s** (importação do pacote + FTS5 operacional) |
+
+## Em andamento
+
+- Nada. Fase 0 encerrada conforme GEMINI 17 (não implementar funcionalidades antes da autorização).
+
+## Pendente — plano da Fase 1 (tarefas de até 1 dia, ordem da seção 14.2)
+
+| # | Tarefa | Estimativa | Risco principal |
+|---|---|---|---|
+| 1a | Core: config, SQLite WAL+FTS5, SQLAlchemy/Alembic, `audit_log`, `llm_usage` | 1,5 dia | escopo de tabelas crescer além do necessário |
+| 1b | Model Gateway básico (provedor por tarefa, validação Pydantic, fallback, registro de tokens) sem chave de API | 1 dia | sem chave habilitada, só é testável com mock |
+| 2 | Entrevista de entrada (blocos A–G, uma pergunta por vez, retomável) + `profile_fact` com origem + metas + `availability_slot` | 2 dias | estado da conversa e retomada |
+| 3 | Cadastro manual de oportunidades + **envolver** `monitor_concursos.py` (não reescrever) + alerta Telegram | 1,5 dia | script mora em pasta de scratch do Antigravity (risco de limpeza) |
+| 4 | Importação de edital PDF (PyMuPDF) + Edital Analyzer com revisão humana lado a lado | 2 dias | sem chave de LLM, extração fica manual — definir caminho mínimo |
+| 5 | Eligibility Engine determinístico (4 estados, casos-limite com testes) | 1 dia | interpretação de requisitos ambíguos |
+| 6 | Disciplinas e conteúdos programáticos por cargo | 0,5 dia | digitação do conteúdo do IBGE 03/2026 |
+| 7 | Compatibilidade e ranking explicáveis (3 indicadores separados, pesos versionados) | 1,5 dia | misturar indicadores (proibido) e "chance" sem base |
+| 8 | Planejamento reverso + plano semanal (Apêndice D, funções puras com testes) | 1,5 dia | fórmulas precisam de ajuste realista |
+| 9 | Exportação de mão única para o Obsidian (idempotente, frontmatter + marcadores) | 1 dia | sobrescrever área do usuário (proibido) |
+| 10 | Diagnóstico de entrada | 0,5 dia | **depende de questões** — sem banco, adia para Fase 2 |
+
+**Total estimado: 13–15 dias úteis** dentro de um teto de 3 semanas corridas (GEMINI 3.3). Folga apertada: se faltar tempo, cortar de baixo para cima (10 → 9 → 8 …), nunca estendendo o prazo.
+
+## Testes executados
+
+- `uv run pytest -q` → **2 passed** (`test_pacote_importavel`, `test_sqlite_com_suporte_a_fts5`).
+- **Não cobertos:** tudo além do fumaça — entrevista, extração, elegibilidade, ranking, plano, exportação, monitor, segurança (não existe código).
+
+## Medições de RAM, CPU e tempo
+
+| Data | Métrica | Valor |
+|---|---|---|
+| 23/11/2026 | RAM livre / total | 1,6 GiB / 7,5 GiB |
+| 23/11/2026 | zram / swapfile | 4,5 GiB **100% usado** / 1,5 de 2 GiB |
+| 23/11/2026 | Disco livre | 82 GB |
+| 23/11/2026 | `uv sync` + `pytest` | < 2 s (tempo de parede) |
+
+## Problemas conhecidos e riscos
+
+1. **RAM no limite:** swap saturado; qualquer stack com serviço residente (Postgres, Docker, Ollama médio) pode congelar a máquina. Reforça ADR-002 e a regra de medir RAM em cada entrega pesada.
+2. **`monitor_concursos.py` em pasta de scratch** (`~/.gemini/antigravity/scratch/`): pode ser limpa por ferramenta de terceiros. Risco de perda do script. *Ação proposta: copiá-lo para o repositório na tarefa 3 da Fase 1 (não alterar o original).*
+3. **Divergência spec × realidade no banco de questões:** a seção 2.1 descreve "FastAPI + SQLite"; o projeto real é React+Vite+Supabase+JSON. Decisão (integrar/absorver/manter separado) é obrigatória antes da Fase 2 (seção 10.1) — pergunta 18.6.
+4. **Sem chave de LLM configurada:** sem ela, Edital Analyzer (tarefa 4) e professor exigem caminho manual/mock. Precisa ser resolvido na pergunta 18.7.
+5. **Tempo do usuário:** o próprio GEMINI 3.3 alerta que construir o AthenAI não pode consumir o tempo de estudo — o teto semanal (18.2) é o controle disso.
+6. **Fixtures:** há editais reais em `~/Downloads` (IBGE 03/2026 — Recenseador 12º Censo Agropecuário; IVS 12/2026 — IFPB Cajazeiras; PROEXC 02/2026; provas IGECAP/CPCON/Cesgranrio), mas a extração esperada precisa ser escrita com o usuário (seção 13).
+
+## Decisões tomadas
+
+- [ADR-001](decisions/ADR-001-orquestracao-e-mcp.md) — orquestração: funções simples na Fase 1; PoC com limiares para LangGraph/Hermes/MCP.
+- [ADR-002](decisions/ADR-002-sqlite-vs-postgresql.md) — SQLite WAL+FTS5 via SQLAlchemy/Alembic; gatilhos de migração medidos.
+- Decisão técnica reversível registrada: repositório de trabalho em `Documentos/Projeto Padrão/athenai` (clone novo do GitHub); clone antigo do scratch intocado. `.python-version` fixado em 3.12 para usar o Python do sistema (o `uv` havia baixado 3.14 gerenciado).
+
+## Esforço restante e time-box
+
+- **Fase 1:** 13–15 dias úteis estimados vs. teto de 3 semanas corridas — **em risco de folga zero**; cortes devem seguir a ordem inversa da 14.2.
+- Horas semanais de desenvolvimento: indefinidas (pergunta 18.2) — estimativas acima precisam ser recalibradas quando o usuário definir o teto.
+
+## Próxima tarefa recomendada
+
+1. Receber as respostas da **seção 18** (perguntas ao usuário).
+2. Receber **autorização para iniciar a Fase 1** (GEMINI 17).
+3. Começar pela **tarefa 1a** (core + banco + migrações + auditoria).
