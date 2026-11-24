@@ -37,6 +37,7 @@ storage/backups/*
 *.sqlite3
 *.db
 .cache/
+.pytest_cache/
 
 # IDE / Editor
 .vscode/
