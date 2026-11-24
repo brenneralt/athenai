@@ -4,9 +4,22 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23/11/2026 — **Fase 0 (Fundação e diagnóstico) — concluída**, aguardando autorização do usuário para iniciar a Fase 1 (GEMINI 17).
-- **Data de congelamento de funcionalidades:** ⏳ não definida — depende da data da prova-alvo (GEMINI 3.4, pergunta 18.1).
-- **Teto semanal de horas de desenvolvimento:** ⏳ não definido (GEMINI 3.3, pergunta 18.2).
+- **Data da sessão:** 23–24/11/2026 — **Fase 0 (Fundação e diagnóstico) — concluída**, aguardando autorização do usuário para iniciar a Fase 1 (GEMINI 17).
+- **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
+- **Teto semanal de horas de desenvolvimento:** **5 h/semana** (definido pelo usuário em 24/11/2026) → ver alerta de time-box abaixo.
+
+## Decisões do usuário (seção 18) — respondidas em 24/11/2026
+
+| # | Pergunta | Decisão |
+|---|---|---|
+| 1 | Data da prova-alvo | **IBGE 03/2026 (Recenseador)** — prova em **31/01/2027** (oficial, item 10.1/Anexo IV); inscrições 06–25/11/2026 |
+| 2 | Teto semanal de horas | **5 h/semana** |
+| 3 | SO principal | **Linux Mint** (este) — reforça SQLite (ADR-002) |
+| 4 | Cargos/órgãos iniciais | **Começar pelo edital IBGE 03/2026** |
+| 5 | Fixtures reais | **IBGE 03/2026**, com extração esperada escrita **junto com o usuário** |
+| 6 | Destino do Concursando | **Manter separado + importar por arquivo** → [ADR-003](decisions/ADR-003-banco-de-questoes-concursando.md) |
+| 7 | Provedores/dados externos | **Só conteúdo público + Gemini free tier** (registrado em `.env.example`) |
+| 8 | Cofre Obsidian + Telegram | Usuário vai informar vault e criar o bot — **pendente** (caminho, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`)
 
 ## Concluído nesta sessão (com evidência)
 
@@ -72,15 +85,19 @@
 
 - [ADR-001](decisions/ADR-001-orquestracao-e-mcp.md) — orquestração: funções simples na Fase 1; PoC com limiares para LangGraph/Hermes/MCP.
 - [ADR-002](decisions/ADR-002-sqlite-vs-postgresql.md) — SQLite WAL+FTS5 via SQLAlchemy/Alembic; gatilhos de migração medidos.
+- [ADR-003](decisions/ADR-003-banco-de-questoes-concursando.md) — Concursando mantido separado; importação por arquivo na Fase 2.
 - Decisão técnica reversível registrada: repositório de trabalho em `Documentos/Projeto Padrão/athenai` (clone novo do GitHub); clone antigo do scratch intocado. `.python-version` fixado em 3.12 para usar o Python do sistema (o `uv` havia baixado 3.14 gerenciado).
 
 ## Esforço restante e time-box
 
-- **Fase 1:** 13–15 dias úteis estimados vs. teto de 3 semanas corridas — **em risco de folga zero**; cortes devem seguir a ordem inversa da 14.2.
-- Horas semanais de desenvolvimento: indefinidas (pergunta 18.2) — estimativas acima precisam ser recalibradas quando o usuário definir o teto.
+- **ALERTA DE TIME-BOX (GEMINI 3.3):** com **5 h/semana** e teto de 3 semanas corridas, a Fase 1 dispõe de **≈15 h**, enquanto o plano completo da seção 14.2 foi estimado em **13–15 dias úteis (≈52–75 h, a 4–5 h/dia líquido)**.
+- **Plano de corte pela ordem inversa da 14.2 (não estendendo o prazo):** com 15 h, entregar **tarefa 1a** (core + SQLite + migrações + auditoria, ≈8 h) e **tarefa 1b** (Model Gateway básico, ≈4 h), iniciando a **tarefa 2** (entrevista) no tempo restante. As tarefas 2 completas até 10 ficam **pendentes de nova autorização** ao fim das 3 semanas — mudança de escopo/ordem ex aprovação do usuário (GEMINI 3.2).
+- Essa estimativa será recalibrada quando o usuário confirmar ou alterar o teto semanal.
+- Construir o AthenAI não pode consumir o tempo destinado a estudar (GEMINI 3.3).
 
 ## Próxima tarefa recomendada
 
-1. Receber as respostas da **seção 18** (perguntas ao usuário).
-2. Receber **autorização para iniciar a Fase 1** (GEMINI 17).
-3. Começar pela **tarefa 1a** (core + banco + migrações + auditoria).
+1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos).
+2. Receber os valores pendentes da seção 18: caminho do cofre do Obsidian, `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`, `GEMINI_API_KEY` (em `.env`, fora do Git).
+3. Receber **autorização para iniciar a Fase 1** (GEMINI 17) e confirmação do plano de corte acima.
+4. Começar pela **tarefa 1a** (core + banco + migrações + auditoria).
