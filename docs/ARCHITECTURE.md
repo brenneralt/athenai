@@ -37,7 +37,8 @@ Estrutura alvo (GEMINI 7) com o que **existe hoje**:
 ```text
 athenai/
 ├── src/athenai/            # ✅ esqueleto (Fase 0) — módulos entram por fase:
-│   ├── core/               # ⬜ config, banco, modelos base, auditoria, permissões (F1)
+│   ├── core/               # ✅ config, SQLite WAL+FK (ADR-002), models (audit_log,
+│   │                       #    llm_usage), auditoria, backup com rotação (F1, tarefa 1a)
 │   ├── interview/          # ⬜ entrevista e check-ins (F1)
 │   ├── profile/            # ⬜ perfil e fatos com origem (F1)
 │   ├── contests/           # ⬜ monitor, editais, elegibilidade, ranking (F1)
@@ -46,15 +47,17 @@ athenai/
 │   ├── teaching/           # ⬜ professor (F4)
 │   ├── knowledge/          # ⬜ ingestão documental (F3)
 │   ├── vault/              # ⬜ exportação Obsidian (F1)
-│   └── llm/                # ⬜ Model Gateway (F1)
-├── api/                    # ⬜ FastAPI + Alembic (F1)
+│   └── llm/                # ⬜ Model Gateway (F1, tarefa 1b)
+├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── web/                    # ⬜ só com telas que justifiquem (ADR)
-├── tests/{unit,integration,fixtures}/  # ✅ unit com smoke test
-├── docs/decisions/         # ✅ ADR-001, ADR-002
-├── storage/                # ⬜ fora do Git: originais, processados, backups
+├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
+│   └── versions/           # ✅ 0001: cria audit_log e llm_usage
+├── tests/{unit,integration,fixtures}/  # ✅ 14 testes (config, backup, auditoria, migração)
+├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003
+├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
 ├── AGENTS.md               # ✅ ponteiro para GEMINI.md
-├── pyproject.toml          # ✅ projeto uv (deps de runtime vazias na Fase 0)
+├── pyproject.toml          # ✅ projeto uv (SQLAlchemy 2.1.9 + Alembic 1.20.1)
 ├── .python-version         # ✅ 3.12 (Python do sistema)
 ├── .env.example            # ✅ chaves provisionais
 └── README.md               # ✅
@@ -95,6 +98,8 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 
 ## 8. Estado atual vs. previsto
 
-- **Existe:** documentação, decisões (ADR-001/002), pacote Python importável, 2 testes de fumaça passando.
-- **Código externo a integrar (não modificado):** `monitor_concursos.py` (3 fontes, alertas locais, sem Telegram) em `~/.gemini/antigravity/scratch/`; projeto **Concursando/ConcursoQuestões** (React+Vite+Supabase, 17.698 questões em JSON) — destino a decidir por ADR antes da Fase 2 (GEMINI 10.1).
-- **Nada mais existe.** Não há API, banco, entrevista, monitor embutido nem exportação para o Obsidian até aqui.
+- **Existe (Fase 1, tarefa 1a — 25/11/2026):** `core/` com `Settings` (ambiente + `.env` sem dependência externa), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage` (GEMINI 8), `registrar_auditoria` determinística, backup do banco com a API do SQLite e rotação de 10 arquivos; Alembic com migração `0001` e **backup automático antes de qualquer migração de escrita** (comandos de leitura não geram backup). 14 testes passando.
+- **Decisão registrada:** FastAPI (`api/`) adiado até haver consumidor real — a Fase 1 começa por CLI; regra reversível, sem ADR (biblioteca/estrutura, GEMINI 3.2).
+- **Próximo (tarefa 1b):** Model Gateway básico em `src/athenai/llm/` — seleção de provedor por tarefa, validação Pydantic, fallback, registro em `llm_usage`.
+- **Código externo a integrar (não modificado):** `monitor_concursos.py` (3 fontes, alertas locais, sem Telegram) em `~/.gemini/antigravity/scratch/`; projeto **Concursando/ConcursoQuestões** (React+Vite+Supabase, 17.698 questões em JSON) — mantido separado, importação por arquivo (ADR-003).
+- **Ainda não existe:** API, entrevista, monitor embutido, extração de edital, elegibilidade, ranking, plano e exportação para o Obsidian.

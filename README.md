@@ -9,7 +9,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase | Estado |
 |---|---|
 | Fase 0 — Fundação e diagnóstico | ✅ concluída (23/11/2026) |
-| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | ⬜ aguardando autorização do usuário |
+| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | 🚧 em andamento — tarefa 1a ✅, próxima: 1b (Model Gateway) |
 | Fases 2–4 (questões, knowledge, professor) | ⬜ não iniciadas |
 
 Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.
@@ -20,25 +20,29 @@ Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STAT
 - [`AGENTS.md`](AGENTS.md) — ponteiro para o arquivo acima.
 - ADRs: [`docs/decisions/`](docs/decisions/) — ADR-001 (orquestração/MCP), ADR-002 (SQLite vs PostgreSQL).
 
-## Como rodar (Fase 0)
+## Como rodar
 
 Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disponíveis nesta máquina).
 
 ```bash
-uv sync          # cria .venv e instala dependências de teste
-uv run pytest    # testes: 2 passed
+uv sync                    # cria .venv e instala dependências
+uv run pytest              # testes: 14 passed
+uv run alembic upgrade head   # aplica as migrações (backup automático antes)
+uv run alembic current     # mostra a revisão aplicada
 ```
 
-Não há aplicação executável ainda — a Fase 0 só estabeleceu fundação verificável.
+Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
+Ainda não há aplicação executável: a Fase 1 está em andamento (tarefa 1a concluída).
 
 ## Estrutura
 
 ```text
-src/athenai/     # pacote único (módulos por fase: core, interview, profile, contests, planning, ...)
-api/             # FastAPI — entra na Fase 1
-tests/           # unit/ (✅), integration/, fixtures/ (editais reais)
-docs/decisions/  # ADRs
-storage/         # fora do Git: banco, originais, backups
+src/athenai/     # pacote único (core/ ✅; interview, profile, contests, planning, ... por fase)
+migrations/      # Alembic — migração 0001 aplicada (backup automático antes)
+api/             # FastAPI — adiado até haver consumidor
+tests/           # unit/ ✅ e integration/ ✅ (14 testes); fixtures/ (editais reais, F1 tarefa 4)
+docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões)
+storage/         # fora do Git: athenai.db + backups/ (rotação)
 GEMINI.md        # especificação mestra congelada
 ```
 
