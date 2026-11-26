@@ -47,12 +47,13 @@ athenai/
 │   ├── teaching/           # ⬜ professor (F4)
 │   ├── knowledge/          # ⬜ ingestão documental (F3)
 │   ├── vault/              # ⬜ exportação Obsidian (F1)
-│   └── llm/                # ⬜ Model Gateway (F1, tarefa 1b)
+│   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
+│                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── web/                    # ⬜ só com telas que justifiquem (ADR)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
 │   └── versions/           # ✅ 0001: cria audit_log e llm_usage
-├── tests/{unit,integration,fixtures}/  # ✅ 14 testes (config, backup, auditoria, migração)
+├── tests/{unit,integration,fixtures}/  # ✅ 28 testes (config, backup, auditoria, migração, gateway)
 ├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003
 ├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
@@ -98,8 +99,9 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 
 ## 8. Estado atual vs. previsto
 
-- **Existe (Fase 1, tarefa 1a — 25/11/2026):** `core/` com `Settings` (ambiente + `.env` sem dependência externa), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage` (GEMINI 8), `registrar_auditoria` determinística, backup do banco com a API do SQLite e rotação de 10 arquivos; Alembic com migração `0001` e **backup automático antes de qualquer migração de escrita** (comandos de leitura não geram backup). 14 testes passando.
+- **Existe (Fase 1, tarefas 1a + 1b — 25/11/2026):** `core/` com `Settings` (ambiente + `.env` sem dependência externa), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage` (GEMINI 8), `registrar_auditoria` determinística, backup do banco com a API do SQLite e rotação de 10 arquivos; Alembic com migração `0001` e **backup automático antes de qualquer migração de escrita** (comandos de leitura não geram backup). `llm/` com **Model Gateway**: seleção de provedor por tarefa, fallback, `ErroIndisponibilidade`, validação Pydantic com 1 nova tentativa limitada, registro de uso em `llm_usage` e adaptador Gemini via REST (stdlib). **28 testes passando**.
 - **Decisão registrada:** FastAPI (`api/`) adiado até haver consumidor real — a Fase 1 começa por CLI; regra reversível, sem ADR (biblioteca/estrutura, GEMINI 3.2).
-- **Próximo (tarefa 1b):** Model Gateway básico em `src/athenai/llm/` — seleção de provedor por tarefa, validação Pydantic, fallback, registro em `llm_usage`.
+- **Pendência de validação (GEMINI 6.2):** chamada real ao Gemini com `GEMINI_API_KEY`; confirmar modelo (`ATHENAI_GEMINI_MODELO`, ajustável no `.env`) e limites do free tier antes de depender deles.
+- **Próximo (tarefa 2, sujeito ao time-box):** entrevista de entrada com blocos A–G, estado salvo por resposta, `profile_fact` com origem declarada, metas e `availability_slot`.
 - **Código externo a integrar (não modificado):** `monitor_concursos.py` (3 fontes, alertas locais, sem Telegram) em `~/.gemini/antigravity/scratch/`; projeto **Concursando/ConcursoQuestões** (React+Vite+Supabase, 17.698 questões em JSON) — mantido separado, importação por arquivo (ADR-003).
 - **Ainda não existe:** API, entrevista, monitor embutido, extração de edital, elegibilidade, ranking, plano e exportação para o Obsidian.

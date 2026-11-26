@@ -38,14 +38,14 @@
 
 ## Em andamento
 
-- Nada parado: tarefa 1a concluída; próxima é a 1b (ver plano abaixo).
+- Nada parado: tarefas 1a e 1b concluídas; próxima é a 2 (entrevista), sujeita ao time-box — ver plano abaixo.
 
 ## Fase 1 — progresso (GEMINI 14.2)
 
 | Tarefa | Estado | Evidência |
 |---|---|---|
 | **1a** Core: config, SQLite WAL+FK, SQLAlchemy/Alembic, `audit_log`, `llm_usage`, auditoria, backup | ✅ **concluída em 25/11/2026** | `uv run pytest -q` → **14 passed**; `uv run alembic current` → `dc21a3a4054d (head)`; `PRAGMA journal_mode=wal`, `foreign_keys=1`; tabelas `audit_log`/`llm_usage` criadas pela migração `0001`; backup pré-migração com rotação (teste de integração falhava antes da correção — evidência de teste real) |
-| **1b** Model Gateway básico (provedor por tarefa, Pydantic, fallback, `llm_usage`) | ⬜ **próxima** | requer `GEMINI_API_KEY` (pendente do usuário) ou mock testável |
+| **1b** Model Gateway básico (provedor por tarefa, Pydantic, fallback, `llm_usage`) | ✅ **concluída em 25/11/2026** | `uv run pytest -q` → **28 passed**; gateway com fallback, `ErroIndisponibilidade`, validação Pydantic com 1 nova tentativa limitada, registro de uso em `llm_usage`; adaptador Gemini via REST stdlib (sem dependência nova além de pydantic 2.14.4); **pendente: validar com `GEMINI_API_KEY` real** — JSON, saída estruturada e limites do free tier (6.2) |
 | 2 Entrevista + perfil + metas + disponibilidade | ⬜ | |
 | 3 Oportunidades + monitor envolvido + Telegram | ⬜ | |
 | 4 Importação de edital + Edital Analyzer + revisão humana | ⬜ | fixture: IBGE 03/2026 |
@@ -61,7 +61,7 @@
 | # | Tarefa | Estimativa | Risco principal |
 |---|---|---|---|
 | 1a | Core: config, SQLite WAL+FTS5, SQLAlchemy/Alembic, `audit_log`, `llm_usage` | ✅ **feita (25/11/2026)** | — |
-| 1b | Model Gateway básico (provedor por tarefa, validação Pydantic, fallback, registro de tokens) sem chave de API | 1 dia | sem chave habilitada, só é testável com mock |
+| 1b | Model Gateway básico (provedor por tarefa, validação Pydantic, fallback, registro de tokens) | ✅ **feita (25/11/2026)** | — |
 | 2 | Entrevista de entrada (blocos A–G, uma pergunta por vez, retomável) + `profile_fact` com origem + metas + `availability_slot` | 2 dias | estado da conversa e retomada |
 | 3 | Cadastro manual de oportunidades + **envolver** `monitor_concursos.py` (não reescrever) + alerta Telegram | 1,5 dia | script mora em pasta de scratch do Antigravity (risco de limpeza) |
 | 4 | Importação de edital PDF (PyMuPDF) + Edital Analyzer com revisão humana lado a lado | 2 dias | sem chave de LLM, extração fica manual — definir caminho mínimo |
@@ -76,14 +76,15 @@
 
 ## Testes executados
 
-- **Fase 1 (25/11/2026): `uv run pytest -q` → 14 passed in ~0,4 s:**
+- **Fase 1 (25/11/2026): `uv run pytest -q` → 28 passed in ~0,8 s:**
   - `tests/unit/test_config.py` (4): leitor de `.env` sem sobrescrever o ambiente, settings padrão e customizados;
   - `tests/unit/test_backup.py` (3): sem banco → `None`, preservação de conteúdo, rotação;
   - `tests/unit/test_audit.py` (3): PRAGMAs WAL/FK, persistência completa do `audit_log`, gravação visível por conexão externa;
   - `tests/integration/test_migracao.py` (2): `alembic upgrade` real cria tabelas com WAL+FTS5 e backup é gerado antes da migração de escrita;
+  - `tests/unit/test_llm_gateway.py` (14): fallback entre provedores, indisponibilidade, rota default, validação Pydantic com tentativa limitada, remoção de cercas, chave ausente, parsing do payload Gemini, bloqueio de prompt e gravação em `llm_usage`;
   - `tests/unit/test_smoke.py` (2): importação do pacote e FTS5.
-- Evidências de correção durante a entrega (teste pegou defeito real): engine do Alembic pulava as PRAGMAs (WAL não era aplicado) e o diretório `storage/` inexistente quebrava `upgrade` — ambos corrigidos e re-testados.
-- **Não cobertos:** entrevista, extração de edital, elegibilidade, ranking, plano, exportação, monitor, Model Gateway (ainda não existem).
+- Evidências de correção durante a entrega (testes pegaram defeitos reais): engine do Alembic pulava as PRAGMAs (WAL não era aplicado), `storage/` inexistente quebrava `upgrade`, `rotas={}` era confundido com `None` e recebia rotas padrão — todos corrigidos e re-testados.
+- **Não cobertos:** entrevista, extração de edital, elegibilidade, ranking, plano, exportação, monitor (ainda não existem) e **chamada real ao Gemini** (sem chave no ambiente).
 
 ## Medições de RAM, CPU e tempo
 
@@ -93,9 +94,9 @@
 | 23/11/2026 | zram / swapfile | 4,5 GiB **100% usado** / 1,5 de 2 GiB |
 | 23/11/2026 | Disco livre | 82 GB |
 | 23/11/2026 | `uv sync` + `pytest` | < 2 s (tempo de parede) |
-| 25/11/2026 | `uv run pytest -q` (14 testes) | 0,4–1,2 s |
+| 25/11/2026 | `uv run pytest -q` (28 testes) | 0,8 s |
 | 25/11/2026 | Banco real `storage/athenai.db` | 20 KB, WAL confirmado |
-| 25/11/2026 | Dependências novas (justificadas na GEMINI 6.1) | sqlalchemy 2.1.9, alembic 1.20.1 (+ mako, markupsafe, typing-extensions) |
+| 25/11/2026 | Dependências novas (justificadas na GEMINI 6.1) | sqlalchemy 2.1.9, alembic 1.20.1, pydantic 2.14.4 (+ transitivas) |
 
 ## Problemas conhecidos e riscos
 
@@ -115,13 +116,19 @@
 
 ## Esforço restante e time-box
 
-- **ALERTA DE TIME-BOX (GEMINI 3.3):** com **5 h/semana** e teto de 3 semanas corridas, a Fase 1 dispõe de **≈15 h**, enquanto o plano completo da seção 14.2 foi estimado em **13–15 dias úteis (≈52–75 h, a 4–5 h/dia líquido)**.
-- **Plano de corte pela ordem inversa da 14.2 (não estendendo o prazo):** com 15 h, entregar **tarefa 1a** (core + SQLite + migrações + auditoria, ≈8 h) e **tarefa 1b** (Model Gateway básico, ≈4 h), iniciando a **tarefa 2** (entrevista) no tempo restante. As tarefas 2 completas até 10 ficam **pendentes de nova autorização** ao fim das 3 semanas — mudança de escopo/ordem ex aprovação do usuário (GEMINI 3.2).
-- Essa estimativa será recalibrada quando o usuário confirmar ou alterar o teto semanal.
+- **ALERTA DE TIME-BOX (GEMINI 3.3):** com **5 h/semana** e teto de 3 semanas corridas, a Fase 1 dispõe de **≈15 h**.
+- **Consumido até aqui (estimativas das tarefas):** 1a ≈ 8 h + 1b ≈ 4 h = **≈12 h de 15 h** → **restam ≈3 h**.
+- **Consequência:** a tarefa 2 (entrevista + perfil, estimada em ≈8 h) **não cabe** no restante do teto. Pela regra de corte (ordem inversa da 14.2), as tarefas 3–10 já ficam de fora; agora a decisão é do usuário (GEMINI 3.2 — mudança de escopo ex aprovação):
+  - **(a)** aumentar o teto semanal (ex.: 10 h/semana → 30 h na janela, cabe a Fase 1 quase completa);
+  - **(b)** aceitar a Fase 1 parcial (1a+1b+parte da 2) e revisar ordem/escopo depois do teto;
+  - **(c)** manter 5 h e entregar só o essencial da tarefa 2 na janela.
+- Janela da Fase 1: autorizada em 25/11/2026 → teto em ~16/12/2026; **congelamento de funcionalidades em 20/12/2026**.
 - Construir o AthenAI não pode consumir o tempo destinado a estudar (GEMINI 3.3).
 
 ## Próxima tarefa recomendada
 
 1. ⚠️ **URGENTE (hoje, 25/11):** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerram hoje** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos).
-2. Receber os valores pendentes da seção 18: caminho do cofre do Obsidian, `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`, `GEMINI_API_KEY` (em `.env`, fora do Git).
-3. **Tarefa 1b:** Model Gateway básico em `src/athenai/llm/` (seleção de provedor por tarefa, validação Pydantic com nova tentativa limitada, fallback, registro em `llm_usage`) — testável com mock enquanto a chave não chega.
+2. **Decidir o time-box** (opções a/b/c acima): restam ≈3 h do teto de 15 h e a tarefa 2 leva ≈8 h.
+3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
+4. Receber os valores pendentes: caminho do cofre do Obsidian, `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`.
+5. **Tarefa 2** (quando autorizada): entrevista de entrada bloco A–G com estado salvo por resposta, `profile_fact` com origem "declarado", metas e `availability_slot`.

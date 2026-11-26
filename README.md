@@ -9,7 +9,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase | Estado |
 |---|---|
 | Fase 0 — Fundação e diagnóstico | ✅ concluída (23/11/2026) |
-| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | 🚧 em andamento — tarefa 1a ✅, próxima: 1b (Model Gateway) |
+| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | 🚧 em andamento — tarefas 1a ✅ e 1b ✅; próxima: 2 (entrevista), sujeita ao time-box |
 | Fases 2–4 (questões, knowledge, professor) | ⬜ não iniciadas |
 
 Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.
@@ -26,7 +26,7 @@ Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disp
 
 ```bash
 uv sync                    # cria .venv e instala dependências
-uv run pytest              # testes: 14 passed
+uv run pytest              # testes: 28 passed
 uv run alembic upgrade head   # aplica as migrações (backup automático antes)
 uv run alembic current     # mostra a revisão aplicada
 ```
@@ -40,7 +40,7 @@ Ainda não há aplicação executável: a Fase 1 está em andamento (tarefa 1a c
 src/athenai/     # pacote único (core/ ✅; interview, profile, contests, planning, ... por fase)
 migrations/      # Alembic — migração 0001 aplicada (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
-tests/           # unit/ ✅ e integration/ ✅ (14 testes); fixtures/ (editais reais, F1 tarefa 4)
+tests/           # unit/ ✅ e integration/ ✅ (28 testes); fixtures/ (editais reais, F1 tarefa 4)
 docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões)
 storage/         # fora do Git: athenai.db + backups/ (rotação)
 GEMINI.md        # especificação mestra congelada
