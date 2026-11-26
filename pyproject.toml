@@ -5,7 +5,10 @@ description = "Mentor de estudos local-first para concursos públicos (AthenAI)"
 requires-python = ">=3.12"
 # Dependências de runtime: vazias de propósito na Fase 0.
 # FastAPI/Pydantic/SQLAlchemy entram na Fase 1, item 1, com justificativa (GEMINI.md 16.5).
-dependencies = []
+dependencies = [
+    "alembic>=1.20.1",
+    "sqlalchemy>=2.1.9",
+]
 
 [dependency-groups]
 dev = [
