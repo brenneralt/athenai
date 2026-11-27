@@ -1,0 +1,65 @@
+"""Contest Intelligence: oportunidades, monitor envolvido e alertas (GEMINI 9.1)."""
+
+from athenai.contests.monitor import (
+    ErroMonitor,
+    Falha,
+    Novidade,
+    ResultadoVerificacao,
+    baseline_padrao,
+    carregar_monitor,
+    caminho_padrao_monitor,
+    formatar_alerta,
+    proxima_situacao,
+    tem_retificacao,
+    verificar_uma_vez,
+)
+from athenai.contests.models import (
+    FONTES_SERIAS,
+    SITUACOES,
+    TIPOS_FONTE,
+    Opportunity,
+    OpportunitySource,
+    OpportunityUpdate,
+)
+from athenai.contests.servicos import (
+    ErroOportunidade,
+    buscar_por_orgao,
+    cadastrar_oportunidade,
+    listar_oportunidades,
+    mudar_situacao,
+    registrar_falha_coleta,
+    registrar_fonte,
+    registrar_retificacao,
+)
+from athenai.contests.telegram import ErroTelegram, configurado, enviar_alerta
+
+__all__ = [
+    "ErroMonitor",
+    "ErroOportunidade",
+    "ErroTelegram",
+    "Falha",
+    "FONTES_SERIAS",
+    "Novidade",
+    "Opportunity",
+    "OpportunitySource",
+    "OpportunityUpdate",
+    "ResultadoVerificacao",
+    "SITUACOES",
+    "TIPOS_FONTE",
+    "baseline_padrao",
+    "buscar_por_orgao",
+    "cadastrar_oportunidade",
+    "carregar_monitor",
+    "caminho_padrao_monitor",
+    "configurado",
+    "enviar_alerta",
+    "formatar_alerta",
+    "listar_oportunidades",
+    "mudar_situacao",
+    "proxima_situacao",
+    "registrar_falha_coleta",
+    "registrar_fonte",
+    "registrar_retificacao",
+    "tem_retificacao",
+    "verificar_uma_vez",
+]
