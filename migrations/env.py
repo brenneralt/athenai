@@ -19,6 +19,8 @@ from athenai.core.backup import criar_backup  # noqa: E402
 from athenai.core.config import Settings  # noqa: E402
 from athenai.core.database import Base, make_engine  # noqa: E402
 import athenai.core.models  # noqa: E402,F401  # registra as tabelas no metadata
+import athenai.interview.models  # noqa: E402,F401
+import athenai.profile.models  # noqa: E402,F401
 
 config = context.config
 
