@@ -18,7 +18,7 @@ Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STAT
 
 - **[`GEMINI.md`](GEMINI.md)** — Especificação Mestra v4.0 (versão congelada). Lido no início de toda sessão; seções 0–4, 12, 16 e 17 são permanentes; mudanças só por ADR (seção 3).
 - [`AGENTS.md`](AGENTS.md) — ponteiro para o arquivo acima.
-- ADRs: [`docs/decisions/`](docs/decisions/) — ADR-001 (orquestração/MCP), ADR-002 (SQLite vs PostgreSQL).
+- ADRs: [`docs/decisions/`](docs/decisions/) — ADR-001 (orquestração/MCP), ADR-002 (SQLite vs PostgreSQL), ADR-003 (banco de questões) e [ADR-004 — AthenAI Model Intelligence (AMI)](docs/decisions/ADR-004-athenai-model-intelligence.md), proposta futura ainda não implementada.
 
 ## Como rodar
 
@@ -33,7 +33,7 @@ uv run athenai entrevista  # entrevista de entrada (blocos A–G, retomável)
 ```
 
 Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
-Aplicação executável atual: `uv run athenai entrevista` (Fase 1, tarefa 2 concluída).
+Aplicação executável atual: `uv run athenai entrevista` (Fase 1, tarefa 2 concluída). O Model Gateway básico já existe; o AMI é uma evolução futura documentada no ADR-004 e não integra o escopo de implementação atual.
 
 ## Estrutura
 
