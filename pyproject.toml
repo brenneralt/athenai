@@ -11,6 +11,9 @@ dependencies = [
     "sqlalchemy>=2.1.9",
 ]
 
+[project.scripts]
+athenai = "athenai.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
