@@ -107,3 +107,14 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Próximo (tarefa 3):** cadastro manual de oportunidades + envolver `monitor_concursos.py` (copiar sem alterar o original) + alertas Telegram (requer `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`).
 - **Código externo a integrar (não modificado):** `monitor_concursos.py` (3 fontes, alertas locais, sem Telegram) em `~/.gemini/antigravity/scratch/`; projeto **Concursando/ConcursoQuestões** (React+Vite+Supabase, 17.698 questões em JSON) — mantido separado, importação por arquivo (ADR-003).
 - **Ainda não existe:** API, monitor embutido, extração de edital, elegibilidade, ranking, plano e exportação para o Obsidian.
+
+## 9. Experiência e interface futura
+
+As diretrizes preliminares de experiência e linguagem visual estão registradas no [ADR-005](decisions/ADR-005-diretrizes-de-experiencia-visual.md). Elas orientam futuras decisões de UX, mas **não representam uma interface já existente nem autorizam implementar frontend**.
+
+A proposta considera navegação por áreas, espaço central de trabalho, contexto opcional e acesso consistente ao assistente. A escolha entre um ambiente de trabalho pessoal, uma experiência conversacional ou uma composição híbrida permanece em aberto até prototipagem e validação. Tema, paleta e componentes também são hipóteses revisáveis.
+
+A organização futura do AMI em Visão geral, Model Registry, Routing Intelligence, Performance & Evaluation e Policies & Governance é apenas referência de navegação; o subsistema continua no backlog conforme ADR-004. O Obsidian permanece camada complementar de exploração do grafo, sem substituir o banco estruturado.
+
+**Restrições:** não adicionar React/Vite/Tailwind, páginas, componentes, módulos vazios ou serviços residentes por causa deste ADR. A CLI e a Fase 1 permanecem inalteradas. A interface só entra no roadmap quando uma tarefa real justificar seu custo.
+
