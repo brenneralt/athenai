@@ -18,7 +18,7 @@ Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STAT
 
 - **[`GEMINI.md`](GEMINI.md)** — Especificação Mestra v4.0 (versão congelada). Lido no início de toda sessão; seções 0–4, 12, 16 e 17 são permanentes; mudanças só por ADR (seção 3).
 - [`AGENTS.md`](AGENTS.md) — ponteiro para o arquivo acima.
-- ADRs: [`docs/decisions/`](docs/decisions/) — ADR-001 (orquestração/MCP), ADR-002 (SQLite vs PostgreSQL), ADR-003 (banco de questões) e [ADR-004 — AthenAI Model Intelligence (AMI)](docs/decisions/ADR-004-athenai-model-intelligence.md), proposta futura ainda não implementada.
+- ADRs: [`docs/decisions/`](docs/decisions/) — ADR-001 (orquestração/MCP), ADR-002 (SQLite vs PostgreSQL), ADR-003 (banco de questões) [ADR-004 — AthenAI Model Intelligence (AMI)](docs/decisions/ADR-004-athenai-model-intelligence.md), proposta futura ainda não implementada, e [ADR-005 — Diretrizes de experiência e linguagem visual](docs/decisions/ADR-005-diretrizes-de-experiencia-visual.md), diretrizes preliminares sem autorização para implementar frontend.
 
 ## Como rodar
 
