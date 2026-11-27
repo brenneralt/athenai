@@ -9,7 +9,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase | Estado |
 |---|---|
 | Fase 0 — Fundação e diagnóstico | ✅ concluída (23/11/2026) |
-| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | 🚧 em andamento — tarefas 1a ✅, 1b ✅ e 2 ✅; próxima: 3 (oportunidades + monitor) |
+| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | 🚧 em andamento — tarefas 1a ✅, 1b ✅, 2 ✅ e 3 ✅; próxima: 4 (edital + Edital Analyzer), **pendente de nova autorização de time-box** |
 | Fases 2–4 (questões, knowledge, professor) | ⬜ não iniciadas |
 
 Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.
@@ -26,25 +26,28 @@ Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disp
 
 ```bash
 uv sync                    # cria .venv e instala dependências
-uv run pytest              # testes: 55 passed
+uv run pytest              # testes: 86 passed
 uv run alembic upgrade head   # aplica as migrações (backup automático antes)
 uv run alembic current     # mostra a revisão aplicada
 uv run athenai entrevista  # entrevista de entrada (blocos A–G, retomável)
+uv run athenai oportunidade lista   # oportunidades cadastradas
+uv run athenai monitor     # verificação única do monitor (alerta terminal/Telegram)
 ```
 
 Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
-Aplicação executável atual: `uv run athenai entrevista` (Fase 1, tarefa 2 concluída). O Model Gateway básico já existe; o AMI é uma evolução futura documentada no ADR-004 e não integra o escopo de implementação atual.
+Aplicações executáveis atuais (Fase 1): `athenai entrevista` (tarefa 2), `athenai oportunidade` e `athenai monitor` (tarefa 3 — alertas Telegram só com `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` no `.env`). O Model Gateway básico já existe; o AMI é uma evolução futura documentada no ADR-004 e não integra o escopo de implementação atual.
 
 ## Estrutura
 
 ```text
-src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅; contests, planning, ... por fase)
-cli.py           # CLI: `athenai entrevista` (terminal conversacional, Fase 1)
-migrations/      # Alembic — migrações 0001 e 0002 aplicadas (backup automático antes)
+src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅, contests ✅; planning, ... por fase)
+cli.py           # CLI: `athenai entrevista|oportunidade|monitor` (terminal, Fase 1)
+scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
+migrations/      # Alembic — migrações 0001–0003 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
-tests/           # unit/ ✅ e integration/ ✅ (55 testes); fixtures/ (editais reais, F1 tarefa 4)
+tests/           # unit/ ✅ e integration/ ✅ (86 testes); fixtures/ (editais reais, F1 tarefa 4)
 docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões)
-storage/         # fora do Git: athenai.db + backups/ (rotação)
+storage/         # fora do Git: athenai.db + backups/ (rotação) + monitor_state.json
 GEMINI.md        # especificação mestra congelada
 ```
 
@@ -59,4 +62,4 @@ Alvo: Intel i5-1235U, 8 GB RAM, SSD ~256 GB. Banco em SQLite (WAL + FTS5, ADR-00
 | `GEMINI.md` | Especificação Mestra v4.0 (fonte normativa) |
 | `docs/ARCHITECTURE.md` | Arquitetura, stack e fluxo de dados |
 | `docs/PROJECT_STATUS.md` | Status da sessão, testes, medições, plano da Fase 1 |
-| `docs/decisions/` | ADR-001, ADR-002 |
+| `docs/decisions/` | ADR-001, ADR-002, ADR-003 |

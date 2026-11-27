@@ -39,6 +39,11 @@ storage/backups/*
 .cache/
 .pytest_cache/
 
+# Monitor reaproveitado (estado/gerados pela execução do script)
+storage/monitor_state.json
+scripts/concursos_state.json
+scripts/monitor_concursos.log
+
 # IDE / Editor
 .vscode/
 .idea/
