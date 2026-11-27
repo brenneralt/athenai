@@ -3,6 +3,10 @@
 Comandos:
 - `athenai entrevista` — entrevista de entrada (blocos A–G), uma pergunta
   por vez; estado salvo a cada resposta (pode interromper e retomar).
+- `athenai oportunidade add|lista|mudar` — cadastro manual e acompanhamento
+  de oportunidades (GEMINI 9.1).
+- `athenai monitor` — verificação única do monitor envolvido (script original
+  em `scripts/`, não modificado) com alerta em terminal e Telegram.
 
 Entrada/saída são injetáveis (`ler`/`escrever`) para teste determinístico.
 """
@@ -10,8 +14,12 @@ Entrada/saída são injetáveis (`ler`/`escrever`) para teste determinístico.
 from __future__ import annotations
 
 import argparse
+import time
 from collections.abc import Callable
 
+from athenai.contests import monitor as mod_monitor
+from athenai.contests import servicos, telegram
+from athenai.contests.models import SITUACOES, Opportunity
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
 from athenai.interview.catalogo import NOMES_BLOCOS
@@ -99,16 +107,192 @@ def cmd_entrevista(
     return 0
 
 
+def _sessao():
+    """Fábrica de sessão a partir das Settings do ambiente."""
+    settings = Settings.from_env()
+    engine = make_engine(settings.db_path)
+    return make_session_factory(engine)
+
+
+# ---------- oportunidades (GEMINI 9.1) ----------
+
+
+def cmd_oportunidade_add(
+    args, escrever: Callable[[str], None] = print
+) -> int:
+    Sessao = _sessao()
+    with Sessao() as db:
+        try:
+            op = servicos.cadastrar_oportunidade(
+                db,
+                orgao=args.orgao,
+                localidade=args.localidade,
+                situacao=args.situacao,
+                cargo=args.cargo,
+                banca=args.banca,
+            )
+            db.commit()
+        except servicos.ErroOportunidade as erro:
+            escrever(f"Erro: {erro}")
+            return 2
+        escrever(f"Oportunidade #{op.id} cadastrada: {op.orgao} — {op.situacao}")
+    return 0
+
+
+def cmd_oportunidade_lista(
+    args, escrever: Callable[[str], None] = print
+) -> int:
+    Sessao = _sessao()
+    with Sessao() as db:
+        linhas = servicos.listar_oportunidades(
+            db, apenas_serias=not args.todas
+        )
+        if not linhas:
+            escrever("Nenhuma oportunidade cadastrada.")
+            return 0
+        for op in linhas:
+            local = f" — {op.localidade}" if op.localidade else ""
+            fontes = f" ({len(op.fontes)} fonte(s))" if op.fontes else ""
+            escrever(f"#{op.id} [{op.situacao}] {op.orgao}{local}{fontes}")
+    return 0
+
+
+def cmd_oportunidade_mudar(
+    args, escrever: Callable[[str], None] = print
+) -> int:
+    Sessao = _sessao()
+    with Sessao() as db:
+        op = db.get(Opportunity, args.id)
+        if op is None:
+            escrever(f"Erro: oportunidade #{args.id} não existe")
+            return 2
+        try:
+            servicos.mudar_situacao(
+                db, op, nova_situacao=args.situacao, descricao=args.descricao
+            )
+            db.commit()
+        except servicos.ErroOportunidade as erro:
+            escrever(f"Erro: {erro}")
+            return 2
+        escrever(f"#{op.id}: {op.situacao} (histórico atualizado)")
+    return 0
+
+
+# ---------- monitor envolvido (GEMINI 9.1) ----------
+
+
+def cmd_monitor(
+    args=None,
+    escrever: Callable[[str], None] = print,
+    *,
+    intervalo_min: float | None = None,
+    modulo=None,
+    state_path=None,
+) -> int:
+    """Verificação única (ou em loop com `intervalo_min`) do monitor original.
+
+    `modulo`, `state_path` e o canal Telegram são injetáveis nos testes.
+    """
+    Sessao = _sessao()
+    settings = Settings.from_env()
+    state_path = state_path or (settings.db_path.parent / "monitor_state.json")
+    if modulo is None:
+        modulo = mod_monitor.carregar_monitor(mod_monitor.caminho_padrao_monitor())
+
+    enviar = None
+    if telegram.configurado():
+        enviar = telegram.enviar_alerta
+    else:
+        escrever(
+            "Telegram não configurado — alertas só no terminal "
+            "(defina TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID no .env)."
+        )
+
+    def um_ciclo() -> None:
+        with Sessao() as db:
+            resultado = mod_monitor.verificar_uma_vez(
+                db,
+                modulo=modulo,
+                state_path=state_path,
+                baseline_path=mod_monitor.baseline_padrao(),
+                escrever=escrever,
+                enviar=enviar,
+            )
+            db.commit()
+        if resultado.inicial:
+            escrever(
+                f"Baseline registrado: {resultado.lidos} documento(s) conhecidos — "
+                "sem alerta na primeira execução."
+            )
+        else:
+            escrever(
+                f"Verificação: {resultado.lidos} documento(s) lido(s), "
+                f"{len(resultado.novidades)} novidade(s), "
+                f"{len(resultado.falhas)} falha(s) de coleta."
+            )
+        for falha in resultado.falhas:
+            escrever(f"  ⚠️ falha em {falha.fonte}: {falha.erro}")
+
+    try:
+        if intervalo_min is None:
+            um_ciclo()
+            return 0
+        escrever(f"Monitor ativo — a cada {intervalo_min} min (Ctrl+C encerra).")
+        while True:
+            um_ciclo()
+            time.sleep(intervalo_min * 60)
+    except KeyboardInterrupt:
+        escrever("Monitor encerrado.")
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="athenai", description="AthenAI — mentor de estudos local-first"
     )
     sub = parser.add_subparsers(dest="comando", required=True)
+
     sub.add_parser("entrevista", help="entrevista de entrada (blocos A–G)")
+
+    opp = sub.add_parser("oportunidade", help="cadastro e acompanhamento (9.1)")
+    sub_opp = opp.add_subparsers(dest="subcomando", required=True)
+    add = sub_opp.add_parser("add", help="cadastrar oportunidade manualmente")
+    add.add_argument("--orgao", required=True)
+    add.add_argument("--localidade", default=None)
+    add.add_argument(
+        "--situacao", required=True, choices=list(SITUACOES),
+        help=f"uma de: {', '.join(SITUACOES)}",
+    )
+    add.add_argument("--cargo", default=None)
+    add.add_argument("--banca", default=None)
+    lista = sub_opp.add_parser("lista", help="listar oportunidades")
+    lista.add_argument(
+        "--todas", action="store_true",
+        help="inclui as de fonte não séria (rumor/previsão/especulação)",
+    )
+    mudar = sub_opp.add_parser("mudar", help="avançar situação (histórico preservado)")
+    mudar.add_argument("id", type=int)
+    mudar.add_argument("--situacao", required=True, choices=list(SITUACOES))
+    mudar.add_argument("--descricao", default=None)
+
+    mon = sub.add_parser("monitor", help="verificar fontes do monitor_concursos.py")
+    mon.add_argument(
+        "--intervalo", type=float, default=None, metavar="MIN",
+        help="repetir a cada MIN minutos (padrão: uma única verificação)",
+    )
+
     args = parser.parse_args(argv)
 
     if args.comando == "entrevista":
         return cmd_entrevista()
+    if args.comando == "oportunidade":
+        if args.subcomando == "add":
+            return cmd_oportunidade_add(args)
+        if args.subcomando == "lista":
+            return cmd_oportunidade_lista(args)
+        return cmd_oportunidade_mudar(args)
+    if args.comando == "monitor":
+        return cmd_monitor(intervalo_min=args.intervalo)
     return 2
 
 
