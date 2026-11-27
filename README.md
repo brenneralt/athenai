@@ -9,7 +9,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase | Estado |
 |---|---|
 | Fase 0 — Fundação e diagnóstico | ✅ concluída (23/11/2026) |
-| Fase 1 — Contest Intelligence MVP (teto: 3 semanas) | 🚧 em andamento — tarefas 1a ✅, 1b ✅, 2 ✅ e 3 ✅; próxima: 4 (edital + Edital Analyzer), **pendente de nova autorização de time-box** |
+| Fase 1 — Contest Intelligence MVP (ordem: GEMINI 14.2) | 🚧 em andamento — tarefas 1a ✅, 1b ✅, 2 ✅ e 3 ✅; próxima: 4 (edital + Edital Analyzer); **horas sem teto desde 27/11/2026**, congelamento em 20/12/2026 |
 | Fases 2–4 (questões, knowledge, professor) | ⬜ não iniciadas |
 
 Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.

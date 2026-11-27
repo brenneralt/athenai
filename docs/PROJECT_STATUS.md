@@ -4,16 +4,16 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23–26/11/2026 — Fase 0 concluída (23/11); **Fase 1 em andamento** (autorizada em 25/11 — GEMINI 17), tarefas 1a, 1b, 2 e 3 entregues.
+- **Data da sessão:** 23–27/11/2026 — Fase 0 concluída (23/11); **Fase 1 em andamento** (autorizada em 25/11 — GEMINI 17), tarefas 1a, 1b, 2 e 3 entregues.
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
-- **Teto semanal de horas de desenvolvimento:** **5 h/semana** (definido pelo usuário em 24/11/2026) → **revisado para 10 h/semana pelo usuário em 25/11/2026** (opção a; ≈30 h na janela de 3 semanas) — ver time-box abaixo.
+- **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
 ## Decisões do usuário (seção 18) — respondidas em 24/11/2026
 
 | # | Pergunta | Decisão |
 |---|---|---|
 | 1 | Data da prova-alvo | **IBGE 03/2026 (Recenseador)** — prova em **31/01/2027** (oficial, item 10.1/Anexo IV); inscrições 06–25/11/2026 |
-| 2 | Teto semanal de horas | **5 h/semana** → **revisado para 10 h/semana** em 25/11/2026 (opção a) |
+| 2 | Teto semanal de horas | **5 h/semana** → **10 h/semana** em 25/11/2026 (opção a) → **SEM TETO (horas ilimitadas)** em 27/11/2026, decisão do usuário |
 | 3 | SO principal | **Linux Mint** (este) — reforça SQLite (ADR-002) |
 | 4 | Cargos/órgãos iniciais | **Começar pelo edital IBGE 03/2026** |
 | 5 | Fixtures reais | **IBGE 03/2026**, com extração esperada escrita **junto com o usuário** |
@@ -38,7 +38,7 @@
 
 ## Em andamento
 
-- Nada parado: tarefas 1a, 1b, 2 e 3 concluídas; próxima é a 4 (edital + Edital Analyzer), **sujeita a nova autorização de time-box** — ver aviso abaixo.
+- Nada parado: tarefas 1a, 1b, 2 e 3 concluídas; próxima é a 4 (edital + Edital Analyzer) — **liberada pela decisão de 27/11/2026 (horas sem teto)**.
 
 ## Fase 1 — progresso (GEMINI 14.2)
 
@@ -72,7 +72,7 @@
 | 9 | Exportação de mão única para o Obsidian (idempotente, frontmatter + marcadores) | 1 dia | sobrescrever área do usuário (proibido) |
 | 10 | Diagnóstico de entrada | 0,5 dia | **depende de questões** — sem banco, adia para Fase 2 |
 
-**Total estimado: 13–15 dias úteis** dentro de um teto de 3 semanas corridas (GEMINI 3.3). Folga apertada: se faltar tempo, cortar de baixo para cima (10 → 9 → 8 …), nunca estendendo o prazo.
+**Total estimado: 13–15 dias úteis**. Horas sem teto desde 27/11/2026 (decisão do usuário, ver time-box); a data que passa a governar é o **congelamento de 20/12/2026** (GEMINI 3.3/3.4). Se faltar calendário, cortar de baixo para cima (10 → 9 → 8 …), nunca estendendo o congelamento.
 
 ## Testes executados
 
@@ -117,7 +117,7 @@
 2. ~~**`monitor_concursos.py` em pasta de scratch**~~ — **resolvido em 26/11/2026 (tarefa 3):** cópia integral em `scripts/monitor_concursos.py` (`cmp` idêntica ao original, que não foi alterado); artefatos de execução (`concursos_state.json`, `.log`, `storage/monitor_state.json`) estão no `.gitignore`.
 3. **Divergência spec × realidade no banco de questões:** a seção 2.1 descreve "FastAPI + SQLite"; o projeto real é React+Vite+Supabase+JSON. Decisão (integrar/absorver/manter separado) é obrigatória antes da Fase 2 (seção 10.1) — pergunta 18.6.
 4. **Sem chave de LLM configurada:** sem ela, Edital Analyzer (tarefa 4) e professor exigem caminho manual/mock. Precisa ser resolvido na pergunta 18.7.
-5. **Tempo do usuário:** o próprio GEMINI 3.3 alerta que construir o AthenAI não pode consumir o tempo de estudo — o teto semanal (18.2) é o controle disso.
+5. **Tempo do usuário:** o GEMINI 3.3 alerta que construir o AthenAI não pode consumir o tempo de estudo — em 27/11/2026 o usuário removeu o teto de horas; o controle passa a ser o **congelamento de 20/12/2026** e o próprio acompanhamento do cronograma de estudos.
 6. **Fixtures:** há editais reais em `~/Downloads` (IBGE 03/2026 — Recenseador 12º Censo Agropecuário; IVS 12/2026 — IFPB Cajazeiras; PROEXC 02/2026; provas IGECAP/CPCON/Cesgranrio), mas a extração esperada precisa ser escrita com o usuário (seção 13).
 
 ## Decisões tomadas
@@ -129,15 +129,14 @@
 
 ## Esforço restante e time-box
 
-- **TIME-BOX REVISTO pelo usuário em 25/11/2026 (opção a): 10 h/semana → ≈30 h na janela de 3 semanas** (substitui as 5 h/semana iniciais). O teto e a ordem das tarefas seguem a GEMINI 3.2/3.3: o cronograma continua sendo do usuário, sem consumir o tempo de estudo.
-- **Consumido até agora:** 1a ≈ 8 h + 1b ≈ 4 h + 2 ≈ 8 h + 3 ≈ 7 h = **≈27 h de ≈30 h** → **restam ≈3 h**.
-- **⚠️ AVISO DE TETO:** as ≈3 h restantes **não cobrem** a tarefa 4 (edital + Edital Analyzer, ≈8 h). Pela regra de corte (14.2), as tarefas 4–10 ficam **pendentes de nova autorização** do usuário (GEMINI 3.2): aumentar o teto de novo, reduzir o escopo da 4, ou encerrar a Fase 1 parcial aqui (as tarefas 1–3 já entregam entrevista, perfil, oportunidades e monitor com alertas).
-- Janela da Fase 1: autorizada em 25/11/2026 → teto em ~16/12/2026; **congelamento de funcionalidades em 20/12/2026**.
-- Construir o AthenAI não pode consumir o tempo destinado a estudar (GEMINI 3.3).
+- **TIME-BOX:** **SEM TETO DE HORAS** — decisão do usuário em **27/11/2026**: o limite de 10 h/semana (≈30 h na janela) foi **removido**; as tarefas seguem a ordem da GEMINI 14.2 sem corte por horas. Histórico: 5 h/semana (24/11) → 10 h/semana ≈30 h (25/11, opção a) → **ilimitado (27/11)**.
+- **Consumido até agora (referência, sem limite):** 1a ≈ 8 h + 1b ≈ 4 h + 2 ≈ 8 h + 3 ≈ 7 h = **≈27 h**.
+- **Vigente em vez do teto:** (1) **congelamento de funcionalidades em 20/12/2026** — depois desta data só correção de defeitos; (2) **GEMINI 3.3**: construir o AthenAI não pode consumir o tempo destinado a estudar — o cronograma continua sendo do usuário; (3) ordem das tarefas só muda com aprovação (GEMINI 3.2).
+- Janela da Fase 1: autorizada em 25/11/2026; congelamento em 20/12/2026. A liberação de horas **não** altera essas datas.
 
 ## Próxima tarefa recomendada
 
 1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerraram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos). Sem inscrição, a prova-alvo muda e todo o planejamento depende disso.
-2. **Decidir o time-box restante** (ver aviso acima): restam ≈3 h de ≈30 h e a tarefa 4 leva ≈8 h — aumentar o teto, reduzir o escopo da 4 ou encerrar a Fase 1 parcial aqui.
+2. ~~Decidir o time-box restante~~ — **resolvido em 27/11/2026: horas sem teto**; tarefas 4–10 liberadas na ordem da GEMINI 14.2 (próxima: a 4).
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
 4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o caminho do cofre do Obsidian (tarefa 9).
