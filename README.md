@@ -9,7 +9,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase | Estado |
 |---|---|
 | Fase 0 — Fundação e diagnóstico | ✅ concluída (23/11/2026) |
-| Fase 1 — Contest Intelligence MVP (ordem: GEMINI 14.2) | 🚧 em andamento — tarefas 1a ✅, 1b ✅, 2 ✅ e 3 ✅; próxima: 4 (edital + Edital Analyzer); **horas sem teto desde 27/11/2026**, congelamento em 20/12/2026 |
+| Fase 1 — Contest Intelligence MVP (ordem: GEMINI 14.2) | ✅ concluída (tarefa 4 em 28/11/2026) — **horas sem teto desde 27/11/2026**, congelamento em 20/12/2026 |
 | Fases 2–4 (questões, knowledge, professor) | ⬜ não iniciadas |
 
 Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.
@@ -37,13 +37,13 @@ uv run athenai edital revisar <id>  # revisão humana lado a lado
 ```
 
 Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
-Aplicações executáveis atuais (Fase 1): `athenai entrevista` (tarefa 2), `athenai oportunidade` e `athenai monitor` (tarefa 3 — alertas Telegram só com `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` no `.env`). O Model Gateway básico já existe; o AMI é uma evolução futura documentada no ADR-004 e não integra o escopo de implementação atual.
+Aplicações executáveis atuais (Fase 1): `athenai entrevista` (tarefa 2), `athenai oportunidade` e `athenai monitor` (tarefa 3 — alertas Telegram só com `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` no `.env`), `athenai edital` (tarefa 4 — importação, revisão humana). O Model Gateway básico já existe; o AMI é uma evolução futura documentada no ADR-004 e não integra o escopo de implementação atual.
 
 ## Estrutura
 
 ```text
 src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅, contests ✅; planning, ... por fase)
-cli.py           # CLI: `athenai entrevista|oportunidade|monitor` (terminal, Fase 1)
+cli.py           # CLI: `athenai entrevista|oportunidade|monitor|edital` (terminal, Fase 1)
 scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
 migrations/      # Alembic — migrações 0001–0004 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
