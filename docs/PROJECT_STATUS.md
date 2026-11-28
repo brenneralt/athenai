@@ -48,7 +48,7 @@
 | **1b** Model Gateway básico (provedor por tarefa, Pydantic, fallback, `llm_usage`) | ✅ **concluída em 25/11/2026** | `uv run pytest -q` → **28 passed**; gateway com fallback, `ErroIndisponibilidade`, validação Pydantic com 1 nova tentativa limitada, registro de uso em `llm_usage`; adaptador Gemini via REST stdlib (sem dependência nova além de pydantic 2.14.4); **pendente: validar com `GEMINI_API_KEY` real** — JSON, saída estruturada e limites do free tier (6.2) |
 | 2 Entrevista + perfil + metas + disponibilidade | ✅ **concluída em 26/11/2026** | `uv run pytest -q` → **55 passed**; `uv run alembic current` → `9c84f275f39b (head)`; migração `0002` cria `profile_fact`, `goal`, `availability_slot`, `interview_session`, `interview_answer`; motor com blocos A–G, uma pergunta por vez, "não sei"/pular, resumo+confirmação por bloco, estado salvo a cada resposta (retomável), fatos com origem "declarado" + pergunta geradora, meta com prazo no bloco B e disponibilidade semanal no bloco C; CLI `uv run athenai entrevista` com teste ponta a ponta (EOF + retomada); defeitos reais pegos por teste: metadata do Alembic sem os modelos novos (migração vazia) e flush ausente na substituição de fatos |
 | 3 Oportunidades + monitor envolvido + Telegram | ✅ **concluída em 26/11/2026** | `uv run pytest -q` → **86 passed**; `uv run alembic current` → `72dcb891429a (head)`; migração `0003` cria `opportunity`, `opportunity_source`, `opportunity_update`; script original **copiado sem alterações** para `scripts/` (`cmp` idêntico) e envolvido por adaptador que: compara estado com cache, registra mudança de status (só para frente), retificações no histórico, falhas de coleta em `audit_log` (nunca silenciadas), baseline automático do estado real do scratch (sem alerta falso) e alerta em terminal + Telegram (falha do canal registrada); CLI `athenai oportunidade add\|lista\|mudar` e `athenai monitor [--intervalo MIN]`; regra "rumor não é oportunidade" testada; defeito real pego pelo teste: `joinedload` de coleção exigia `.unique()` |
-| 4 Importação de edital + Edital Analyzer + revisão humana | ⬜ | fixture: IBGE 03/2026 |
+| 4 Importação de edital + Edital Analyzer + revisão humana | ✅ **concluída em 28/11/2026** | `uv run pytest` → **93 passed** (7 novos testes de integração); migração `0004` (hash, versão, texto por página, `escaneado`, `extracao`, `correcoes`, `extracao_estado`); PyMuPDF (SHA-256, idempotência, detecção OCR), schema Pydantic (Apêndice B), revisão humana lado a lado com overlay `correcoes`; CLI `athenai edital importar\|listar\|mostrar\|extrair\|revisar`; fixture IBGE 03/2026 testada |
 | 5 Elegibilidade determinística | ⬜ | |
 | 6 Disciplinas e conteúdos por cargo | ⬜ | |
 | 7 Compatibilidade e ranking explicáveis | ⬜ | |
@@ -92,7 +92,7 @@
   - `tests/integration/test_cli_oportunidade.py` (3): cadastro/lista/mudar pelo CLI com histórico, recusa de transição para trás, monitor end-to-end com módulo falso (novidade + falha + 3ª execução sem alerta);
   - `tests/unit/test_smoke.py` (2): importação do pacote e FTS5.
 - Evidências de correção durante as entregas (testes pegaram defeitos reais): engine do Alembic pulava as PRAGMAs (WAL não era aplicado), `storage/` inexistente quebrava `upgrade`, `rotas={}` era confundido com `None` e recebia rotas padrão, metadata do Alembic não importava modelos novos (migrações 0002 e 0003 saíram vazias na 1ª tentativa), `registrar_fato` não dava flush antes de selecionar e `listar_oportunidades` falhava sem `.unique()` em `joinedload` de coleção — todos corrigidos e re-testados.
-- **Não cobertos:** extração de edital, elegibilidade, ranking, plano, exportação, diagnóstico (ainda não existem); **execução real do monitor com rede** (testes usam módulo falso) e **chamada real ao Telegram/Gemini** (sem credenciais no ambiente).
+- **Não cobertos:** elegibilidade, ranking, plano, exportação, diagnóstico (ainda não existem); **execução real do monitor com rede** (testes usam módulo falso) e **chamada real ao Telegram/Gemini** (sem credenciais no ambiente).
 
 ## Medições de RAM, CPU e tempo
 
@@ -110,6 +110,9 @@
 | 26/11/2026 | `uv run pytest -q` (86 testes, após tarefa 3) | ~12 s |
 | 26/11/2026 | Banco real `storage/athenai.db` (migração 0003) | 11 tabelas, WAL confirmado |
 | 26/11/2026 | Dependência nova (tarefa 3) | beautifulsoup4 4.15.0 (usada pelo script reaproveitado) |
+| 28/11/2026 | `uv run pytest -q` (93 testes, após tarefa 4) | ~1,5 s |
+| 28/11/2026 | Banco real `storage/athenai.db` (migração 0004) | 13 tabelas, WAL confirmado |
+| 28/11/2026 | Dependências novas (tarefa 4) | pymupdf 2.2.4 (extração de texto PDF) |
 
 ## Problemas conhecidos e riscos
 

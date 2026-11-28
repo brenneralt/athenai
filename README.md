@@ -26,12 +26,14 @@ Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disp
 
 ```bash
 uv sync                    # cria .venv e instala dependências
-uv run pytest              # testes: 86 passed
+uv run pytest              # testes: 93 passed
 uv run alembic upgrade head   # aplica as migrações (backup automático antes)
 uv run alembic current     # mostra a revisão aplicada
 uv run athenai entrevista  # entrevista de entrada (blocos A–G, retomável)
-uv run athenai oportunidade lista   # oportunidades cadastradas
+uv run athenai oportunidade listar   # oportunidades cadastradas
 uv run athenai monitor     # verificação única do monitor (alerta terminal/Telegram)
+uv run athenai edital importar edital.pdf  # importa edital PDF
+uv run athenai edital revisar <id>  # revisão humana lado a lado
 ```
 
 Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
@@ -43,9 +45,9 @@ Aplicações executáveis atuais (Fase 1): `athenai entrevista` (tarefa 2), `ath
 src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅, contests ✅; planning, ... por fase)
 cli.py           # CLI: `athenai entrevista|oportunidade|monitor` (terminal, Fase 1)
 scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
-migrations/      # Alembic — migrações 0001–0003 aplicadas (backup automático antes)
+migrations/      # Alembic — migrações 0001–0004 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
-tests/           # unit/ ✅ e integration/ ✅ (86 testes); fixtures/ (editais reais, F1 tarefa 4)
+tests/           # unit/ ✅ e integration/ ✅ (93 testes); fixtures/ (editais reais, F1 tarefa 4)
 docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões)
 storage/         # fora do Git: athenai.db + backups/ (rotação) + monitor_state.json
 GEMINI.md        # especificação mestra congelada

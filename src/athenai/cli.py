@@ -14,12 +14,16 @@ Entrada/saída são injetáveis (`ler`/`escrever`) para teste determinístico.
 from __future__ import annotations
 
 import argparse
+import json
 import time
 from collections.abc import Callable
+from pathlib import Path
 
+from athenai.contests import edital as mod_edital
 from athenai.contests import monitor as mod_monitor
+from athenai.contests import revisao as mod_revisao
 from athenai.contests import servicos, telegram
-from athenai.contests.models import SITUACOES, Opportunity
+from athenai.contests.models import NoticeVersion, Opportunity, SITUACOES
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
 from athenai.interview.catalogo import NOMES_BLOCOS
@@ -246,6 +250,194 @@ def cmd_monitor(
         return 0
 
 
+# ---------- edital (GEMINI 9.2) ----------
+
+
+def _abrir_db():
+    settings = Settings.from_env()
+    engine = make_engine(settings.db_path)
+    return make_session_factory(engine)
+
+
+def cmd_edital_importar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            resultado = mod_edital.importar_edital(
+                db,
+                args.arquivo,
+                chave=args.chave,
+            )
+            db.commit()
+        except mod_edital.ErroEdital as erro:
+            escrever(f"Erro: {erro}")
+            return 2
+        if resultado.ja_conhecido:
+            escrever(f"Edital já importado (hash idêntico): {resultado.versao.chave} v{resultado.versao.versao}")
+        else:
+            esc = " (escaneado — OCR necessário)" if resultado.versao.escaneado else ""
+            escrever(f"Importado: {resultado.versao.chave} v{resultado.versao.versao}{esc}")
+            escrever(f"  arquivo: {resultado.versao.arquivo}")
+            escrever(f"  hash: {resultado.versao.hash_sha256[:16]}...")
+            escrever(f"  páginas: {len(resultado.versao.texto_por_pagina)}")
+            escrever(f"  estado: {resultado.versao.extracao_estado}")
+    return 0
+
+
+def cmd_edital_listar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        editais = mod_edital.listar_editais(db)
+        if not editais:
+            escrever("Nenhum edital importado.")
+            return 0
+        for ev in editais:
+            esc = " [escaneado]" if ev.escaneado else ""
+            escrever(f"{ev.chave} v{ev.versao}{esc} — {ev.arquivo} — {ev.extracao_estado}")
+    return 0
+
+
+def cmd_edital_mostrar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        ev = mod_edital.buscar_edital(db, args.chave, versao=args.versao)
+        if ev is None:
+            escrever(f"Edital não encontrado: {args.chave}" + (f" v{args.versao}" if args.versao else ""))
+            return 2
+        escrever(f"{ev.chave} v{ev.versao}")
+        escrever(f"  arquivo: {ev.arquivo}")
+        escrever(f"  hash: {ev.hash_sha256}")
+        escrever(f"  escaneado: {'sim' if ev.escaneado else 'não'}")
+        escrever(f"  estado: {ev.extracao_estado}")
+        if ev.extracao:
+            escrever(f"  extração: {len(json.dumps(ev.extracao, ensure_ascii=False))} chars")
+        if ev.correcoes:
+            escrever(f"  correções: {len(ev.correcoes)} campo(s)")
+    return 0
+
+
+def cmd_edital_extrair(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Extração via Model Gateway (ou JSON manual com --json)."""
+    import json
+    from athenai.llm.gateway import ModelGateway, Rota
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        ev = mod_edital.buscar_edital(db, args.chave, versao=args.versao)
+        if ev is None:
+            escrever(f"Edital não encontrado: {args.chave}")
+            return 2
+        if ev.extracao_estado == "conferido":
+            escrever("Erro: edital já conferido; retifique criando nova versão")
+            return 2
+
+        if args.json:
+            # caminho manual sem chave de API
+            from athenai.contests.analisador import carregar_extracao
+            texto_json = Path(args.json).read_text(encoding="utf-8")
+            extracao = carregar_extracao(texto_json, ev)
+            origem = "arquivo_json"
+        else:
+            # via gateway (precisa de configuração/provedor)
+            from athenai.contests.analisador import extrair_edital
+            from athenai.llm.gateway import ModelGateway
+            gateway = ModelGateway()  # usa rotas/provedores do .env
+            extracao, resposta = extrair_edital(gateway, ev)
+            origem = "gateway"
+            escrever(f"Tokens: {resposta.tokens_entrada} in / {resposta.tokens_saida} out")
+
+        from athenai.contests.analisador import registrar_extracao
+        registrar_extracao(db, ev, extracao, origem=origem)
+        db.commit()
+        escrever(f"Extração registrada — estado: {ev.extracao_estado}")
+        escrever(f"Alertas: {len(extracao.alertas)}")
+        for a in extracao.alertas:
+            escrever(f"  ⚠️ {a}")
+    return 0
+
+
+def cmd_edital_revisar(
+    args,
+    ler: Callable[[str], str] = input,
+    escrever: Callable[[str], None] = print,
+    *,
+    Sessao=None,
+) -> int:
+    """Revisão humana lado a lado dos campos críticos."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        ev = mod_edital.buscar_edital(db, args.chave, versao=args.versao)
+        if ev is None:
+            escrever(f"Edital não encontrado: {args.chave}")
+            return 2
+        if ev.extracao_estado != "extraido":
+            escrever(f"Erro: edital deve estar em estado 'extraido' (atual: {ev.extracao_estado})")
+            return 2
+
+        from athenai.contests.analisador import ExtracaoEdital
+        extracao = ExtracaoEdital.model_validate(ev.extracao)
+
+        escrever(f"Revisão de {ev.chave} v{ev.versao}")
+        escrever("Campos críticos — confirme (Enter), corrija (novo valor), pule (p).")
+        escrever("")
+
+        campos = mod_revisao.mostrar_lado_a_lado(extracao)
+        total = len(campos)
+        corrigidos = 0
+
+        for i, campo in enumerate(campos, 1):
+            caminho = campo["caminho"]
+            valor = campo["valor_modelo"]
+            pagina = campo["pagina"]
+            trecho = campo["trecho_original"]
+            conf = campo["confianca"]
+
+            escrever(f"[{i}/{total}] {caminho}")
+            if valor is None:
+                escrever("  (ausente no edital — valor nulo)")
+            else:
+                escrever(f"  modelo: {valor}")
+                if pagina:
+                    escrever(f"  página: {pagina} | confiança: {conf:.0%}")
+                if trecho:
+                    t = trecho[:120] + ("..." if len(trecho) > 120 else "")
+                    escrever(f"  trecho: {t}")
+            escrever("  > confirmar [Enter] | corrigir [valor] | pular [p]")
+            resp = ler("  > ").strip()
+
+            if resp.lower() == "p":
+                continue
+            elif resp == "":
+                # confirmar
+                mod_revisao.confirmar_campo(ev, caminho)
+            else:
+                # corrigir
+                mod_revisao.aplicar_correcao(ev, caminho, resp)
+                corrigidos += 1
+                escrever(f"  ✓ corrigido para: {resp}")
+
+        escrever("")
+        escrever(f"Revisão concluída: {corrigidos} correção(ões) de {total} campo(s).")
+        if args.finalizar or corrigidos > 0:
+            escrever("Finalizar e materializar Position/Requirement? (sim/não)")
+            if ler("> ").strip().lower() in {"sim", "s"}:
+                mod_revisao.finalizar_revisao(db, ev)
+                db.commit()
+                escrever("✓ Estado: conferido — Position/Requirement materializados.")
+        else:
+            db.commit()
+            escrever("Alterações salvas (estado ainda 'extraido').")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="athenai", description="AthenAI — mentor de estudos local-first"
@@ -281,6 +473,24 @@ def main(argv: list[str] | None = None) -> int:
         help="repetir a cada MIN minutos (padrão: uma única verificação)",
     )
 
+    ed = sub.add_parser("edital", help="importação e revisão de edital (9.2)")
+    sub_ed = ed.add_subparsers(dest="subcomando", required=True)
+    imp = sub_ed.add_parser("importar", help="importar PDF do edital (PyMuPDF)")
+    imp.add_argument("arquivo", type=Path, help="caminho do PDF")
+    imp.add_argument("--chave", required=True, help="chave única (ex.: ibge-03-2026)")
+    lst = sub_ed.add_parser("listar", help="listar editais importados")
+    sho = sub_ed.add_parser("mostrar", help="mostrar detalhes de um edital")
+    sho.add_argument("chave")
+    sho.add_argument("--versao", type=int, default=None, help="versão específica (padrão: mais recente)")
+    ext = sub_ed.add_parser("extrair", help="extrair estrutura via LLM (ou --json)")
+    ext.add_argument("chave")
+    ext.add_argument("--versao", type=int, default=None)
+    ext.add_argument("--json", type=Path, default=None, help="caminho JSON manual (sem gateway)")
+    rev = sub_ed.add_parser("revisar", help="revisão humana lado a lado dos campos críticos")
+    rev.add_argument("chave")
+    rev.add_argument("--versao", type=int, default=None)
+    rev.add_argument("--finalizar", action="store_true", help="materializar Position/Requirement ao final")
+
     args = parser.parse_args(argv)
 
     if args.comando == "entrevista":
@@ -293,6 +503,17 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_oportunidade_mudar(args)
     if args.comando == "monitor":
         return cmd_monitor(intervalo_min=args.intervalo)
+    if args.comando == "edital":
+        if args.subcomando == "importar":
+            return cmd_edital_importar(args)
+        if args.subcomando == "listar":
+            return cmd_edital_listar(args)
+        if args.subcomando == "mostrar":
+            return cmd_edital_mostrar(args)
+        if args.subcomando == "extrair":
+            return cmd_edital_extrair(args)
+        if args.subcomando == "revisar":
+            return cmd_edital_revisar(args)
     return 2
 
 
