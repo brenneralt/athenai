@@ -33,7 +33,9 @@ uv run athenai entrevista  # entrevista de entrada (blocos A–G, retomável)
 uv run athenai oportunidade listar   # oportunidades cadastradas
 uv run athenai monitor     # verificação única do monitor (alerta terminal/Telegram)
 uv run athenai edital importar edital.pdf  # importa edital PDF
-uv run athenai edital revisar <id>  # revisão humana lado a lado
+uv run athenai edital revisar <chave>  # revisão humana lado a lado
+uv run athenai biblioteca listar     # lista editais históricos para comparação
+uv run athenai biblioteca salvar <chave>  # salva edital na biblioteca
 ```
 
 Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
@@ -43,7 +45,7 @@ Aplicações executáveis atuais (Fase 1): `athenai entrevista` (tarefa 2), `ath
 
 ```text
 src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅, contests ✅; planning, ... por fase)
-cli.py           # CLI: `athenai entrevista|oportunidade|monitor|edital` (terminal, Fase 1)
+cli.py           # CLI: `athenai entrevista|oportunidade|monitor|edital|biblioteca` (terminal, Fase 1)
 scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
 migrations/      # Alembic — migrações 0001–0004 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
