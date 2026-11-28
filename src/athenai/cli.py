@@ -438,6 +438,72 @@ def cmd_edital_revisar(
     return 0
 
 
+# ---------- biblioteca de editais históricos (GEMINI 14.2.4) ----------
+
+
+def cmd_biblioteca_listar() -> int:
+    """Lista concursos com editais armazenados."""
+    from athenai.contests.biblioteca import listar_concursos
+
+    editais = listar_concursos()
+    if not editais:
+        print("Nenhum edital armazenado na biblioteca.")
+        return 0
+
+    for ed in editais:
+        print(f"{ed['chave']} — v{ed['ultima']['data'][:10] if ed.get('ultima') else 'n/a'}")
+        if ed.get('observacao'):
+            print(f"  obs: {ed.get('observacao')}")
+    return 0
+
+
+def cmd_biblioteca_salvar(args, escrever: Callable[[str], None] = print) -> int:
+    """Salva edital da base local para a biblioteca histórica."""
+    from athenai.contests.biblioteca import registrar_edital, buscar_edital
+    from athenai.contests import edital as mod_edital
+    from athenai.core.config import Settings
+
+    settings = Settings.from_env()
+
+    with make_session_factory(make_engine(settings.db_path))() as db:
+        ev = mod_edital.buscar_edital(db, args.chave)
+        if ev is None:
+            escrever(f"Edital não encontrado na base: {args.chave}")
+            return 2
+
+        # Tenta localizar o PDF originalmente importado (pode estar em vários lugares)
+        caminhos_busca = [
+            Path(ev.arquivo),  # caminho relativo do projeto
+            settings.db_path.parent / ev.arquivo,  # no mesmo diretório do DB
+            Path.cwd() / ev.arquivo,  # no diretório atual
+        ]
+        caminho_pdf = next((p for p in caminhos_busca if p.exists()), None)
+
+        if not caminho_pdf:
+            escrever("Aviso: PDF original não encontrado (usando extracao apenas)")
+            escrever("  Salve a extração para comparação posterior")
+            resultado = registrar_edital(
+                chave_concurso=args.chave,
+                extracao=ev.extracao,
+                observacao=args.observacao,
+            )
+        else:
+            resultado = registrar_edital(
+                chave_concurso=args.chave,
+                caminho_pdf=caminho_pdf,
+                extracao=ev.extracao,
+                observacao=args.observacao,
+            )
+            escrever(f"  PDF: {caminho_pdf.name}")
+
+        escrever(f"Salvo na biblioteca: {resultado['chave']}")
+        escrever(f"  hash: {resultado['hash_sha256'][:16]}...")
+        escrever(f"  versões: {len(resultado['versoes'])}")
+        if ev.extracao:
+            escrever(f"  extração salva: {len(json.dumps(ev.extracao))} chars")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="athenai", description="AthenAI — mentor de estudos local-first"
@@ -491,6 +557,14 @@ def main(argv: list[str] | None = None) -> int:
     rev.add_argument("--versao", type=int, default=None)
     rev.add_argument("--finalizar", action="store_true", help="materializar Position/Requirement ao final")
 
+    # Biblioteca de editais históricos (para comparação)
+    sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")
+    sub_bib_sub = sub_bib.add_subparsers(dest="subcomando", required=True)
+    sub_bib_sub.add_parser("listar", help="listar concursos com editais armazenados")
+    salvar = sub_bib_sub.add_parser("salvar", help="salvar edital atual na biblioteca")
+    salvar.add_argument("chave", help="chave única do concurso (ex.: ibge-03-2026)")
+    salvar.add_argument("--observacao", default="", help="observação sobre o edital")
+
     args = parser.parse_args(argv)
 
     if args.comando == "entrevista":
@@ -503,6 +577,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_oportunidade_mudar(args)
     if args.comando == "monitor":
         return cmd_monitor(intervalo_min=args.intervalo)
+
     if args.comando == "edital":
         if args.subcomando == "importar":
             return cmd_edital_importar(args)
@@ -514,6 +589,12 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_edital_extrair(args)
         if args.subcomando == "revisar":
             return cmd_edital_revisar(args)
+
+    if args.comando == "biblioteca":
+        if args.subcomando == "listar":
+            return cmd_biblioteca_listar()
+        if args.subcomando == "salvar":
+            return cmd_biblioteca_salvar(args)
     return 2
 
 
