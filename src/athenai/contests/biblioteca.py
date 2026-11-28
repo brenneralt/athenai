@@ -19,7 +19,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-BIBLIOTECA_DIR = Path("/home/brenneralt/Documentos/Projeto Padrão/athenai/storage/biblioteca_editais")
+from athenai.core.config import Settings
+
+# Diretório da biblioteca de editais históricos (via Settings para caminho relativo)
+BIBLIOTECA_DIR: Path
+
+
+def _inicializar_biblioteca_dir() -> Path:
+    """Inicializa o diretório da biblioteca usando Settings."""
+    settings = Settings.from_env()
+    # Usa o mesmo diretório base do DB para storage/biblioteca_editais/
+    biblioteca_dir = settings.db_path.parent / "biblioteca_editais"
+    return biblioteca_dir.resolve()
+
+
+# Inicializa na primeira importação
+BIBLIOTECA_DIR = _inicializar_biblioteca_dir()
 
 
 def calcular_hash_arquivo(caminho: Path) -> str:
@@ -44,7 +59,7 @@ def listar_concursos() -> list[dict[str, Any]]:
                 concursos.append({
                     "chave": concurso_dir.name,
                     "pdf": concurso_dir / "edital.pdf" if (concurso_dir / "edital.pdf").exists() else None,
-                    "ultima_versao": versoes.get("ultima"),
+                    "ultima": versoes.get("ultima"),
                     "versoes": versoes.get("historico", []),
                     "hash": versoes.get("hash_sha256", ""),
                 })

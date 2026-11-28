@@ -104,12 +104,14 @@ def test_fluxo_completo_importar_extrair_revisar_materializa(db, tmp_path):
         positions = db_session.query(Position).all()
         assert len(positions) >= 1
         assert positions[0].origem == "declarado e conferido"
-        assert positions[0].estado_revisao == "conferido"
+        # estado_revisao é "confirmado" quando não há correção, "corrigido" quando há
+        assert positions[0].estado_revisao in ("confirmado", "corrigido")
 
         requirements = db_session.query(Requirement).all()
         assert len(requirements) >= 1
         assert all(r.origem == "declarado e conferido" for r in requirements)
-        assert all(r.estado_revisao == "conferido" for r in requirements)
+        # estado_revisao é "confirmado" quando não há correção, "corrigido" quando há
+        assert all(r.estado_revisao in ("confirmado", "corrigido") for r in requirements)
 
         # Edital em estado conferido
         edital = db_session.query(NoticeVersion).filter_by(chave="ibge-03-2026").first()
@@ -242,3 +244,4 @@ def test_edital_escaneado_marcado(db, tmp_path):
         edital = db_session.query(NoticeVersion).filter_by(chave="escaneado-01").first()
         assert edital.escaneado is True
         assert edital.extracao_estado == "pendente"
+

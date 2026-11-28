@@ -267,6 +267,13 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
         if not nome:
             continue
 
+        # Verifica se houve correção em algum campo do cargo
+        cargo_corrigido = False
+        for k in correcoes:
+            if k.startswith(f"cargo[{idx}]."):
+                cargo_corrigido = True
+                break
+
         pos = Position(
             notice_version_id=edital.id,
             nome=nome,
@@ -280,7 +287,7 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
             vagas_outras_reservas=obter_valor_final(extracao, correcoes, f"cargo[{idx}].vagas_outras_reservas"),
             cadastro_reserva=obter_valor_final(extracao, correcoes, f"cargo[{idx}].cadastro_reserva"),
             origem="declarado e conferido",
-            estado_revisao="conferido",
+            estado_revisao="corrigido" if cargo_corrigido else "confirmado",
         )
         db.add(pos)
         db.flush()
@@ -306,15 +313,17 @@ def _materializar_requirements_cargo(
             # Verificar se correcao existente prevalece
             caminho_base = f"cargo[{idx_cargo}].requisitos_adicionais[{i}]"
             # Se houver correcao para o valor, usar; senão usar valor do modelo
-            valor_corrigido = None
+            correcao_encontrada = None
             for k in correcoes:
                 if k.startswith(caminho_base + ".valor"):
-                    valor_corrigido = correcoes[k]
+                    correcao_encontrada = correcoes[k]
                     break
-            texto = valor_corrigido if valor_corrigido else item.get("valor")
+            texto = correcao_encontrada if correcao_encontrada else item.get("valor")
             pagina = item.get("pagina")
             secao = "requisitos_adicionais"
             if texto:
+                # Determina se foi corrigido ou apenas confirmado (sem correção)
+                foi_corrigido = correcao_encontrada is not None
                 db.add(
                     Requirement(
                         position_id=pos.id,
@@ -324,7 +333,7 @@ def _materializar_requirements_cargo(
                         secao=secao,
                         confianca=item.get("confianca"),
                         origem="declarado e conferido",
-                        estado_revisao="conferido",
+                        estado_revisao="corrigido" if foi_corrigido else "confirmado",
                     )
                 )
 
@@ -336,14 +345,16 @@ def _materializar_requirements_cargo(
             if isinstance(item, dict) and item.get("valor"):
                 # Verificar se correcao existente prevalece
                 caminho_base = f"cargo[{idx_cargo}].disciplinas[{i}].conteudo_programatico[{j}]"
-                valor_corrigido = None
+                correcao_encontrada = None
                 for k in correcoes:
                     if k.startswith(caminho_base + ".valor"):
-                        valor_corrigido = correcoes[k]
+                        correcao_encontrada = correcoes[k]
                         break
-                texto = valor_corrigido if valor_corrigido else item.get("valor")
+                texto = correcao_encontrada if correcao_encontrada else item.get("valor")
                 pagina = item.get("pagina")
                 if texto:
+                    # Determina se foi corrigido ou apenas confirmado (sem correção)
+                    foi_corrigido = correcao_encontrada is not None
                     db.add(
                         Requirement(
                             position_id=pos.id,
@@ -353,7 +364,7 @@ def _materializar_requirements_cargo(
                             secao=f"disciplina:{disc.get('nome', {}).get('valor', f'#{i}')}",
                             confianca=item.get("confianca"),
                             origem="declarado e conferido",
-                            estado_revisao="conferido",
+                            estado_revisao="corrigido" if foi_corrigido else "confirmado",
                         )
                     )
 

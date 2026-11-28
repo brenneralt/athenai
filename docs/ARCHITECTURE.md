@@ -50,18 +50,18 @@ athenai/
 │   ├── vault/              # ⬜ exportação Obsidian (F1)
 │   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
 │                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
-├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor` (6.1)
+├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca` (6.1)
 ├── scripts/                # ✅ monitor_concursos.py (cópia íntegra do original, sem alterações)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── web/                    # ⬜ só com telas que justifiquem (ADR)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
 │   └── versions/           # ✅ 0001 audit_log/llm_usage; 0002 perfil + entrevista;
-│                           #    0003 opportunity + fontes + histórico
-├── tests/{unit,integration,fixtures}/  # ✅ 86 testes (config, backup, auditoria, migração,
+│                           #    0003 opportunity + fontes + histórico; 0004 position/requirement
+├── tests/{unit,integration,fixtures}/  # ✅ 112 testes (config, backup, auditoria, migração,
 │                                       #    gateway, catálogo, perfil, motor, oportunidades,
-│                                       #    monitor, Telegram, CLI ponta a ponta)
+│                                       #    monitor, Telegram, CLI ponta a ponta, revisão)
 ├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003
-├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação
+├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação + biblioteca_editais/
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
 ├── AGENTS.md               # ✅ ponteiro para GEMINI.md
 ├── pyproject.toml          # ✅ projeto uv (SQLAlchemy, Alembic, Pydantic) + script `athenai`
@@ -105,7 +105,7 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 
 ## 8. Estado atual vs. previsto
 
-- **Existe (Fase 1, tarefas 1a + 1b + 2 + 3 + 4 — 28/11/2026):** `core/` com `Settings` (ambiente + `.env` sem dependência externa), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage` (GEMINI 8), `registrar_auditoria` determinística, backup do banco com a API do SQLite e rotação de 10 arquivos; Alembic com migrações `0001`–`0004` e **backup automático antes de qualquer migração de escrita** (comandos de leitura não geram backup). `llm/` com **Model Gateway**: seleção de provedor por tarefa, fallback, `ErroIndisponibilidade`, validação Pydantic com 1 nova tentativa limitada, registro de uso em `llm_usage` e adaptador Gemini via REST (stdlib). `interview/` + `profile/` com a **entrevista de entrada** (catálogo A–G, motor retomável, fatos com origem "declarado", metas e disponibilidade). `contests/` com **oportunidades** (`opportunity` + fontes + histórico, transição só para frente, regra "rumor não é oportunidade"), **adaptador do `monitor_concursos.py`** (script copiado íntegro para `scripts/`, envolvido sem reescrita: baseline, detecção de mudança, falhas auditadas), **edital** (PyMuPDF + Pydantic Apêndice B + revisão humana lado a lado com overlay `correcoes`) e **alertas Telegram** (bot API simples). **`cli.py`** com `athenai entrevista|oportunidade|monitor|edital`. **93 testes passando**.
+- **Existe (Fase 1, tarefas 1a + 1b + 2 + 3 + 4 — 28/11/2026):** `core/` com `Settings` (ambiente + `.env` sem dependência externa), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage` (GEMINI 8), `registrar_auditoria` determinística, backup do banco com a API do SQLite e rotação de 10 arquivos; Alembic com migrações `0001`–`0004` e **backup automático antes de qualquer migração de escrita** (comandos de leitura não geram backup). `llm/` com **Model Gateway**: seleção de provedor por tarefa, fallback, `ErroIndisponibilidade`, validação Pydantic com 1 nova tentativa limitada, registro de uso em `llm_usage` e adaptador Gemini via REST (stdlib). `interview/` + `profile/` com a **entrevista de entrada** (catálogo A–G, motor retomável, fatos com origem "declarado", metas e disponibilidade). `contests/` com **oportunidades** (`opportunity` + fontes + histórico, transição só para frente, regra "rumor não é oportunidade"), **adaptador do `monitor_concursos.py`** (script copiado íntegro para `scripts/`, envolvido sem reescrita: baseline, detecção de mudança, falhas auditadas), **edital** (PyMuPDF + Pydantic Apêndice B + revisão humana lado a lado com overlay `correcoes`), **biblioteca de editais históricos** (storage/biblioteca_editais/ via Settings, CLI `athenai biblioteca listar|salvar`) e **alertas Telegram** (bot API simples). **`cli.py`** com `athenai entrevista|oportunidade|monitor|edital|biblioteca`. **112 testes passando** (86 originais + 26 novos, incluindo testes de revisão de campos de lista como requisitos_adicionais). Corrigidos: estado_revisao "conferido" → "confirmado"/"corrigido"; caminho absoluto em biblioteca.py → Settings; contrato `ultima_versao` → `ultima`.
 - **Decisão registrada:** FastAPI (`api/`) adiado até haver consumidor real — a Fase 1 começa por CLI; regra reversível, sem ADR (biblioteca/estrutura, GEMINI 3.2).
 - **Pendência de validação (GEMINI 6.2):** chamada real ao Gemini com `GEMINI_API_KEY`; confirmar modelo (`ATHENAI_GEMINI_MODELO`, ajustável no `.env`) e limites do free tier antes de depender deles. Idem `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` (sem credenciais, o monitor avisa "Telegram não configurado").
 - **Próximo (tarefa 4):** importação de edital PDF (PyMuPDF) + Edital Analyzer com revisão humana — fixture: IBGE 03/2026. Horas sem teto desde 27/11/2026 (decisão do usuário); ordem da GEMINI 14.2, congelamento em 20/12/2026.

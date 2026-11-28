@@ -26,7 +26,7 @@ Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disp
 
 ```bash
 uv sync                    # cria .venv e instala dependências
-uv run pytest              # testes: 93 passed
+uv run pytest              # testes: 112 passed
 uv run alembic upgrade head   # aplica as migrações (backup automático antes)
 uv run alembic current     # mostra a revisão aplicada
 uv run athenai entrevista  # entrevista de entrada (blocos A–G, retomável)
@@ -49,9 +49,9 @@ cli.py           # CLI: `athenai entrevista|oportunidade|monitor|edital|bibliote
 scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
 migrations/      # Alembic — migrações 0001–0004 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
-tests/           # unit/ ✅ e integration/ ✅ (93 testes); fixtures/ (editais reais, F1 tarefa 4)
+tests/           # unit/ ✅ e integration/ ✅ (112 testes); fixtures/ (editais reais, F1 tarefa 4)
+storage/         # fora do Git: athenai.db + backups/ (rotação) + biblioteca_editais/
 docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões)
-storage/         # fora do Git: athenai.db + backups/ (rotação) + monitor_state.json
 GEMINI.md        # especificação mestra congelada
 ```
 
