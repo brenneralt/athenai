@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from athenai.core.database import Base
 
-Ator = Literal["usuario", "sistema", "agente"]
+Ator = Literal["usuario", "humano", "sistema", "agente"]
 
 
 def _utcnow() -> datetime:
@@ -32,7 +32,7 @@ class AuditLog(Base):
     __tablename__ = "audit_log"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    ator: Mapped[str] = mapped_column(String(16))          # usuario | sistema | agente
+    ator: Mapped[str] = mapped_column(String(16))          # usuario | humano | sistema | agente
     acao: Mapped[str] = mapped_column(String(120))
     entrada: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     resultado: Mapped[dict | None] = mapped_column(JSON, nullable=True)

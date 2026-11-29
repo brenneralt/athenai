@@ -1,8 +1,8 @@
-# ADR-001: Orquestração e MCP — funções simples na Fase 1; LangGraph, Hermes Agent e MCP sob prova de conceito
+# ADR-001: Orquestração — funções simples na Fase 1; MCP sob prova de conceito
 
 - **Data:** 23 de novembro de 2026 (atualizado na Fase 0 da v4.0)
 - **Status:** Aceito
-- **Substitui:** ADR-001 anterior de mesma data ("Adoção do Hermes Agent como Runtime Externo via MCP"), atualizado para atender a seção 6.1 e a seção 17 da Especificação Mestra v4.0 (`GEMINI.md`).
+- **Substitui:** ADR-001 anterior de mesma data ("Orquestração e MCP — funções simples na Fase 1; LangGraph, Hermes Agent e MCP sob prova de conceito"), atualizado para atender à seção 6.1 e à seção 17 da Especificação Mestra v4.0 (`GEMINI.md`).
 
 ## 1. Contexto e problema
 

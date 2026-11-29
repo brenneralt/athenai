@@ -76,15 +76,19 @@ EXTRACAO_ESTADOS: tuple[str, ...] = ("pendente", "extraido", "conferido")
 ExtracaoEstado = Literal["pendente", "extraido", "conferido"]
 
 # categorias de requisito (GEMINI 8 — armazenadas sem acento, como TIPOS_FONTE)
+# Inclui categorias para requisitos_adicionais e conteudo_programatico (tarefa 4, revisão 9.2)
 CATEGORIAS_REQUISITO: tuple[str, ...] = (
     "escolaridade",
     "formacao_especifica",
     "registro",
     "experiencia",
     "outros",
+    "requisito",          # requisitos_adicionais do cargo
+    "conteudo_programatico",  # itens do conteúdo programático
 )
 CategoriaRequisito = Literal[
-    "escolaridade", "formacao_especifica", "registro", "experiencia", "outros"
+    "escolaridade", "formacao_especifica", "registro", "experiencia", "outros",
+    "requisito", "conteudo_programatico"
 ]
 
 # origem de valor revisado lado a lado pelo usuário (9.2)
@@ -228,6 +232,9 @@ class Position(Base):
     requisitos: Mapped[list["Requirement"]] = relationship(
         back_populates="posicao", cascade="all, delete-orphan"
     )
+    disciplinas: Mapped[list["Discipline"]] = relationship(
+        back_populates="posicao", cascade="all, delete-orphan"
+    )
 
 
 class Requirement(Base):
@@ -252,3 +259,51 @@ class Requirement(Base):
     )
 
     posicao: Mapped[Position] = relationship(back_populates="requisitos")
+
+
+class Discipline(Base):
+    """Disciplina de um cargo com peso e quantidade de questões (GEMINI 9.2, tarefa 6).
+
+    Materializada após a revisão humana, a partir da extração validada.
+    """
+
+    __tablename__ = "discipline"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    position_id: Mapped[int] = mapped_column(
+        ForeignKey("position.id", ondelete="CASCADE"), index=True
+    )
+    nome: Mapped[str] = mapped_column(String(200))
+    quantidade_questoes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    peso: Mapped[float | None] = mapped_column(Float, nullable=True)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    posicao: Mapped[Position] = relationship(back_populates="disciplinas")
+    topicos: Mapped[list["Topic"]] = relationship(
+        back_populates="disciplina", cascade="all, delete-orphan"
+    )
+
+
+class Topic(Base):
+    """Tópico do conteúdo programático de uma disciplina (GEMINI 9.2, tarefa 6).
+
+    Um item individual do conteúdo programático, ligado à disciplina.
+    """
+
+    __tablename__ = "topic"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    discipline_id: Mapped[int] = mapped_column(
+        ForeignKey("discipline.id", ondelete="CASCADE"), index=True
+    )
+    texto: Mapped[str] = mapped_column(Text)
+    pagina: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    disciplina: Mapped[Discipline] = relationship(back_populates="topicos")

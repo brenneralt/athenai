@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from athenai.contests.analisador import ExtracaoEdital
-from athenai.contests.models import NoticeVersion, Position, Requirement
+from athenai.contests.models import Discipline, NoticeVersion, Position, Requirement, Topic
 from athenai.core.audit import registrar_auditoria
 from athenai.core.database import Session
 
@@ -296,7 +296,65 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
         # Requirements do cargo
         _materializar_requirements_cargo(db, pos, extracao, correcoes, idx)
 
+        # Disciplinas e tópicos do cargo
+        _materializar_disciplinas_cargo(db, pos, extracao, correcoes, idx)
+
     return criados
+
+
+def _materializar_disciplinas_cargo(
+    db: Session,
+    pos: Position,
+    extracao: dict,
+    correcoes: dict,
+    idx_cargo: int,
+) -> None:
+    """Materializa disciplinas e tópicos do conteúdo programático.
+
+    Apaga disciplinas antigas desta posição e recria a partir da extração + correções.
+    """
+    # Apaga disciplinas antigas desta posição
+    for d in list(pos.disciplinas):
+        db.delete(d)
+
+    disciplinas = extracao.get("cargo", [{}])[idx_cargo].get("disciplinas", [])
+    for i, disc in enumerate(disciplinas):
+        nome_disc = disc.get("nome", {}).get("valor")
+        if not nome_disc:
+            continue
+
+        qtd_questoes = disc.get("quantidade_questoes", {}).get("valor")
+        peso = disc.get("peso", {}).get("valor")
+
+        disciplina = Discipline(
+            position_id=pos.id,
+            nome=nome_disc,
+            quantidade_questoes=qtd_questoes,
+            peso=peso,
+        )
+        db.add(disciplina)
+        db.flush()
+
+        # Tópicos do conteúdo programático
+        conteudos = disc.get("conteudo_programatico", [])
+        for j, item in enumerate(conteudos):
+            if isinstance(item, dict) and item.get("valor"):
+                caminho_base = f"cargo[{idx_cargo}].disciplinas[{i}].conteudo_programatico[{j}]"
+                correcao_encontrada = None
+                for k, v in correcoes.items():
+                    if k == caminho_base or k == caminho_base + ".valor":
+                        correcao_encontrada = v
+                        break
+                texto = correcao_encontrada if correcao_encontrada else item.get("valor")
+                pagina = item.get("pagina")
+                if texto:
+                    db.add(
+                        Topic(
+                            discipline_id=disciplina.id,
+                            texto=texto,
+                            pagina=pagina,
+                        )
+                    )
 
 
 def _materializar_requirements_cargo(
@@ -311,12 +369,14 @@ def _materializar_requirements_cargo(
     for i, item in enumerate(reqs_ad):
         if isinstance(item, dict) and item.get("valor"):
             # Verificar se correcao existente prevalece
+            # O caminho no overlay é cargo[idx].requisitos_adicionais[i] (sem .valor)
             caminho_base = f"cargo[{idx_cargo}].requisitos_adicionais[{i}]"
             # Se houver correcao para o valor, usar; senão usar valor do modelo
             correcao_encontrada = None
-            for k in correcoes:
-                if k.startswith(caminho_base + ".valor"):
-                    correcao_encontrada = correcoes[k]
+            for k, v in correcoes.items():
+                # O overlay pode ter o caminho completo com .valor ou sem
+                if k == caminho_base or k == caminho_base + ".valor":
+                    correcao_encontrada = v
                     break
             texto = correcao_encontrada if correcao_encontrada else item.get("valor")
             pagina = item.get("pagina")
@@ -344,11 +404,13 @@ def _materializar_requirements_cargo(
         for j, item in enumerate(conteudos):
             if isinstance(item, dict) and item.get("valor"):
                 # Verificar se correcao existente prevalece
+                # O caminho no overlay é cargo[idx].disciplinas[i].conteudo_programatico[j] (sem .valor)
                 caminho_base = f"cargo[{idx_cargo}].disciplinas[{i}].conteudo_programatico[{j}]"
                 correcao_encontrada = None
-                for k in correcoes:
-                    if k.startswith(caminho_base + ".valor"):
-                        correcao_encontrada = correcoes[k]
+                for k, v in correcoes.items():
+                    # O overlay pode ter o caminho completo com .valor ou sem
+                    if k == caminho_base or k == caminho_base + ".valor":
+                        correcao_encontrada = v
                         break
                 texto = correcao_encontrada if correcao_encontrada else item.get("valor")
                 pagina = item.get("pagina")
