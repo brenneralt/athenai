@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23–27/11/2026 — Fase 0 concluída (23/11); **Fase 1 em andamento** (autorizada em 25/11 — GEMINI 17), tarefas 1a, 1b, 2 e 3 entregues.
+- **Data da sessão:** 23–28/11/2026 — Fase 0 concluída (23/11); **Fase 1 em andamento** (autorizada em 25/11 — GEMINI 17), **tarefas 1a, 1b, 2, 3, 4, 5, 6, 7, 8 e 9 entregues** (item 10 vai para a Fase 2).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -38,7 +38,7 @@
 
 ## Em andamento
 
-- Nada parado: tarefas 1a, 1b, 2 e 3 concluídas; próxima é a 4 (edital + Edital Analyzer) — **liberada pela decisão de 27/11/2026 (horas sem teto)**.
+- Nada parado: **tarefas 1a–9 da Fase 1 concluídas** (28/11/2026); item 10 (diagnóstico de entrada) depende de banco de questões e segue para a Fase 2 — a Fase 1 fica aguardando `GEMINI_API_KEY`, credenciais do Telegram, caminho do cofre (`ATHENAI_VAULT_PATH`) e confirmação de inscrição no IBGE.
 
 ## Fase 1 — progresso (GEMINI 14.2)
 
@@ -49,11 +49,11 @@
 | 2 Entrevista + perfil + metas + disponibilidade | ✅ **concluída em 26/11/2026** | `uv run pytest -q` → **55 passed**; `uv run alembic current` → `9c84f275f39b (head)`; migração `0002` cria `profile_fact`, `goal`, `availability_slot`, `interview_session`, `interview_answer`; motor com blocos A–G, uma pergunta por vez, "não sei"/pular, resumo+confirmação por bloco, estado salvo a cada resposta (retomável), fatos com origem "declarado" + pergunta geradora, meta com prazo no bloco B e disponibilidade semanal no bloco C; CLI `uv run athenai entrevista` com teste ponta a ponta (EOF + retomada); defeitos reais pegos por teste: metadata do Alembic sem os modelos novos (migração vazia) e flush ausente na substituição de fatos |
 | 3 Oportunidades + monitor envolvido + Telegram | ✅ **concluída em 26/11/2026** | `uv run pytest -q` → **86 passed**; `uv run alembic current` → `72dcb891429a (head)`; migração `0003` cria `opportunity`, `opportunity_source`, `opportunity_update`; script original **copiado sem alterações** para `scripts/` (`cmp` idêntico) e envolvido por adaptador que: compara estado com cache, registra mudança de status (só para frente), retificações no histórico, falhas de coleta em `audit_log` (nunca silenciadas), baseline automático do estado real do scratch (sem alerta falso) e alerta em terminal + Telegram (falha do canal registrada); CLI `athenai oportunidade add\|lista\|mudar` e `athenai monitor [--intervalo MIN]`; regra "rumor não é oportunidade" testada; defeito real pego pelo teste: `joinedload` de coleção exigia `.unique()` |
 | 4 Importação de edital + Edital Analyzer + revisão humana | ✅ **concluída em 28/11/2026** | `uv run pytest` → **112 passed** (26 novos testes de integração); migração `0004` (hash, versão, texto por página, `escaneado`, `extracao`, `correcoes`, `extracao_estado`); PyMuPDF (SHA-256, idempotência, detecção OCR), schema Pydantic (Apêndice B), revisão humana lado a lado com overlay `correcoes`; CLI `athenai edital importar\|listar\|mostrar\|extrair\|revisar`; CLI `athenai biblioteca listar\|salvar`; fixture IBGE 03/2026 testada; corrigidos: estado_revisao "conferido" → "confirmado"/"corrigido"; caminho absoluto em biblioteca.py → Settings; contrato `ultima_versao` → `ultima` |
-| 5 Elegibilidade determinística | ⬜ | |
-| 6 Disciplinas e conteúdos por cargo | ⬜ | |
-| 7 Compatibilidade e ranking explicáveis | ⬜ | |
-| 8 Planejamento reverso + plano semanal | ⬜ | |
-| 9 Exportação de mão única para o Obsidian | ⬜ | requer `ATHENAI_VAULT_PATH` |
+| 5 Elegibilidade determinística | ✅ **concluída em 28/11/2026** | `uv run pytest -q` → **138 passed** (26 novos testes de elegibilidade); 4 estados (elegivel, provavelmente_elegivel, nao_elegivel, indeterminado); regras em código: escolaridade, formação específica, registro, requisitos adicionais; dado ausente → indeterminado; curso em andamento → indeterminado; CLI `athenai elegibilidade <chave>` |
+| 6 Disciplinas e conteúdos por cargo | ✅ **concluída em 28/11/2026** | `uv run pytest -q` → **142 passed** (4 novos testes); modelos `Discipline` e `Topic`; materialização automática junto com revisão; CLI `athenai disciplinas <chave>` |
+| 7 Compatibilidade e ranking explicáveis | ✅ **concluída em 28/11/2026** | `uv run pytest -q` → **172 passed** (30 novos testes); 3 indicadores separados: adequação (0-100 com fatores), prontidão (diagnóstico), probabilidade (qualitativa); ranking multi-edital por adequação; CLI `athenai compatibilidade <chave>` |
+| 8 Planejamento reverso + plano semanal | ✅ **concluída em 28/11/2026** | `uv run pytest -q` → **188 passed** (16 novos testes); Apêndice D: dias/horas restantes, distribuição por prioridade (peso × lacuna), reservas (revisão 20%, simulados 10%, folga 10%), mínimo por disciplina; aviso se horas insuficientes; recalculo semanal; CLI `athenai plano <chave>` |
+| 9 Exportação de mão única para o Obsidian | ✅ **concluída em 28/11/2026** | `uv run pytest -q` → **203 passed** (15 novos testes: 10 de notas + 5 de integração); pacote `vault/` com `notas.py` (frontmatter estável `id/tipo/origem/atualizado_em`, marcadores `<!-- athenai:inicio -->`/`<!-- athenai:fim -->`, só a região gerada muda, anexo seguro sem marcadores) e `exportador.py` (perfil, edital, cargo, plano, disciplina, índice com links `[[...]]`); exportação idempotente (2ª rodada = tudo "inalterada", bytes iguais); anotações do usuário sobrevivem; CLI `athenai vault exportar [--vault]` (sem `ATHENAI_VAULT_PATH` → aviso e código 2); smoke real: 4 notas criadas e 4 inalteradas na 2ª execução |
 | 10 Diagnóstico de entrada | ⬜ | adiado para Fase 2 (sem banco de questões) |
 
 ## Pendente — plano da Fase 1 (tarefas de até 1 dia, ordem da seção 14.2)
@@ -69,7 +69,7 @@
 | 6 | Disciplinas e conteúdos programáticos por cargo | 0,5 dia | digitação do conteúdo do IBGE 03/2026 |
 | 7 | Compatibilidade e ranking explicáveis (3 indicadores separados, pesos versionados) | 1,5 dia | misturar indicadores (proibido) e "chance" sem base |
 | 8 | Planejamento reverso + plano semanal (Apêndice D, funções puras com testes) | 1,5 dia | fórmulas precisam de ajuste realista |
-| 9 | Exportação de mão única para o Obsidian (idempotente, frontmatter + marcadores) | 1 dia | sobrescrever área do usuário (proibido) |
+| 9 | Exportação de mão única para o Obsidian (idempotente, frontmatter + marcadores) | 1 dia | sobrescrever área do usuário (proibido) — **feita (28/11/2026)** |
 | 10 | Diagnóstico de entrada | 0,5 dia | **depende de questões** — sem banco, adia para Fase 2 |
 
 **Total estimado: 13–15 dias úteis**. Horas sem teto desde 27/11/2026 (decisão do usuário, ver time-box); a data que passa a governar é o **congelamento de 20/12/2026** (GEMINI 3.3/3.4). Se faltar calendário, cortar de baixo para cima (10 → 9 → 8 …), nunca estendendo o congelamento.
@@ -92,7 +92,7 @@
   - `tests/integration/test_cli_oportunidade.py` (3): cadastro/lista/mudar pelo CLI com histórico, recusa de transição para trás, monitor end-to-end com módulo falso (novidade + falha + 3ª execução sem alerta);
   - `tests/unit/test_smoke.py` (2): importação do pacote e FTS5.
 - Evidências de correção durante as entregas (testes pegaram defeitos reais): engine do Alembic pulava as PRAGMAs (WAL não era aplicado), `storage/` inexistente quebrava `upgrade`, `rotas={}` era confundido com `None` e recebia rotas padrão, metadata do Alembic não importava modelos novos (migrações 0002 e 0003 saíram vazias na 1ª tentativa), `registrar_fato` não dava flush antes de selecionar e `listar_oportunidades` falhava sem `.unique()` em `joinedload` de coleção — todos corrigidos e re-testados.
-- **Não cobertos:** elegibilidade, ranking, plano, exportação, diagnóstico (ainda não existem); **execução real do monitor com rede** (testes usam módulo falso) e **chamada real ao Telegram/Gemini** (sem credenciais no ambiente).
+- **Não cobertos:** diagnóstico/questões (Fase 2); **execução real do monitor com rede** (testes usam módulo falso) e **chamada real ao Telegram/Gemini** (sem credenciais no ambiente). Cobertos desde então: elegibilidade, disciplinas, compatibilidade, plano e **exportação Obsidian (tarefa 9, `tests/unit/test_vault_notas.py` + `tests/integration/test_vault_exportacao.py`)**.
 
 ## Medições de RAM, CPU e tempo
 
@@ -113,6 +113,7 @@
 | 28/11/2026 | `uv run pytest -q` (93 testes, após tarefa 4) | ~1,5 s |
 | 28/11/2026 | Banco real `storage/athenai.db` (migração 0004) | 13 tabelas, WAL confirmado |
 | 28/11/2026 | Dependências novas (tarefa 4) | pymupdf 2.2.4 (extração de texto PDF) |
+| 28/11/2026 | `uv run pytest -q` (203 testes, após tarefas 5–9) | ~9 s |
 
 ## Problemas conhecidos e riscos
 
@@ -142,4 +143,4 @@
 1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerraram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos). Sem inscrição, a prova-alvo muda e todo o planejamento depende disso.
 2. ~~Decidir o time-box restante~~ — **resolvido em 27/11/2026: horas sem teto**; tarefas 4–10 liberadas na ordem da GEMINI 14.2 (próxima: a 4).
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
-4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o caminho do cofre do Obsidian (tarefa 9).
+4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).

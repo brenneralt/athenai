@@ -438,7 +438,182 @@ def cmd_edital_revisar(
     return 0
 
 
-# ---------- biblioteca de editais históricos (GEMINI 14.2.4) ----------
+def cmd_elegibilidade(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Avalia elegibilidade do usuário para um edital (tarefa 5)."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.contests import elegibilidade as mod_eleg
+        from athenai.contests.models import NoticeVersion
+
+        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
+            NoticeVersion.versao.desc()
+        ).first()
+        if nv is None:
+            escrever(f"Edital não encontrado: {args.chave}")
+            return 2
+        if nv.extracao_estado != "conferido":
+            escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
+            return 2
+
+        resultados = mod_eleg.avaliar_edital(db, nv.id)
+        if not resultados:
+            escrever("Nenhuma posição materializada neste edital.")
+            return 0
+
+        for i, res in enumerate(resultados, 1):
+            escrever(f"Posição {i}: {res.estado.upper()}")
+            escrever(f"  {res.resumo}")
+            for req in res.requisitos:
+                escrever(f"  - [{req.estado}] {req.texto}")
+                escrever(f"    página: {req.pagina} | dado: {req.dado_perfil or 'n/a'}")
+                escrever(f"    justificativa: {req.justificativa}")
+            escrever("")
+    return 0
+
+
+def cmd_disciplinas_listar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista disciplinas e tópicos do conteúdo programático de um edital (tarefa 6)."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.contests.models import Discipline, NoticeVersion, Topic
+        from sqlalchemy.orm import joinedload
+
+        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
+            NoticeVersion.versao.desc()
+        ).first()
+        if nv is None:
+            escrever(f"Edital não encontrado: {args.chave}")
+            return 2
+        if nv.extracao_estado != "conferido":
+            escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
+            return 2
+
+        for pos in nv.posicoes:
+            escrever(f"Cargo: {pos.nome}")
+            disciplinas = db.query(Discipline).filter_by(position_id=pos.id).all()
+            if not disciplinas:
+                escrever("  (sem disciplinas materializadas)")
+                continue
+            for disc in disciplinas:
+                qtd = f" ({disc.quantidade_questoes} q)" if disc.quantidade_questoes else ""
+                peso = f" [peso {disc.peso}]" if disc.peso else ""
+                escrever(f"  Disciplina: {disc.nome}{qtd}{peso}")
+                topicos = db.query(Topic).filter_by(discipline_id=disc.id).all()
+                for topico in topicos:
+                    pag = f" p.{topico.pagina}" if topico.pagina else ""
+                    escrever(f"    - {topico.texto}{pag}")
+                escrever("")
+    return 0
+
+
+def cmd_compatibilidade(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Avalia compatibilidade (adequação, prontidão, probabilidade) para um edital (tarefa 7)."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.contests import compatibilidade as mod_comp
+        from athenai.contests.models import NoticeVersion
+
+        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
+            NoticeVersion.versao.desc()
+        ).first()
+        if nv is None:
+            escrever(f"Edital não encontrado: {args.chave}")
+            return 2
+        if nv.extracao_estado != "conferido":
+            escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
+            return 2
+
+        resultados = mod_comp.avaliar_edital_completo(db, nv.id)
+        if not resultados:
+            escrever("Nenhuma posição materializada neste edital.")
+            return 0
+
+        # Ranking por adequação
+        ranking = mod_comp.ranking_multi_edital(db, resultados)
+
+        for i, res in enumerate(ranking, 1):
+            escrever(f"#{i} {res.cargo} — Adequação: {res.indice_adequacao.valor}/100")
+            escrever(f"    Elegibilidade: {res.elegibilidade.estado.upper()}")
+            escrever(f"    Prontidão: {res.prontidao.valor if res.prontidao.valor is not None else 'sem diagnóstico'}")
+            escrever(f"    Probabilidade: {res.probabilidade.estado} — {res.probabilidade.justificativa}")
+            
+            # Fatores de adequação
+            if res.indice_adequacao.fatores_positivos:
+                escrever("    Fatores positivos:")
+                for f in res.indice_adequacao.fatores_positivos:
+                    escrever(f"      + {f.nome}: {f.valor:.1f} ({f.descricao})")
+            if res.indice_adequacao.fatores_negativos:
+                escrever("    Fatores negativos:")
+                for f in res.indice_adequacao.fatores_negativos:
+                    escrever(f"      - {f.nome}: {f.valor:.1f} ({f.descricao})")
+            escrever("")
+    return 0
+
+
+def cmd_plano(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Gera plano semanal reverso até a prova (tarefa 8)."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.contests import planejamento as mod_plan
+        from athenai.contests.models import NoticeVersion
+
+        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
+            NoticeVersion.versao.desc()
+        ).first()
+        if nv is None:
+            escrever(f"Edital não encontrado: {args.chave}")
+            return 2
+        if nv.extracao_estado != "conferido":
+            escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
+            return 2
+
+        planos = mod_plan.gerar_plano_para_edital(db, nv.id)
+        if not planos:
+            escrever("Nenhuma posição materializada neste edital.")
+            return 0
+
+        for plano in planos:
+            mod_plan.imprimir_plano(plano, escrever)
+    return 0
+
+
+def cmd_vault_exportar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Exporta notas para o cofre Obsidian — mão única, idempotente (tarefa 9)."""
+    from athenai.vault import exportar_vault
+
+    settings = Settings.from_env()
+    vault = Path(args.vault) if getattr(args, "vault", None) else settings.vault_path
+    if vault is None:
+        escrever(
+            "Cofre do Obsidian não configurado: defina ATHENAI_VAULT_PATH "
+            "no .env ou informe --vault."
+        )
+        return 2
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        resumo = exportar_vault(db, vault)
+
+    escrever(
+        f"Cofre: {resumo.vault} — {len(resumo.notas)} nota(s): "
+        f"{resumo.criadas} criada(s), {resumo.atualizadas} atualizada(s), "
+        f"{resumo.inalteradas} inalterada(s)."
+    )
+    for nota in resumo.notas:
+        if nota.acao != "inalterada":
+            escrever(f"  [{nota.acao}] {nota.tipo}: {nota.caminho}")
+    escrever("Exportação de mão única: o que você escrever fora das regiões geradas foi preservado.")
+    return 0
 
 
 def cmd_biblioteca_listar() -> int:
@@ -451,9 +626,12 @@ def cmd_biblioteca_listar() -> int:
         return 0
 
     for ed in editais:
-        print(f"{ed['chave']} — v{ed['ultima']['data'][:10] if ed.get('ultima') else 'n/a'}")
-        if ed.get('observacao'):
-            print(f"  obs: {ed.get('observacao')}")
+        ultima = ed.get('ultima')
+        data_str = ultima.get('data', '')[:10] if ultima else 'n/a'
+        obs_str = ultima.get('observacao', '') if ultima else ''
+        print(f"{ed['chave']} — v{data_str}")
+        if obs_str:
+            print(f"  obs: {obs_str}")
     return 0
 
 
@@ -557,6 +735,26 @@ def main(argv: list[str] | None = None) -> int:
     rev.add_argument("--versao", type=int, default=None)
     rev.add_argument("--finalizar", action="store_true", help="materializar Position/Requirement ao final")
 
+    # Elegibilidade (GEMINI 9.4)
+    eleg = sub.add_parser("elegibilidade", help="avaliar elegibilidade para um edital (9.4)")
+    eleg.add_argument("chave", help="chave do edital (ex.: ibge-03-2026)")
+    eleg.add_argument("--versao", type=int, default=None, help="versão específica")
+
+    # Disciplinas e conteúdos programáticos (GEMINI 9.2, tarefa 6)
+    disc = sub.add_parser("disciplinas", help="listar disciplinas e tópicos de um edital (9.2, tarefa 6)")
+    disc.add_argument("chave", help="chave do edital")
+    disc.add_argument("--versao", type=int, default=None, help="versão específica")
+
+    # Compatibilidade e ranking (GEMINI 9.5, tarefa 7)
+    comp = sub.add_parser("compatibilidade", help="avaliar compatibilidade: adequação, prontidão, probabilidade (9.5, tarefa 7)")
+    comp.add_argument("chave", help="chave do edital")
+    comp.add_argument("--versao", type=int, default=None, help="versão específica")
+
+    # Planejamento reverso (GEMINI 5.5, Apêndice D, tarefa 8)
+    plano = sub.add_parser("plano", help="gerar plano semanal reverso até a prova (5.5, tarefa 8)")
+    plano.add_argument("chave", help="chave do edital")
+    plano.add_argument("--versao", type=int, default=None, help="versão específica")
+
     # Biblioteca de editais históricos (para comparação)
     sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")
     sub_bib_sub = sub_bib.add_subparsers(dest="subcomando", required=True)
@@ -564,6 +762,12 @@ def main(argv: list[str] | None = None) -> int:
     salvar = sub_bib_sub.add_parser("salvar", help="salvar edital atual na biblioteca")
     salvar.add_argument("chave", help="chave única do concurso (ex.: ibge-03-2026)")
     salvar.add_argument("--observacao", default="", help="observação sobre o edital")
+
+    # Exportação para o Obsidian (GEMINI 5.7 e 11, tarefa 9)
+    vault = sub.add_parser("vault", help="exportação de mão única para o Obsidian (5.7, tarefa 9)")
+    vault_sub = vault.add_subparsers(dest="subcomando", required=True)
+    exp = vault_sub.add_parser("exportar", help="escrever/atualizar notas no cofre (idempotente)")
+    exp.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
 
     args = parser.parse_args(argv)
 
@@ -590,11 +794,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.subcomando == "revisar":
             return cmd_edital_revisar(args)
 
+    if args.comando == "elegibilidade":
+        return cmd_elegibilidade(args)
+
+    if args.comando == "compatibilidade":
+        return cmd_compatibilidade(args)
+
+    if args.comando == "plano":
+        return cmd_plano(args)
+
     if args.comando == "biblioteca":
         if args.subcomando == "listar":
             return cmd_biblioteca_listar()
         if args.subcomando == "salvar":
             return cmd_biblioteca_salvar(args)
+
+    if args.comando == "disciplinas":
+        return cmd_disciplinas_listar(args)
+
+    if args.comando == "vault":
+        return cmd_vault_exportar(args)
+
     return 2
 
 

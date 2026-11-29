@@ -47,19 +47,22 @@ athenai/
 │   ├── questions/          # ⬜ banco de questões (F2)
 │   ├── teaching/           # ⬜ professor (F4)
 │   ├── knowledge/          # ⬜ ingestão documental (F3)
-│   ├── vault/              # ⬜ exportação Obsidian (F1)
+│   ├── vault/              # ✅ exportação Obsidian: notas idempotentes com
+│   │                       #    frontmatter estável + marcadores (F1, tarefa 9)
 │   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
 │                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
-├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca` (6.1)
+├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault` (6.1)
 ├── scripts/                # ✅ monitor_concursos.py (cópia íntegra do original, sem alterações)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── web/                    # ⬜ só com telas que justifiquem (ADR)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
 │   └── versions/           # ✅ 0001 audit_log/llm_usage; 0002 perfil + entrevista;
 │                           #    0003 opportunity + fontes + histórico; 0004 position/requirement
-├── tests/{unit,integration,fixtures}/  # ✅ 112 testes (config, backup, auditoria, migração,
+├── tests/{unit,integration,fixtures}/  # ✅ 203 testes (config, backup, auditoria, migração,
 │                                       #    gateway, catálogo, perfil, motor, oportunidades,
-│                                       #    monitor, Telegram, CLI ponta a ponta, revisão)
+│                                       #    monitor, Telegram, CLI ponta a ponta, revisão,
+│                                       #    elegibilidade, disciplinas, compatibilidade,
+│                                       #    planejamento, exportação Obsidian)
 ├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003
 ├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação + biblioteca_editais/
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
@@ -105,12 +108,41 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 
 ## 8. Estado atual vs. previsto
 
-- **Existe (Fase 1, tarefas 1a + 1b + 2 + 3 + 4 — 28/11/2026):** `core/` com `Settings` (ambiente + `.env` sem dependência externa), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage` (GEMINI 8), `registrar_auditoria` determinística, backup do banco com a API do SQLite e rotação de 10 arquivos; Alembic com migrações `0001`–`0004` e **backup automático antes de qualquer migração de escrita** (comandos de leitura não geram backup). `llm/` com **Model Gateway**: seleção de provedor por tarefa, fallback, `ErroIndisponibilidade`, validação Pydantic com 1 nova tentativa limitada, registro de uso em `llm_usage` e adaptador Gemini via REST (stdlib). `interview/` + `profile/` com a **entrevista de entrada** (catálogo A–G, motor retomável, fatos com origem "declarado", metas e disponibilidade). `contests/` com **oportunidades** (`opportunity` + fontes + histórico, transição só para frente, regra "rumor não é oportunidade"), **adaptador do `monitor_concursos.py`** (script copiado íntegro para `scripts/`, envolvido sem reescrita: baseline, detecção de mudança, falhas auditadas), **edital** (PyMuPDF + Pydantic Apêndice B + revisão humana lado a lado com overlay `correcoes`), **biblioteca de editais históricos** (storage/biblioteca_editais/ via Settings, CLI `athenai biblioteca listar|salvar`) e **alertas Telegram** (bot API simples). **`cli.py`** com `athenai entrevista|oportunidade|monitor|edital|biblioteca`. **112 testes passando** (86 originais + 26 novos, incluindo testes de revisão de campos de lista como requisitos_adicionais). Corrigidos: estado_revisao "conferido" → "confirmado"/"corrigido"; caminho absoluto em biblioteca.py → Settings; contrato `ultima_versao` → `ultima`.
-- **Decisão registrada:** FastAPI (`api/`) adiado até haver consumidor real — a Fase 1 começa por CLI; regra reversível, sem ADR (biblioteca/estrutura, GEMINI 3.2).
-- **Pendência de validação (GEMINI 6.2):** chamada real ao Gemini com `GEMINI_API_KEY`; confirmar modelo (`ATHENAI_GEMINI_MODELO`, ajustável no `.env`) e limites do free tier antes de depender deles. Idem `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` (sem credenciais, o monitor avisa "Telegram não configurado").
-- **Próximo (tarefa 4):** importação de edital PDF (PyMuPDF) + Edital Analyzer com revisão humana — fixture: IBGE 03/2026. Horas sem teto desde 27/11/2026 (decisão do usuário); ordem da GEMINI 14.2, congelamento em 20/12/2026.
-- **Código externo a integrar (não modificado):** cópia íntegra do `monitor_concursos.py` em `scripts/` (original no scratch permanece intocado); projeto **Concursando/ConcursoQuestões** (React+Vite+Supabase, 17.698 questões em JSON) — mantido separado, importação por arquivo (ADR-003).
-- **Ainda não existe:** API, extração de edital, elegibilidade, ranking, plano e exportação para o Obsidian.
+### **Existe (Fase 1, tarefas 1a + 1b + 2 + 3 + 4):**
+
+- `core/` com `Settings` (ambiente + `.env`), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage`, `registrar_auditoria` determinística, backup automático antes de migrações.
+- `llm/` com **Model Gateway**: fallback, `ErroIndisponibilidade`, validação Pydantic, adaptador Gemini REST via `stdlib`.
+- `interview/` + `profile/` com o **motor retomável** e fatos com origem "declarado".
+- `contests/` com **oportunidades**, **monitor adaptado**, **Telegram alerts**, **edital** (PyMuPDF + Pydantic Apêndice B + revisão humana lado a lado com overlay `correcoes`), **biblioteca de editais históricos** (CLI `athenai biblioteca listar|salvar`), **Eligibility Engine** (9.4 — 4 estados determinísticos, regras em código), **Disciplinas/Tópicos** (tarefa 6 — materialização automática com peso, quantidade de questões e conteúdo programático), **Compatibility Engine** (9.5 — 3 indicadores separados: adequação, prontidão, probabilidade; ranking multi-edital) e **Planejamento reverso** (5.5, Apêndice D — dias/horas, prioridades, reservas, plano semanal, avisos se déficit).
+- **`cli.py`** com `athenai entrevista|oportunidade|monitor|edital|biblioteca`.
+- **112 testes** (unit + integration).
+
+### **Corrigidos recentemente (avaliação 4):**
+
+- Overlay de correções agora funciona para `requisitos_adicionais` e `conteudo_programatico` (caminhos compatíveis).
+- Estados de revisão: `confirmado`/`corrigido` (unificado com `ESTADOS_REVISAO`).
+- Caminho absoluto em `biblioteca.py` → `Settings`.
+- Contrato `ultima_versao` → `ultima` em `listar_concursos()`.
+- Observação da biblioteca exibida corretamente no CLI.
+- Categorias de requisito ampliadas para incluir `requisito` e `conteudo_programatico`.
+- Ator `humano` adicionado ao tipo `Ator`.
+
+### **Pendência de validação (GEMINI 6.2):**
+
+- Chamada real ao Gemini com `GEMINI_API_KEY`; confirmar modelo e limites do free tier.
+
+### **Próximos (tarefas 5–6):**
+
+- **Elegibilidade** (código determinístico com base em profile + editais materializados).
+- **Exportação para Obsidian** (vault idempotente, frontmatter estável).
+
+### **Ainda não existe:**
+
+- API (adiado até consumidor real).
+- Banco de questões.
+- Professor/Knowledge.
+- Planejamento reverso.
+- Integração com proyecto ConcursoQuestões (React+Vite+Supabase) via ADR-003.
 
 ## 9. Experiência e interface futura
 
