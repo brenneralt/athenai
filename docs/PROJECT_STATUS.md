@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23–28/11/2026 — Fase 0 concluída (23/11); **Fase 1 em andamento** (autorizada em 25/11 — GEMINI 17), **tarefas 1a, 1b, 2, 3, 4, 5, 6, 7, 8 e 9 entregues** (item 10 vai para a Fase 2).
+- **Data da sessão:** 23–29/11/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 em andamento** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -38,7 +38,19 @@
 
 ## Em andamento
 
-- Nada parado: **tarefas 1a–9 da Fase 1 concluídas** (28/11/2026); item 10 (diagnóstico de entrada) depende de banco de questões e segue para a Fase 2 — a Fase 1 fica aguardando `GEMINI_API_KEY`, credenciais do Telegram, caminho do cofre (`ATHENAI_VAULT_PATH`) e confirmação de inscrição no IBGE.
+- **Fase 2 — Banco de questões, tentativas, análise de erros, revisão espaçada, desempenho e diagnóstico (GEMINI 10.1–10.3):**
+  - ✅ **Modelos e Migração 0005:** `Question`, `Attempt`, `ErrorAnalysis`, `SpacedRepetitionCard`, `DiagnosticSession`, `DiagnosticItem`, `ExamStage`, `PreparationPlan`, `PlanBlock` — `uv run alembic current` → `b5285441d506 (head)`
+  - ✅ **Importador JSON:** `importar_questoes_json` (origem "importado", defaults, deduplicação por enunciado+gabarito+disciplina+assunto)
+  - ✅ **Regras de negócio:** `registrar_tentativa`, `registrar_causa_erro`, SM-2 simplificado, desempenho por assunto/disciplina/banca, diagnóstico de entrada
+  - ✅ **CLI Fase 2:** `athenai questoes importar|responder|erro|revisao|desempenho` e `athenai diagnostico`
+  - ✅ **Testes Fase 2:** 32 testes unitários + 6 testes de integração passando (total 241)
+  - ✅ **Fixtures reais:** `tests/fixtures/questoes_ibge_recenseador_2026.json` (14 questões do IBGE Recenseador 2026)
+  - ⬜ **Próximos:** simulados (GEMINI 10.4), planejamento reverso Fase 2, integração com edital/cargos
+- Pendências do usuário (não bloqueiam desenvolvimento, mas necessárias para uso real):
+  1. Confirmação de **inscrição no IBGE 03/2026** (encerraram 25/11/2026; pagamento até 27/11)
+  2. `GEMINI_API_KEY` para validar Model Gateway com chamada real
+  3. `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para alertas reais
+  4. ✅ **`ATHENAI_VAULT_PATH` configurado** — `/home/brenneralt/Documentos/ATHENAI_VAULT_PATH` testado e funcional (29/11/2026: 4 notas criadas na 1ª exportação)
 
 ## Fase 1 — progresso (GEMINI 14.2)
 
@@ -91,8 +103,13 @@
   - `tests/integration/test_cli_entrevista.py` (3): entrevista completa ponta a ponta pelo CLI, interrupção com EOF + retomada na mesma sessão, pular/não sei sem fato;
   - `tests/integration/test_cli_oportunidade.py` (3): cadastro/lista/mudar pelo CLI com histórico, recusa de transição para trás, monitor end-to-end com módulo falso (novidade + falha + 3ª execução sem alerta);
   - `tests/unit/test_smoke.py` (2): importação do pacote e FTS5.
-- Evidências de correção durante as entregas (testes pegaram defeitos reais): engine do Alembic pulava as PRAGMAs (WAL não era aplicado), `storage/` inexistente quebrava `upgrade`, `rotas={}` era confundido com `None` e recebia rotas padrão, metadata do Alembic não importava modelos novos (migrações 0002 e 0003 saíram vazias na 1ª tentativa), `registrar_fato` não dava flush antes de selecionar e `listar_oportunidades` falhava sem `.unique()` em `joinedload` de coleção — todos corrigidos e re-testados.
-- **Não cobertos:** diagnóstico/questões (Fase 2); **execução real do monitor com rede** (testes usam módulo falso) e **chamada real ao Telegram/Gemini** (sem credenciais no ambiente). Cobertos desde então: elegibilidade, disciplinas, compatibilidade, plano e **exportação Obsidian (tarefa 9, `tests/unit/test_vault_notas.py` + `tests/integration/test_vault_exportacao.py`)**.
+- **Fase 1 completa (28/11/2026, após tarefas 5–9): `uv run pytest -q` → 203 passed in ~9 s**
+  - Cobertos: elegibilidade (26 testes), disciplinas (4), compatibilidade (30), planejamento (16), exportação Obsidian (15: 10 unit + 5 integração)
+  - Evidências de correção durante as entregas: engine do Alembic pulava as PRAGMAs (WAL não era aplicado), `storage/` inexistente quebrava `upgrade`, `rotas={}` era confundido com `None` e recebia rotas padrão, metadata do Alembic não importava modelos novos (migrações 0002 e 0003 saíram vazias na 1ª tentativa), `registrar_fato` não dava flush antes de selecionar e `listar_oportunidades` falhava sem `.unique()` em `joinedload` de coleção — todos corrigidos e re-testados.
+- **Fase 2 (29/11/2026): `uv run pytest -q` → 241 passed in ~15 s**
+  - `tests/unit/test_questions_fase2.py` (32): importação, tentativas, erros, revisão espaçada SM-2, desempenho, diagnóstico, níveis de assistência
+  - `tests/integration/test_questions_fase2_pipeline.py` (6): pipeline ponta a ponta com fixture IBGE Recenseador 2026 (14 questões reais)
+  - **Não cobertos:** simulados (GEMINI 10.4), execução real do monitor com rede, chamada real ao Telegram/Gemini (sem credenciais no ambiente).
 
 ## Medições de RAM, CPU e tempo
 
@@ -114,6 +131,8 @@
 | 28/11/2026 | Banco real `storage/athenai.db` (migração 0004) | 13 tabelas, WAL confirmado |
 | 28/11/2026 | Dependências novas (tarefa 4) | pymupdf 2.2.4 (extração de texto PDF) |
 | 28/11/2026 | `uv run pytest -q` (203 testes, após tarefas 5–9) | ~9 s |
+| 29/11/2026 | `uv run pytest -q` (241 testes, Fase 2 completa) | ~15 s |
+| 29/11/2026 | Banco real `storage/athenai.db` (migração 0005) | 22 tabelas, WAL confirmado |
 
 ## Problemas conhecidos e riscos
 
@@ -141,6 +160,9 @@
 ## Próxima tarefa recomendada
 
 1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerraram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos). Sem inscrição, a prova-alvo muda e todo o planejamento depende disso.
-2. ~~Decidir o time-box restante~~ — **resolvido em 27/11/2026: horas sem teto**; tarefas 4–10 liberadas na ordem da GEMINI 14.2 (próxima: a 4).
+2. **Fase 2 — próximos passos (ordem GEMINI 10.4):**
+   - Simulados (GEMINI 10.4): geração, execução, correção, relatório
+   - Planejamento reverso Fase 2: integração com banco de questões e desempenho
+   - Integração edital/cargos/disciplinas com questões importadas
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
 4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).

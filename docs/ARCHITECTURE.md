@@ -1,6 +1,6 @@
 # AthenAI — Arquitetura
 
-> Estado: **Fase 1** (edital importação concluída). Este documento descreve o que foi decidido e o que existe. O que não existe está marcado como "previsto". Fonte normativa: `GEMINI.md` (Especificação Mestra v4.0 congelada).
+> Estado: **Fase 2 concluída (29/11/2026)** — banco de questões, tentativas, análise de erros, revisão espaçada (SM-2), desempenho e diagnóstico de entrada. Fase 1 completa (tarefas 1a–9). Este documento descreve o que foi decidido e o que existe. O que não existe está marcado como "previsto". Fonte normativa: `GEMINI.md` (Especificação Mestra v4.0 congelada).
 
 ## 1. Visão
 
@@ -43,27 +43,29 @@ athenai/
 │   ├── profile/            # ✅ profile_fact (origem/estado), goal, availability_slot (2)
 │   ├── contests/           # ✅ oportunidades (9.1), adaptador do monitor, Telegram (3), \\
 │   │                       #    edital/pydantic (tarefa 4), revisão humana |
-│   ├── planning/           # ⬜ planejamento reverso (F1)
-│   ├── questions/          # ⬜ banco de questões (F2)
+│   ├── planning/           # ✅ planejamento reverso (F1, tarefa 8)
+│   ├── questions/          # ✅ banco de questões (F2 — GEMINI 10.1–10.3): Question, Attempt,
+│   │                       #    ErrorAnalysis, SpacedRepetitionCard, DiagnosticSession, DiagnosticItem
 │   ├── teaching/           # ⬜ professor (F4)
 │   ├── knowledge/          # ⬜ ingestão documental (F3)
 │   ├── vault/              # ✅ exportação Obsidian: notas idempotentes com
 │   │                       #    frontmatter estável + marcadores (F1, tarefa 9)
 │   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
 │                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
-├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault` (6.1)
+├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico`
 ├── scripts/                # ✅ monitor_concursos.py (cópia íntegra do original, sem alterações)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── web/                    # ⬜ só com telas que justifiquem (ADR)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
 │   └── versions/           # ✅ 0001 audit_log/llm_usage; 0002 perfil + entrevista;
-│                           #    0003 opportunity + fontes + histórico; 0004 position/requirement
-├── tests/{unit,integration,fixtures}/  # ✅ 203 testes (config, backup, auditoria, migração,
+│                           #    0003 opportunity + fontes + histórico; 0004 position/requirement;
+│                           #    0005 question/attempt/error/sr_card/diagnostic/exam/prep
+├── tests/{unit,integration,fixtures}/  # ✅ 241 testes (config, backup, auditoria, migração,
 │                                       #    gateway, catálogo, perfil, motor, oportunidades,
 │                                       #    monitor, Telegram, CLI ponta a ponta, revisão,
 │                                       #    elegibilidade, disciplinas, compatibilidade,
-│                                       #    planejamento, exportação Obsidian)
-├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003
+│                                       #    planejamento, exportação Obsidian, questões F2)
+├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003, ADR-004, ADR-005
 ├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação + biblioteca_editais/
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
 ├── AGENTS.md               # ✅ ponteiro para GEMINI.md
@@ -108,14 +110,25 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 
 ## 8. Estado atual vs. previsto
 
-### **Existe (Fase 1, tarefas 1a + 1b + 2 + 3 + 4):**
+### **Existe (Fase 1 completa — tarefas 1a–9, 28/11/2026):**
 
 - `core/` com `Settings` (ambiente + `.env`), engine SQLite com WAL/FK (ADR-002), `audit_log` e `llm_usage`, `registrar_auditoria` determinística, backup automático antes de migrações.
 - `llm/` com **Model Gateway**: fallback, `ErroIndisponibilidade`, validação Pydantic, adaptador Gemini REST via `stdlib`.
 - `interview/` + `profile/` com o **motor retomável** e fatos com origem "declarado".
 - `contests/` com **oportunidades**, **monitor adaptado**, **Telegram alerts**, **edital** (PyMuPDF + Pydantic Apêndice B + revisão humana lado a lado com overlay `correcoes`), **biblioteca de editais históricos** (CLI `athenai biblioteca listar|salvar`), **Eligibility Engine** (9.4 — 4 estados determinísticos, regras em código), **Disciplinas/Tópicos** (tarefa 6 — materialização automática com peso, quantidade de questões e conteúdo programático), **Compatibility Engine** (9.5 — 3 indicadores separados: adequação, prontidão, probabilidade; ranking multi-edital) e **Planejamento reverso** (5.5, Apêndice D — dias/horas, prioridades, reservas, plano semanal, avisos se déficit).
-- **`cli.py`** com `athenai entrevista|oportunidade|monitor|edital|biblioteca`.
-- **112 testes** (unit + integration).
+- `vault/` com **exportação Obsidian idempotente** (tarefa 9 — frontmatter estável `id/tipo/origem/atualizado_em`, marcadores `<!-- athenai:inicio -->`/`<!-- athenai:fim -->`, anexo seguro sem marcadores).
+- **`cli.py`** com `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault`.
+- **203 testes** (unit + integration) Fase 1.
+
+### **Existe (Fase 2 completa — GEMINI 10.1–10.3, 29/11/2026):**
+
+- `questions/` com **banco de questões**: `Question` (origem: oficial/importado/gerado_ia, GEMINI 10.1), `Attempt` (nível de assistência 1–6, tipo de sessão), `ErrorAnalysis` (causa: desconhecimento/interpretacao/atencao/aplicacao/pegadinha; origem: inferida/confirmada), `SpacedRepetitionCard` (variante SM-2 simplificada: intervalo, facilidade/EF, repetições, próxima revisão).
+- **Importador JSON**: `importar_questoes_json` — origem "importado", defaults de banca/ano/orgao/cargo, deduplicação por enunciado+gabarito+disciplina+assunto.
+- **Regras de negócio** (`tentativas.py`): `registrar_tentativa` (auto-cria ErrorAnalysis no erro), `registrar_causa_erro` (cria ou atualiza), `_atualizar_cartao_revisao` (SM-2: 1ª repetição=1 dia, 2ª=6 dias, depois ×EF; erro reseta), `obter_revisoes_pendentes`, `registrar_revisao` (qualidade 0–5), `calcular_desempenho_por_assunto|disciplina|banca` (apenas independentes por padrão), diagnóstico de entrada (`iniciar_diagnostico`, `buscar_questoes_para_diagnostico`, `registrar_item_diagnostico`, `concluir_diagnostico`, `gerar_relatorio_diagnostico` com lacunas e nível de evidência).
+- **CLI Fase 2**: `athenai questoes importar|responder|erro|revisao|desempenho` e `athenai diagnostico`.
+- **Testes Fase 2**: 32 unitários (`tests/unit/test_questions_fase2.py`) + 6 integração (`tests/integration/test_questions_fase2_pipeline.py`) com fixture real IBGE Recenseador 2026 (14 questões).
+- **Migração 0005**: cria todas as tabelas Fase 2 com FKs, índices e constraints (unique em `error_analysis.attempt_id`, `spaced_repetition_card.escopo_tipo+escopo_id`).
+- **Total testes**: 241 passing.
 
 ### **Corrigidos recentemente (avaliação 4):**
 
@@ -136,13 +149,13 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Elegibilidade** (código determinístico com base em profile + editais materializados).
 - **Exportação para Obsidian** (vault idempotente, frontmatter estável).
 
-### **Ainda não existe:**
+### **Ainda não existe (Fase 3–4):**
 
 - API (adiado até consumidor real).
-- Banco de questões.
-- Professor/Knowledge.
-- Planejamento reverso.
-- Integração com proyecto ConcursoQuestões (React+Vite+Supabase) via ADR-003.
+- **Simulados** (GEMINI 10.4): geração, execução, correção, relatório.
+- **Professor/Knowledge** (Fases 3–4): ingestão documental, grafo de conhecimento, ensino com assistência decrescente.
+- **Planejamento reverso Fase 2**: integração com banco de questões e desempenho histórico.
+- Integração com proyecto ConcursoQuestões (React+Vite+Supabase) via ADR-003 (importação por arquivo já implementada na Fase 2).
 
 ## 9. Experiência e interface futura
 

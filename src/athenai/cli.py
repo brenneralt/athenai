@@ -7,6 +7,20 @@ Comandos:
   de oportunidades (GEMINI 9.1).
 - `athenai monitor` — verificação única do monitor envolvido (script original
   em `scripts/`, não modificado) com alerta em terminal e Telegram.
+- `athenai edital importar|listar|mostrar|extrair|revisar` — importação e revisão
+  de edital PDF (GEMINI 9.2).
+- `athenai elegibilidade` — avaliar elegibilidade para um edital (GEMINI 9.4).
+- `athenai disciplinas` — listar disciplinas e tópicos de um edital (tarefa 6).
+- `athenai compatibilidade` — avaliar adequação, prontidão, probabilidade (tarefa 7).
+- `athenai plano` — gerar plano semanal reverso até a prova (tarefa 8).
+- `athenai biblioteca listar|salvar` — gerenciar biblioteca de editais históricos.
+- `athenai vault exportar` — exportação de mão única para o Obsidian (tarefa 9).
+- `athenai questoes importar` — importar questões de JSON (Fase 2, ADR-003).
+- `athenai questoes responder` — registrar tentativa em uma questão (Fase 2).
+- `athenai questoes erro` — registrar causa de erro (Fase 2).
+- `athenai questoes revisao` — listar/registrar revisões espaçadas (Fase 2).
+- `athenai questoes desempenho` — relatórios de desempenho (Fase 2).
+- `athenai diagnostico` — diagnóstico de entrada por disciplina (Fase 2).
 
 Entrada/saída são injetáveis (`ler`/`escrever`) para teste determinístico.
 """
@@ -28,6 +42,29 @@ from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
 from athenai.interview.catalogo import NOMES_BLOCOS
 from athenai.interview.motor import MotorEntrevista, nome_do_bloco
+from athenai.questions import (
+    importar_questoes_json,
+    ErroImportacao,
+    registrar_tentativa,
+    registrar_causa_erro,
+    obter_revisoes_pendentes,
+    registrar_revisao,
+    calcular_desempenho_por_assunto,
+    calcular_desempenho_por_disciplina,
+    calcular_desempenho_por_banca,
+    iniciar_diagnostico,
+    buscar_questoes_para_diagnostico,
+    registrar_item_diagnostico,
+    concluir_diagnostico,
+    gerar_relatorio_diagnostico,
+    ErroTentativa,
+    ErroAnalise,
+    ErroDiagnostico,
+    NIVEL_ASSISTENCIA,
+    CAUSA_ERRO,
+    ORIGEM_CAUSA,
+    TIPO_SESSAO,
+)
 
 CONFIRMA = {"sim", "s"}
 REPROVA = {"não", "nao", "n"}
@@ -769,6 +806,56 @@ def main(argv: list[str] | None = None) -> int:
     exp = vault_sub.add_parser("exportar", help="escrever/atualizar notas no cofre (idempotente)")
     exp.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
 
+    # Questões, tentativas, erros, revisão espaçada (Fase 2, GEMINI 10)
+    quest = sub.add_parser("questoes", help="banco de questões, tentativas, erros, revisão (Fase 2)")
+    sub_quest = quest.add_subparsers(dest="subcomando", required=True)
+
+    imp_q = sub_quest.add_parser("importar", help="importar questões de arquivo JSON (ADR-003)")
+    imp_q.add_argument("arquivo", type=Path, help="caminho do JSON")
+    imp_q.add_argument("--origem", default="importado", choices=["oficial", "importado", "gerado_ia"])
+    imp_q.add_argument("--banca-default", default=None)
+    imp_q.add_argument("--ano-default", type=int, default=None)
+    imp_q.add_argument("--orgao-default", default=None)
+    imp_q.add_argument("--cargo-default", default=None)
+
+    resp = sub_quest.add_parser("responder", help="registrar tentativa em uma questão")
+    resp.add_argument("question_id", type=int)
+    resp.add_argument("resposta", help="A, B, C, D, E ou PULEI")
+    resp.add_argument("--tempo", type=int, default=None, help="tempo em segundos")
+    resp.add_argument("--confianca", type=int, default=None, help="0-100")
+    resp.add_argument("--assistencia", default="independente", choices=list(NIVEL_ASSISTENCIA))
+    resp.add_argument("--sessao", default="estudo", choices=list(TIPO_SESSAO))
+
+    erro_cmd = sub_quest.add_parser("erro", help="registrar causa de erro de uma tentativa")
+    erro_cmd.add_argument("attempt_id", type=int)
+    erro_cmd.add_argument("causa", choices=list(CAUSA_ERRO))
+    erro_cmd.add_argument("--origem", default="inferida", choices=list(ORIGEM_CAUSA))
+    erro_cmd.add_argument("--obs", default=None, help="observação livre")
+
+    rev = sub_quest.add_parser("revisao", help="listar ou registrar revisões espaçadas")
+    rev.add_argument("--listar", action="store_true", help="listar revisões pendentes")
+    rev.add_argument("--registrar", type=int, help="ID do cartão para registrar revisão")
+    rev.add_argument("--qualidade", type=int, help="0-5 (escala SM-2)")
+
+    des = sub_quest.add_parser("desempenho", help="relatórios de desempenho por assunto/disciplina/banca")
+    des.add_argument("--assunto", action="store_true", help="por assunto (padrão)")
+    des.add_argument("--disciplina", action="store_true", help="por disciplina")
+    des.add_argument("--banca", action="store_true", help="por banca")
+    des.add_argument("--filtrar-disciplina", default=None, help="filtrar por disciplina")
+    des.add_argument("--filtrar-banca", default=None, help="filtrar por banca")
+    des.add_argument("--todas-assistencias", action="store_true", help="incluir não-independentes")
+
+    # Diagnóstico de entrada (Fase 2, GEMINI 5.3, 10.1)
+    diag = sub.add_parser("diagnostico", help="diagnóstico de entrada por disciplina dos editais-alvo")
+    diag.add_argument("chave", help="chave do edital-alvo (ex.: ibge-03-2026)")
+    diag.add_argument("--versao", type=int, default=None, help="versão específica")
+    diag.add_argument("--disciplinas", nargs="+", default=None, help="disciplinas (padrão: todas do edital)")
+    diag.add_argument("--qtd", type=int, default=5, help="questões por disciplina")
+    diag.add_argument("--iniciar", action="store_true", help="iniciar nova sessão")
+    diag.add_argument("--continuar", type=int, default=None, help="continuar sessão pelo ID")
+    diag.add_argument("--relatorio", type=int, default=None, help="gerar relatório da sessão pelo ID")
+    diag.add_argument("--listar", action="store_true", help="listar sessões")
+
     args = parser.parse_args(argv)
 
     if args.comando == "entrevista":
@@ -815,7 +902,290 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "vault":
         return cmd_vault_exportar(args)
 
+    if args.comando == "questoes":
+        if args.subcomando == "importar":
+            return cmd_questoes_importar(args)
+        if args.subcomando == "responder":
+            return cmd_questoes_responder(args)
+        if args.subcomando == "erro":
+            return cmd_questoes_erro(args)
+        if args.subcomando == "revisao":
+            return cmd_questoes_revisao(args)
+        if args.subcomando == "desempenho":
+            return cmd_questoes_desempenho(args)
+
+    if args.comando == "diagnostico":
+        return cmd_diagnostico(args)
+
     return 2
+
+
+def cmd_questoes_importar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Importa questões de arquivo JSON (ADR-003)."""
+    from pathlib import Path
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            resultado = importar_questoes_json(
+                db,
+                Path(args.arquivo),
+                origem=args.origem,
+                banca_default=args.banca_default,
+                ano_default=args.ano_default,
+                orgao_default=args.orgao_default,
+                cargo_default=args.cargo_default,
+            )
+            db.commit()
+        except ErroImportacao as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        escrever(
+            f"Importação concluída: {resultado['importadas']} importada(s), "
+            f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas)."
+        )
+        if resultado["erros"]:
+            escrever("Erros:")
+            for err in resultado["erros"]:
+                escrever(f"  - {err}")
+    return 0
+
+
+def cmd_questoes_responder(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Registra uma tentativa em uma questão."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            tentativa = registrar_tentativa(
+                db,
+                args.question_id,
+                args.resposta,
+                tempo_segundos=args.tempo,
+                confianca_declarada=args.confianca,
+                nivel_assistencia=args.assistencia,
+                tipo_sessao=args.sessao,
+            )
+            db.commit()
+        except ErroTentativa as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        if tentativa.acerto is None:
+            escrever(f"Tentativa registrada: PULEI")
+        elif tentativa.acerto:
+            escrever(f"Tentativa registrada: ACERTO ✓")
+        else:
+            escrever(f"Tentativa registrada: ERRO ✗ (análise de erro pendente)")
+    return 0
+
+
+def cmd_questoes_erro(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Registra a causa de erro de uma tentativa."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            erro = registrar_causa_erro(
+                db,
+                args.attempt_id,
+                args.causa,
+                origem_causa=args.origem,
+                observacao=args.obs,
+            )
+            db.commit()
+        except ErroAnalise as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        escrever(f"Causa registrada: {erro.causa} ({erro.origem_causa})")
+    return 0
+
+
+def cmd_questoes_revisao(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista ou registra revisões espaçadas."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        if args.listar:
+            pendentes = obter_revisoes_pendentes(db)
+            if not pendentes:
+                escrever("Nenhuma revisão pendente.")
+                return 0
+            escrever(f"Revisões pendentes ({len(pendentes)}):")
+            for card in pendentes:
+                escrever(
+                    f"  #{card.id} [{card.escopo_tipo}:{card.escopo_chave}] "
+                    f"próxima: {card.proxima_revisao} "
+                    f"(intervalo: {card.intervalo_dias}d, EF: {card.facilidade:.1f}, reps: {card.repeticoes})"
+                )
+            return 0
+
+        if args.registrar is not None:
+            if args.qualidade is None:
+                escrever("Erro: --qualidade é obrigatório com --registrar")
+                return 2
+            from sqlalchemy import select
+            from athenai.questions.models import SpacedRepetitionCard
+
+            stmt = select(SpacedRepetitionCard).where(SpacedRepetitionCard.id == args.registrar)
+            card = db.execute(stmt).scalar_one_or_none()
+            if card is None:
+                escrever(f"Cartão {args.registrar} não encontrado")
+                return 2
+
+            try:
+                registrar_revisao(db, card, args.qualidade)
+                db.commit()
+            except ErroAnalise as e:
+                escrever(f"Erro: {e}")
+                return 2
+
+            escrever(
+                f"Revisão registrada: qualidade {args.qualidade} — "
+                f"próxima em {card.proxima_revisao} (intervalo {card.intervalo_dias}d)"
+            )
+            return 0
+
+        escrever("Use --listar para ver pendentes ou --registrar ID --qualidade 0-5")
+        return 2
+
+
+def cmd_questoes_desempenho(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Relatórios de desempenho por assunto/disciplina/banca."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        apenas_ind = not args.todas_assistencias
+
+        if args.disciplina:
+            res = calcular_desempenho_por_disciplina(
+                db, banca=args.filtrar_banca, apenas_independentes=apenas_ind
+            )
+            if args.filtrar_disciplina:
+                res = [r for r in res if r["disciplina"] == args.filtrar_disciplina]
+            escrever("Desempenho por disciplina:")
+            for r in res:
+                escrever(
+                    f"  {r['disciplina']}: {r['acertos']}/{r['total']} = {r['taxa']}% "
+                    f"(amostra: {r['amostra']})"
+                )
+        elif args.banca:
+            res = calcular_desempenho_por_banca(
+                db, disciplina=args.filtrar_disciplina, apenas_independentes=apenas_ind
+            )
+            escrever("Desempenho por banca:")
+            for r in res:
+                escrever(
+                    f"  {r['banca']}: {r['acertos']}/{r['total']} = {r['taxa']}% "
+                    f"(amostra: {r['amostra']})"
+                )
+        else:  # assunto (padrão)
+            res = calcular_desempenho_por_assunto(
+                db, disciplina=args.filtrar_disciplina, banca=args.filtrar_banca, apenas_independentes=apenas_ind
+            )
+            escrever("Desempenho por assunto:")
+            for r in res:
+                escrever(
+                    f"  {r['disciplina']} / {r['assunto']}: {r['acertos']}/{r['total']} = {r['taxa']}% "
+                    f"(amostra: {r['amostra']})"
+                )
+    return 0
+
+
+def cmd_diagnostico(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Diagnóstico de entrada por disciplina dos editais-alvo."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        if args.listar:
+            from sqlalchemy import select
+            from athenai.questions.models import DiagnosticSession
+
+            stmt = select(DiagnosticSession).order_by(DiagnosticSession.criado_em.desc())
+            sessoes = list(db.execute(stmt).scalars())
+            if not sessoes:
+                escrever("Nenhuma sessão de diagnóstico.")
+                return 0
+            for s in sessoes:
+                status = "✓" if s.estado == "concluido" else "⏳"
+                escrever(f"  #{s.id} {status} {s.edital_chave} — {', '.join(s.disciplinas)}")
+            return 0
+
+        if args.relatorio is not None:
+            try:
+                rel = gerar_relatorio_diagnostico(db, args.relatorio)
+                db.commit()
+            except ErroDiagnostico as e:
+                escrever(f"Erro: {e}")
+                return 2
+
+            escrever(f"Relatório diagnóstico — {rel['edital_chave']}")
+            for d in rel["disciplinas"]:
+                escrever(
+                    f"  {d['disciplina']}: {d['acertos']}/{d['total']} = {d['taxa_acerto']}% "
+                    f"({d['nivel_evidencia']})"
+                )
+            g = rel["resumo_geral"]
+            escrever(f"  Geral: {g['acertos']}/{g['total']} = {g['taxa']}%")
+            return 0
+
+        if args.iniciar:
+            from athenai.contests.models import Discipline
+
+            if args.disciplinas is None:
+                # Buscar todas as disciplinas do edital
+                from athenai.contests.models import NoticeVersion
+
+                nv = db.execute(
+                    select(NoticeVersion).where(NoticeVersion.chave == args.chave).order_by(NoticeVersion.versao.desc())
+                ).scalar_one_or_none()
+                if nv is None:
+                    escrever(f"Edital {args.chave} não encontrado")
+                    return 2
+                disciplinas = [d.nome for d in nv.posicoes[0].disciplinas] if nv.posicoes else []
+            else:
+                disciplinas = args.disciplinas
+
+            sessao = iniciar_diagnostico(db, args.chave, disciplinas, args.qtd)
+            db.commit()
+            escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
+
+            # Buscar questões
+            questoes = buscar_questoes_para_diagnostico(db, disciplinas, args.qtd)
+            if not questoes:
+                escrever("Aviso: nenhuma questão encontrada para estas disciplinas no banco.")
+                return 0
+
+            escrever(f"Encontradas {len(questoes)} questão(ões). Responda uma por vez:")
+            for q in questoes:
+                escrever(f"\n--- Questão #{q.id} [{q.disciplina} / {q.assunto}] ---")
+                escrever(q.enunciado[:500] + ("..." if len(q.enunciado) > 500 else ""))
+                resp = input("Resposta (A/B/C/D/E/PULEI): ").strip().upper()
+                tempo = None
+                conf = None
+                registrar_item_diagnostico(db, sessao.id, q.id, resp, tempo_segundos=tempo, confianca_declarada=conf)
+
+            concluir_diagnostico(db, sessao.id)
+            db.commit()
+            escrever("\nDiagnóstico concluído. Use --relatorio para ver o resultado.")
+            return 0
+
+        if args.continuar is not None:
+            # Implementação futura: continuar sessão existente
+            escrever("Continuar sessão existente — implementar")
+            return 0
+
+        escrever("Use --iniciar para nova sessão, --listar para ver, --relatorio ID para resultado")
+        return 2
 
 
 if __name__ == "__main__":

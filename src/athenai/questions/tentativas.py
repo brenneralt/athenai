@@ -1,0 +1,572 @@
+"""Registro de tentativas, análise de erros e revisão espaçada (GEMINI 10.1–10.3).
+
+Funções puras, determinísticas, testáveis.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone, timedelta
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from athenai.questions.models import (
+    Attempt,
+    Question,
+    ErrorAnalysis,
+    SpacedRepetitionCard,
+    DiagnosticSession,
+    DiagnosticItem,
+    NIVEL_ASSISTENCIA,
+    CAUSA_ERRO,
+    ORIGEM_CAUSA,
+    TIPO_SESSAO,
+    NivelAssistencia,
+    CausaErro,
+    OrigemCausa,
+    TipoSessao,
+)
+
+# ========== Constantes do SM-2 simplificado ==========
+
+# Qualidade da resposta no SM-2 (0–5):
+# 0 = falha total, 1 = falha com dificuldade, 2 = falha mas fácil,
+# 3 = acerto com dificuldade, 4 = acerto, 5 = acerto perfeito
+QUALIDADE_MINIMA_SUCESSO = 3  # >= 3 considera sucesso para repetição
+EF_INICIAL = 2.5
+EF_MINIMO = 1.3
+
+# Intervalos iniciais (dias) por repetição bem-sucedida
+INTERVALOS_INICIAIS = [1, 6]  # 1ª repetição = 1 dia, 2ª = 6 dias
+# Depois: intervalo_anterior * EF
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ========== Tentativas ==========
+
+class ErroTentativa(Exception):
+    pass
+
+
+def registrar_tentativa(
+    db: Session,
+    question_id: int,
+    resposta: str,
+    *,
+    tempo_segundos: int | None = None,
+    confianca_declarada: int | None = None,
+    nivel_assistencia: NivelAssistencia = "independente",
+    tipo_sessao: TipoSessao = "estudo",
+) -> Attempt:
+    """Registra uma tentativa do usuário em uma questão."""
+    if nivel_assistencia not in NIVEL_ASSISTENCIA:
+        raise ErroTentativa(f"Nível de assistência inválido: {nivel_assistencia}")
+    if tipo_sessao not in TIPO_SESSAO:
+        raise ErroTentativa(f"Tipo de sessão inválido: {tipo_sessao}")
+
+    questao = db.get(Question, question_id)
+    if questao is None:
+        raise ErroTentativa(f"Questão {question_id} não encontrada")
+
+    resposta_norm = resposta.upper().strip()
+    acerto = None
+    if resposta_norm != "PULEI":
+        acerto = (resposta_norm == questao.gabarito.upper().strip())
+
+    # Validar confiança (0-100)
+    if confianca_declarada is not None and not (0 <= confianca_declarada <= 100):
+        raise ErroTentativa("Confiança deve ser 0–100")
+
+    tentativa = Attempt(
+        question_id=question_id,
+        resposta=resposta_norm,
+        acerto=acerto,
+        tempo_segundos=tempo_segundos,
+        confianca_declarada=confianca_declarada,
+        nivel_assistencia=nivel_assistencia,
+        tipo_sessao=tipo_sessao,
+        data=_utcnow(),
+    )
+    db.add(tentativa)
+    db.flush()
+
+    # Se errou e não pulou, criar análise de erro pendente (causa a ser preenchida)
+    if acerto is False:
+        erro = ErrorAnalysis(
+            attempt_id=tentativa.id,
+            question_id=question_id,
+            causa="desconhecimento",  # placeholder, será atualizado
+            origem_causa="inferida",
+        )
+        db.add(erro)
+        db.flush()  # Garantir que o ErrorAnalysis esteja visível para consultas posteriores
+
+    # Atualizar/criar cartão de revisão espaçada para o assunto
+    _atualizar_cartao_revisao(db, questao, acerto, nivel_assistencia)
+
+    return tentativa
+
+
+def _atualizar_cartao_revisao(
+    db: Session,
+    questao: Question,
+    acerto: bool | None,
+    nivel_assistencia: str,
+) -> None:
+    """Atualiza o cartão de revisão espaçada para o assunto da questão."""
+    # Só conta para revisão se foi tentativa independente ou avaliação
+    if nivel_assistencia not in ("independente", "avaliacao"):
+        return
+
+    from sqlalchemy import select
+    stmt = select(SpacedRepetitionCard).where(
+        SpacedRepetitionCard.escopo_tipo == "assunto",
+        SpacedRepetitionCard.escopo_chave == f"assunto:{questao.disciplina}:{questao.assunto}",
+    )
+    card = db.execute(stmt).scalar_one_or_none()
+
+    hoje = date.today()
+
+    if card is None:
+        # Primeiro cartão para este assunto
+        if acerto is True:
+            intervalo = 1
+            repeticoes = 1
+        else:
+            intervalo = 0
+            repeticoes = 0
+        card = SpacedRepetitionCard(
+            escopo_tipo="assunto",
+            escopo_id=questao.id,  # usar ID da questão como referência
+            escopo_chave=f"assunto:{questao.disciplina}:{questao.assunto}",
+            intervalo_dias=intervalo,
+            facilidade=EF_INICIAL,
+            repeticoes=repeticoes,
+            proxima_revisao=hoje + timedelta(days=intervalo) if intervalo > 0 else hoje,
+            ultima_qualidade=5 if acerto else 0,
+        )
+        db.add(card)
+        return
+
+    # Atualizar cartão existente (SM-2 simplificado)
+    if acerto is True:
+        qualidade = 5  # acerto independente = qualidade máxima
+    elif acerto is False:
+        qualidade = 0
+    else:
+        qualidade = 2  # pulou = qualidade baixa
+
+    card.ultima_qualidade = qualidade
+
+    if qualidade >= QUALIDADE_MINIMA_SUCESSO:
+        # Sucesso: avançar intervalo
+        if card.repeticoes == 0:
+            card.intervalo_dias = INTERVALOS_INICIAIS[0]
+        elif card.repeticoes == 1:
+            card.intervalo_dias = INTERVALOS_INICIAIS[1]
+        else:
+            card.intervalo_dias = int(card.intervalo_dias * card.facilidade)
+        card.repeticoes += 1
+    else:
+        # Falha: resetar para início
+        card.intervalo_dias = 0
+        card.repeticoes = 0
+        # Reduzir facilidade (mínimo 1.3)
+        card.facilidade = max(EF_MINIMO, card.facilidade - 0.2)
+
+    card.proxima_revisao = hoje + timedelta(days=card.intervalo_dias) if card.intervalo_dias > 0 else hoje
+
+
+# ========== Análise de Erros ==========
+
+class ErroAnalise(Exception):
+    pass
+
+
+def registrar_causa_erro(
+    db: Session,
+    attempt_id: int,
+    causa: CausaErro,
+    *,
+    origem_causa: OrigemCausa = "inferida",
+    observacao: str | None = None,
+) -> ErrorAnalysis:
+    """Registra ou atualiza a causa de um erro.
+
+    O sistema pode inferir (origem_causa='inferida') e depois o usuário confirma
+    (origem_causa='confirmada').
+    """
+    if causa not in CAUSA_ERRO:
+        raise ErroAnalise(f"Causa inválida: {causa}. Válidas: {CAUSA_ERRO}")
+    if origem_causa not in ORIGEM_CAUSA:
+        raise ErroAnalise(f"Origem da causa inválida: {origem_causa}")
+
+    from sqlalchemy import select
+    stmt = select(ErrorAnalysis).where(ErrorAnalysis.attempt_id == attempt_id)
+    erro = db.execute(stmt).scalar_one_or_none()
+
+    if erro is None:
+        # Verificar se a tentativa existe e errou
+        tentativa = db.get(Attempt, attempt_id)
+        if tentativa is None:
+            raise ErroAnalise(f"Tentativa {attempt_id} não encontrada")
+        if tentativa.acerto is not False:
+            raise ErroAnalise("Não se pode registrar causa de erro em acerto ou pulo")
+        erro = ErrorAnalysis(
+            attempt_id=attempt_id,
+            question_id=tentativa.question_id,
+            causa=causa,
+            origem_causa=origem_causa,
+            observacao=observacao,
+        )
+        db.add(erro)
+    else:
+        erro.causa = causa
+        erro.origem_causa = origem_causa
+        if observacao is not None:
+            erro.observacao = observacao
+
+    db.flush()
+    return erro
+
+
+# ========== Revisão Espaçada ==========
+
+def obter_revisoes_pendentes(db: Session, *, ate: date | None = None) -> list[SpacedRepetitionCard]:
+    """Retorna cartões de revisão com data <= hoje (ou data limite)."""
+    limite = ate or date.today()
+    stmt = select(SpacedRepetitionCard).where(
+        SpacedRepetitionCard.proxima_revisao <= limite
+    ).order_by(SpacedRepetitionCard.proxima_revisao)
+    return list(db.execute(stmt).scalars())
+
+
+def registrar_revisao(
+    db: Session,
+    card: SpacedRepetitionCard,
+    qualidade: int,  # 0–5 escala SM-2
+) -> SpacedRepetitionCard:
+    """Registra o resultado de uma revisão e atualiza o cartão (SM-2)."""
+    if not (0 <= qualidade <= 5):
+        raise ErroAnalise("Qualidade deve ser 0–5")
+
+    card.ultima_qualidade = qualidade
+    hoje = date.today()
+
+    if qualidade >= QUALIDADE_MINIMA_SUCESSO:
+        if card.repeticoes == 0:
+            card.intervalo_dias = INTERVALOS_INICIAIS[0]
+        elif card.repeticoes == 1:
+            card.intervalo_dias = INTERVALOS_INICIAIS[1]
+        else:
+            card.intervalo_dias = int(card.intervalo_dias * card.facilidade)
+        card.repeticoes += 1
+    else:
+        card.intervalo_dias = 0
+        card.repeticoes = 0
+        card.facilidade = max(EF_MINIMO, card.facilidade - 0.2)
+
+    card.proxima_revisao = hoje + timedelta(days=card.intervalo_dias) if card.intervalo_dias > 0 else hoje
+    db.flush()
+    return card
+
+
+# ========== Desempenho ==========
+
+def calcular_desempenho_por_assunto(
+    db: Session,
+    disciplina: str | None = None,
+    banca: str | None = None,
+    *,
+    apenas_independentes: bool = True,
+) -> list[dict]:
+    """Calcula taxa de acerto por assunto.
+
+    Retorna lista de dicts: {disciplina, assunto, total, acertos, taxa, amostra}
+    """
+    stmt = select(Attempt).join(Question).where(Attempt.acerto.is_not(None))
+    if apenas_independentes:
+        stmt = stmt.where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+    if banca:
+        stmt = stmt.where(Question.banca == banca)
+
+    tentativas = db.execute(stmt).scalars().all()
+
+    # Agregar por (disciplina, assunto)
+    from collections import defaultdict
+    agg: dict[tuple[str, str], dict] = defaultdict(lambda: {"total": 0, "acertos": 0})
+
+    for t in tentativas:
+        q = t.questao
+        chave = (q.disciplina, q.assunto)
+        agg[chave]["total"] += 1
+        if t.acerto:
+            agg[chave]["acertos"] += 1
+
+    resultado = []
+    for (disc, ass), vals in agg.items():
+        total = vals["total"]
+        acertos = vals["acertos"]
+        resultado.append({
+            "disciplina": disc,
+            "assunto": ass,
+            "total": total,
+            "acertos": acertos,
+            "taxa": round(acertos / total * 100, 1) if total > 0 else 0.0,
+            "amostra": total,
+        })
+
+    resultado.sort(key=lambda x: (x["disciplina"], x["assunto"]))
+    return resultado
+
+
+def calcular_desempenho_por_disciplina(
+    db: Session,
+    banca: str | None = None,
+    *,
+    apenas_independentes: bool = True,
+) -> list[dict]:
+    """Agrega por disciplina."""
+    por_assunto = calcular_desempenho_por_assunto(db, banca=banca, apenas_independentes=apenas_independentes)
+    from collections import defaultdict
+    agg: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0})
+    for item in por_assunto:
+        d = item["disciplina"]
+        agg[d]["total"] += item["total"]
+        agg[d]["acertos"] += item["acertos"]
+
+    resultado = []
+    for disc, vals in agg.items():
+        total = vals["total"]
+        acertos = vals["acertos"]
+        resultado.append({
+            "disciplina": disc,
+            "total": total,
+            "acertos": acertos,
+            "taxa": round(acertos / total * 100, 1) if total > 0 else 0.0,
+            "amostra": total,
+        })
+    resultado.sort(key=lambda x: x["disciplina"])
+    return resultado
+
+
+def calcular_desempenho_por_banca(
+    db: Session,
+    disciplina: str | None = None,
+    *,
+    apenas_independentes: bool = True,
+) -> list[dict]:
+    """Agrega por banca."""
+    stmt = select(Attempt).join(Question).where(Attempt.acerto.is_not(None))
+    if apenas_independentes:
+        stmt = stmt.where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+
+    tentativas = db.execute(stmt).scalars().all()
+
+    from collections import defaultdict
+    agg: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0})
+    for t in tentativas:
+        b = t.questao.banca
+        agg[b]["total"] += 1
+        if t.acerto:
+            agg[b]["acertos"] += 1
+
+    resultado = []
+    for banca_nome, vals in agg.items():
+        total = vals["total"]
+        acertos = vals["acertos"]
+        resultado.append({
+            "banca": banca_nome,
+            "total": total,
+            "acertos": acertos,
+            "taxa": round(acertos / total * 100, 1) if total > 0 else 0.0,
+            "amostra": total,
+        })
+    resultado.sort(key=lambda x: x["banca"])
+    return resultado
+
+
+# ========== Diagnóstico de Entrada ==========
+
+class ErroDiagnostico(Exception):
+    pass
+
+
+def iniciar_diagnostico(
+    db: Session,
+    edital_chave: str,
+    disciplinas: list[str],
+    questoes_por_disciplina: int = 5,
+) -> DiagnosticSession:
+    """Cria uma sessão de diagnóstico de entrada."""
+    from athenai.contests.models import NoticeVersion
+
+    nv = db.execute(
+        select(NoticeVersion).where(NoticeVersion.chave == edital_chave).order_by(NoticeVersion.versao.desc())
+    ).scalar_one_or_none()
+    if nv is None:
+        raise ErroDiagnostico(f"Edital {edital_chave} não encontrado")
+    if nv.extracao_estado != "conferido":
+        raise ErroDiagnostico(f"Edital deve estar 'conferido' (atual: {nv.extracao_estado})")
+
+    sessao = DiagnosticSession(
+        edital_chave=edital_chave,
+        disciplinas=disciplinas,
+        questoes_por_disciplina=questoes_por_disciplina,
+        estado="em_andamento",
+    )
+    db.add(sessao)
+    db.flush()
+    return sessao
+
+
+def buscar_questoes_para_diagnostico(
+    db: Session,
+    disciplinas: list[str],
+    questoes_por_disciplina: int,
+    *,
+    excluir_ids: list[int] | None = None,
+) -> list[Question]:
+    """Busca questões do banco para o diagnóstico, balanceadas por disciplina."""
+    from sqlalchemy import select, func
+
+    excluir = excluir_ids or []
+    resultado = []
+
+    for disc in disciplinas:
+        stmt = (
+            select(Question)
+            .where(Question.disciplina == disc)
+            .where(Question.id.notin_(excluir))
+            .order_by(func.random())
+            .limit(questoes_por_disciplina)
+        )
+        questoes = list(db.execute(stmt).scalars())
+        if len(questoes) < questoes_por_disciplina:
+            # Aviso: poucas questões disponíveis
+            pass
+        resultado.extend(questoes)
+
+    return resultado
+
+
+def registrar_item_diagnostico(
+    db: Session,
+    sessao_id: int,
+    question_id: int,
+    resposta: str,
+    *,
+    tempo_segundos: int | None = None,
+    confianca_declarada: int | None = None,
+) -> DiagnosticItem:
+    """Registra resposta de um item do diagnóstico."""
+    sessao = db.get(DiagnosticSession, sessao_id)
+    if sessao is None:
+        raise ErroDiagnostico(f"Sessão {sessao_id} não encontrada")
+
+    questao = db.get(Question, question_id)
+    if questao is None:
+        raise ErroDiagnostico(f"Questão {question_id} não encontrada")
+
+    resposta_norm = resposta.upper().strip()
+    acerto = None
+    if resposta_norm != "PULEI":
+        acerto = (resposta_norm == questao.gabarito.upper().strip())
+
+    item = DiagnosticItem(
+        sessao_id=sessao_id,
+        question_id=question_id,
+        disciplina=questao.disciplina,
+        resposta=resposta_norm,
+        acerto=acerto,
+        tempo_segundos=tempo_segundos,
+        confianca_declarada=confianca_declarada,
+    )
+    db.add(item)
+    db.flush()
+    return item
+
+
+def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
+    """Marca o diagnóstico como concluído."""
+    sessao = db.get(DiagnosticSession, sessao_id)
+    if sessao is None:
+        raise ErroDiagnostico(f"Sessão {sessao_id} não encontrada")
+    sessao.estado = "concluido"
+    sessao.concluido_em = _utcnow()
+    db.flush()
+    return sessao
+
+
+def gerar_relatorio_diagnostico(db: Session, sessao_id: int) -> dict:
+    """Gera relatório do diagnóstico: lacunas por disciplina com nível de evidência."""
+    sessao = db.get(DiagnosticSession, sessao_id)
+    if sessao is None:
+        raise ErroDiagnostico(f"Sessão {sessao_id} não encontrada")
+
+    stmt = select(DiagnosticItem).where(DiagnosticItem.sessao_id == sessao_id)
+    itens = list(db.execute(stmt).scalars())
+
+    from collections import defaultdict
+    por_disc: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0, "pulados": 0})
+
+    for item in itens:
+        d = item.disciplina
+        por_disc[d]["total"] += 1
+        if item.acerto is True:
+            por_disc[d]["acertos"] += 1
+        elif item.acerto is None:
+            por_disc[d]["pulados"] += 1
+
+    relatorio = {
+        "edital_chave": sessao.edital_chave,
+        "disciplinas": [],
+        "resumo_geral": {"total": 0, "acertos": 0, "taxa": 0.0},
+    }
+
+    total_geral = 0
+    acertos_geral = 0
+
+    for disc in sessao.disciplinas:
+        vals = por_disc.get(disc, {"total": 0, "acertos": 0, "pulados": 0})
+        total = vals["total"]
+        acertos = vals["acertos"]
+        pulados = vals["pulados"]
+        taxa = round(acertos / total * 100, 1) if total > 0 else 0.0
+
+        # Nível de evidência baseado no tamanho da amostra
+        if total == 0:
+            evidencia = "sem dados"
+        elif total < 5:
+            evidencia = f"muito baixa ({total} questões)"
+        elif total < 10:
+            evidencia = f"baixa ({total} questões)"
+        elif total < 20:
+            evidencia = f"moderada ({total} questões)"
+        else:
+            evidencia = f"alta ({total} questões)"
+
+        relatorio["disciplinas"].append({
+            "disciplina": disc,
+            "total": total,
+            "acertos": acertos,
+            "pulados": pulados,
+            "taxa_acerto": taxa,
+            "nivel_evidencia": evidencia,
+        })
+
+        total_geral += total
+        acertos_geral += acertos
+
+    relatorio["resumo_geral"]["total"] = total_geral
+    relatorio["resumo_geral"]["acertos"] = acertos_geral
+    relatorio["resumo_geral"]["taxa"] = round(acertos_geral / total_geral * 100, 1) if total_geral > 0 else 0.0
+
+    return relatorio

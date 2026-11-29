@@ -1,0 +1,290 @@
+"""
+CLI do Knowledge Engine (Fase 3).
+
+Comandos:
+- athenai conhecimento importar <caminho> [--oportunidade ID] [--edital ID] [--recursivo]
+- athenai conhecimento listar [--oportunidade ID] [--edital ID] [--status STATUS]
+- athenai conhecimento mostrar <doc_id>
+- athenai conhecimento remover <doc_id>
+- athenai conhecimento buscar <termo> [--oportunidade ID] [--edital ID] [--limite N]
+- athenai conhecimento perguntar <pergunta> [--oportunidade ID] [--edital ID] [--top-k N]
+- athenai conhecimento reindexar
+"""
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from athenai.core.database import get_session
+from athenai.knowledge.ingestion import (
+    ingest_file,
+    ingest_directory,
+    reindex_all_fts5,
+)
+from athenai.knowledge.models import Document, DocumentStatus
+from athenai.knowledge.qa import ask_question
+from athenai.knowledge.search import search_chunks, count_search_results
+
+
+def cmd_importar(args: argparse.Namespace) -> int:
+    """Importa arquivo ou diretório para o Knowledge Engine."""
+    path = Path(args.caminho)
+    if not path.exists():
+        print(f"Erro: caminho não encontrado: {path}", file=sys.stderr)
+        return 1
+
+    with get_session() as db:
+        try:
+            if path.is_file():
+                doc = ingest_file(
+                    db,
+                    str(path),
+                    opportunity_id=args.oportunidade,
+                    edital_id=args.edital,
+                )
+                print(f"✓ Documento importado: {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
+            else:
+                docs = ingest_directory(
+                    db,
+                    str(path),
+                    opportunity_id=args.oportunidade,
+                    edital_id=args.edital,
+                    recursive=args.recursivo,
+                )
+                print(f"✓ {len(docs)} documento(s) importado(s):")
+                for doc in docs:
+                    status = "✓" if doc.status == DocumentStatus.READY else "✗"
+                    print(f"  {status} {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
+        except Exception as e:
+            print(f"Erro ao importar: {e}", file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_listar(args: argparse.Namespace) -> int:
+    """Lista documentos importados."""
+    with get_session() as db:
+        query = db.query(Document)
+
+        if args.oportunidade:
+            query = query.filter(Document.opportunity_id == args.oportunidade)
+        if args.edital:
+            query = query.filter(Document.edital_id == args.edital)
+        if args.status:
+            query = query.filter(Document.status == args.status)
+
+        docs = query.order_by(Document.created_at.desc()).limit(args.limite).all()
+
+        if not docs:
+            print("Nenhum documento encontrado.")
+            return 0
+
+        print(f"{'ID':<6} {'Status':<12} {'Tipo':<6} {'Chunks':<7} {'Páginas':<8} {'Arquivo'}")
+        print("-" * 100)
+        for doc in docs:
+            print(f"{doc.id:<6} {doc.status.value:<12} {doc.doc_type.value:<6} "
+                  f"{doc.total_chunks:<7} {doc.total_pages:<8} {doc.filename}")
+    return 0
+
+
+def cmd_mostrar(args: argparse.Namespace) -> int:
+    """Mostra detalhes de um documento."""
+    with get_session() as db:
+        doc = db.query(Document).filter(Document.id == args.doc_id).first()
+        if not doc:
+            print(f"Documento {args.doc_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        print(f"ID: {doc.id}")
+        print(f"Arquivo: {doc.filename}")
+        print(f"Caminho: {doc.original_path}")
+        print(f"Hash: {doc.file_hash}")
+        print(f"Tamanho: {doc.file_size:,} bytes")
+        print(f"Tipo: {doc.doc_type.value}")
+        print(f"Status: {doc.status.value}")
+        print(f"Páginas: {doc.total_pages}")
+        print(f"Chunks: {doc.total_chunks}")
+        print(f"Caracteres: {doc.total_chars:,}")
+        print(f"Criado em: {doc.created_at}")
+        print(f"Processado em: {doc.processed_at}")
+        if doc.error_message:
+            print(f"Erro: {doc.error_message}")
+
+        if args.chunks:
+            from athenai.knowledge.search import get_document_chunks
+            chunks = get_document_chunks(db, doc.id)
+            print(f"\n--- Chunks ({len(chunks)}) ---")
+            for chunk in chunks[:20]:
+                print(f"  [{chunk.chunk_index}] Pág {chunk.page_start}-{chunk.page_end}: "
+                      f"{chunk.text_clean[:100]}...")
+            if len(chunks) > 20:
+                print(f"  ... e mais {len(chunks) - 20} chunks")
+    return 0
+
+
+def cmd_remover(args: argparse.Namespace) -> int:
+    """Remove um documento e seus chunks."""
+    with get_session() as db:
+        doc = db.query(Document).filter(Document.id == args.doc_id).first()
+        if not doc:
+            print(f"Documento {args.doc_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        if not args.forcar:
+            resp = input(f"Remover '{doc.filename}' (ID: {doc.id}) e {doc.total_chunks} chunks? [s/N]: ")
+            if resp.lower() != "s":
+                print("Cancelado.")
+                return 0
+
+        # Remove do FTS5 primeiro
+        from athenai.knowledge.ingestion import remove_document_fts5
+        remove_document_fts5(db, doc.id)
+
+        # Remove documento (cascata remove chunks)
+        db.delete(doc)
+        db.commit()
+        print(f"✓ Documento {doc.id} removido.")
+    return 0
+
+
+def cmd_buscar(args: argparse.Namespace) -> int:
+    """Busca nos documentos via FTS5."""
+    with get_session() as db:
+        total = count_search_results(
+            db,
+            args.termo,
+            opportunity_id=args.oportunidade,
+            edital_id=args.edital,
+        )
+
+        results = search_chunks(
+            db,
+            args.termo,
+            opportunity_id=args.oportunidade,
+            edital_id=args.edital,
+            limit=args.limite,
+            offset=args.offset,
+        )
+
+        print(f"Resultados: {total} (mostrando {len(results)})")
+        print("-" * 80)
+
+        for i, r in enumerate(results, 1):
+            print(f"\n[{i}] {r.document_filename} (Doc ID: {r.document_id}, Chunk: {r.chunk_index})")
+            print(f"    Páginas: {r.page_start}-{r.page_end} | Rank: {r.rank:.2f}")
+            print(f"    {r.snippet}")
+
+        if args.offset + len(results) < total:
+            print(f"\n... use --offset {args.offset + args.limite} para ver mais")
+    return 0
+
+
+def cmd_perguntar(args: argparse.Namespace) -> int:
+    """Faz uma pergunta sobre os documentos."""
+    with get_session() as db:
+        print(f"Pergunta: {args.pergunta}")
+        print("Buscando trechos relevantes...")
+
+        response = ask_question(
+            db,
+            args.pergunta,
+            opportunity_id=args.oportunidade,
+            edital_id=args.edital,
+            top_k=args.top_k,
+        )
+
+        print(f"\n--- Resposta ---")
+        print(response.answer)
+
+        if response.citations:
+            print(f"\n--- Fontes ({len(response.citations)}) ---")
+            for i, cite in enumerate(response.citations, 1):
+                print(f"  [{i}] {cite.document_filename} — Pág. {cite.page_start}-{cite.page_end}")
+                print(f"      {cite.text_excerpt[:150]}...")
+
+        if response.model_used:
+            print(f"\nModelo: {response.model_used} | Tokens: {response.tokens_used}")
+        print(f"Ref: {response.reference_id}")
+    return 0
+
+
+def cmd_reindexar(args: argparse.Namespace) -> int:
+    """Reindexa todos os chunks no FTS5."""
+    with get_session() as db:
+        print("Reindexando FTS5...")
+        count = reindex_all_fts5(db)
+        db.commit()
+        print(f"✓ {count} documento(s) reindexado(s).")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="athenai conhecimento",
+        description="Knowledge Engine — ingestão, busca e Q&A sobre documentos",
+    )
+    sub = parser.add_subparsers(dest="comando", required=True)
+
+    # importar
+    p_import = sub.add_parser("importar", help="Importar arquivo ou diretório")
+    p_import.add_argument("caminho", help="Caminho do arquivo ou diretório")
+    p_import.add_argument("--oportunidade", type=int, help="ID da oportunidade")
+    p_import.add_argument("--edital", type=int, help="ID do edital")
+    p_import.add_argument("--recursivo", action="store_true", default=True, help="Buscar recursivamente (diretórios)")
+    p_import.set_defaults(func=cmd_importar)
+
+    # listar
+    p_list = sub.add_parser("listar", help="Listar documentos importados")
+    p_list.add_argument("--oportunidade", type=int, help="Filtrar por oportunidade")
+    p_list.add_argument("--edital", type=int, help="Filtrar por edital")
+    p_list.add_argument("--status", choices=["pending", "processing", "ready", "error"], help="Filtrar por status")
+    p_list.add_argument("--limite", type=int, default=50, help="Limite de resultados")
+    p_list.set_defaults(func=cmd_listar)
+
+    # mostrar
+    p_show = sub.add_parser("mostrar", help="Mostrar detalhes de um documento")
+    p_show.add_argument("doc_id", type=int, help="ID do documento")
+    p_show.add_argument("--chunks", action="store_true", help="Listar chunks")
+    p_show.set_defaults(func=cmd_mostrar)
+
+    # remover
+    p_rm = sub.add_parser("remover", help="Remover documento")
+    p_rm.add_argument("doc_id", type=int, help="ID do documento")
+    p_rm.add_argument("--forcar", "-f", action="store_true", help="Não confirmar")
+    p_rm.set_defaults(func=cmd_remover)
+
+    # buscar
+    p_search = sub.add_parser("buscar", help="Buscar nos documentos (FTS5)")
+    p_search.add_argument("termo", help="Termo de busca (suporta operadores FTS5)")
+    p_search.add_argument("--oportunidade", type=int, help="Filtrar por oportunidade")
+    p_search.add_argument("--edital", type=int, help="Filtrar por edital")
+    p_search.add_argument("--limite", type=int, default=10, help="Limite de resultados")
+    p_search.add_argument("--offset", type=int, default=0, help="Offset para paginação")
+    p_search.set_defaults(func=cmd_buscar)
+
+    # perguntar
+    p_ask = sub.add_parser("perguntar", help="Perguntar sobre os documentos")
+    p_ask.add_argument("pergunta", help="Pergunta a ser respondida")
+    p_ask.add_argument("--oportunidade", type=int, help="Filtrar por oportunidade")
+    p_ask.add_argument("--edital", type=int, help="Filtrar por edital")
+    p_ask.add_argument("--top-k", type=int, default=5, help="Número de chunks para contexto")
+    p_ask.set_defaults(func=cmd_perguntar)
+
+    # reindexar
+    p_reindex = sub.add_parser("reindexar", help="Reindexar todos os chunks no FTS5")
+    p_reindex.set_defaults(func=cmd_reindexar)
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

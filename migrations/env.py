@@ -22,6 +22,7 @@ import athenai.core.models  # noqa: E402,F401  # registra as tabelas no metadata
 import athenai.contests.models  # noqa: E402,F401
 import athenai.interview.models  # noqa: E402,F401
 import athenai.profile.models  # noqa: E402,F401
+import athenai.questions.models  # noqa: E402,F401
 
 config = context.config
 

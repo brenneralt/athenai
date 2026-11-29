@@ -1,0 +1,381 @@
+"""Modelos de questões, tentativas, erros, revisão espaçada e diagnóstico (Fase 2).
+
+GEMINI 8, 10.1–10.3: banco de questões, registro de tentativas, análise de erros,
+desempenho por assunto/disciplina/banca, simulados, revisão espaçada (SM-2 simples),
+diagnóstico de entrada.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from typing import Literal
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from athenai.core.database import Base
+
+# --- Origem da questão (GEMINI 10.1) ---
+ORIGEM_QUESTAO: tuple[str, ...] = (
+    "oficial",      # prova oficial de banca
+    "importado",    # importado de arquivo (ex.: JSON do Concursando)
+    "gerado_ia",    # gerado por IA — rotulado, não entra em estatísticas de banca
+)
+OrigemQuestao = Literal["oficial", "importado", "gerado_ia"]
+
+# --- Nível de assistência (GEMINI 5.6, 10.4) ---
+NIVEL_ASSISTENCIA: tuple[str, ...] = (
+    "demonstracao",     # 1: exemplo resolvido
+    "explicacao",       # 2: explicação
+    "pistas",           # 3: pistas progressivas
+    "tentativa_guiada", # 4: tentativa guiada
+    "independente",     # 5: tentativa independente
+    "avaliacao",        # 6: avaliação sem assistência (simulado)
+)
+NivelAssistencia = Literal[
+    "demonstracao", "explicacao", "pistas", "tentativa_guiada", "independente", "avaliacao"
+]
+
+# --- Causa de erro (GEMINI 10.2) ---
+CAUSA_ERRO: tuple[str, ...] = (
+    "desconhecimento",   # não sabia a regra/conceito
+    "interpretacao",     # leu errado ou entendeu errado o enunciado
+    "atencao",           # erro de atenção/distração (ex.: marcou errado, cálculo bobo)
+    "aplicacao",         # sabia a regra mas não soube aplicar ao caso
+    "pegadinha",         # armadilha conhecida da banca
+)
+CausaErro = Literal["desconhecimento", "interpretacao", "atencao", "aplicacao", "pegadinha"]
+
+# --- Estado da origem da causa (GEMINI 10.2: causa inferida fica marcada) ---
+ORIGEM_CAUSA: tuple[str, ...] = ("inferida", "confirmada")
+OrigemCausa = Literal["inferida", "confirmada"]
+
+# --- Tipo de sessão de estudo ---
+TIPO_SESSAO: tuple[str, ...] = (
+    "estudo",      # bloco de estudo novo/prática
+    "revisao",     # revisão espaçada
+    "simulado",    # simulado completo
+    "diagnostico", # diagnóstico de entrada
+)
+TipoSessao = Literal["estudo", "revisao", "simulado", "diagnostico"]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Question(Base):
+    """Questão de concurso (GEMINI 10.1).
+
+    Fonte: provas oficiais de bancas, baixadas manualmente.
+    Não fazer scraping de plataformas comerciais.
+    """
+
+    __tablename__ = "question"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    # Identificação da prova
+    banca: Mapped[str] = mapped_column(String(120))
+    ano: Mapped[int] = mapped_column(Integer)
+    orgao: Mapped[str] = mapped_column(String(200))
+    cargo: Mapped[str] = mapped_column(String(200))
+
+    # Classificação pedagógica
+    disciplina: Mapped[str] = mapped_column(String(200))
+    assunto: Mapped[str] = mapped_column(String(300))
+
+    # Conteúdo
+    enunciado: Mapped[str] = mapped_column(Text)
+    gabarito: Mapped[str] = mapped_column(String(10))  # A, B, C, D, E
+    texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)  # lei, imagem, tabela
+
+    # Metadados
+    origem: Mapped[str] = mapped_column(String(20))  # OrigemQuestao
+    fonte_arquivo: Mapped[str | None] = mapped_column(String(255), nullable=True)  # caminho/URL de origem
+    pagina_fonte: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    questao_numero: Mapped[int | None] = mapped_column(Integer, nullable=True)  # número na prova original
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    tentativas: Mapped[list["Attempt"]] = relationship(
+        back_populates="questao", cascade="all, delete-orphan"
+    )
+    erros: Mapped[list["ErrorAnalysis"]] = relationship(
+        back_populates="questao", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        # evitar duplicata da mesma questão na mesma prova
+        UniqueConstraint("banca", "ano", "orgao", "cargo", "questao_numero", name="uq_questao_prova"),
+    )
+
+
+class Attempt(Base):
+    """Registro de uma tentativa do usuário em uma questão (GEMINI 10.1).
+
+    Guarda: resposta, acerto, tempo, confiança declarada, nível de assistência, data.
+    """
+
+    __tablename__ = "attempt"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    question_id: Mapped[int] = mapped_column(
+        ForeignKey("question.id", ondelete="CASCADE"), index=True
+    )
+
+    resposta: Mapped[str] = mapped_column(String(10))  # A, B, C, D, E ou "pulei"
+    acerto: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # None = pulou/não avaliado
+    tempo_segundos: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0–100
+    nivel_assistencia: Mapped[str] = mapped_column(String(30))  # NivelAssistencia
+    tipo_sessao: Mapped[str] = mapped_column(String(20))  # TipoSessao
+
+    data: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    questao: Mapped[Question] = relationship(back_populates="tentativas")
+    erro: Mapped["ErrorAnalysis | None"] = relationship(
+        back_populates="tentativa", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class ErrorAnalysis(Base):
+    """Análise de erro de uma tentativa incorreta (GEMINI 10.2).
+
+    Cada erro recebe uma causa provável. O sistema pergunta ao usuário;
+    causa inferida fica marcada como inferência.
+    """
+
+    __tablename__ = "error_analysis"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    attempt_id: Mapped[int] = mapped_column(
+        ForeignKey("attempt.id", ondelete="CASCADE"), index=True, unique=True
+    )
+    question_id: Mapped[int] = mapped_column(
+        ForeignKey("question.id", ondelete="CASCADE"), index=True
+    )
+
+    causa: Mapped[str] = mapped_column(String(30))  # CausaErro
+    origem_causa: Mapped[str] = mapped_column(String(20))  # OrigemCausa
+    observacao: Mapped[str | None] = mapped_column(Text, nullable=True)  # nota livre do usuário
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    tentativa: Mapped[Attempt] = relationship(back_populates="erro")
+    questao: Mapped[Question] = relationship(back_populates="erros")
+
+
+class SpacedRepetitionCard(Base):
+    """Cartão de revisão espaçada — variante simples do SM-2 (GEMINI 10.2).
+
+    - intervalo_dias: intervalo atual em dias
+    - facilidade: fator de facilidade (EF), padrão 2.5, mínimo 1.3
+    - repeticoes: quantas vezes revisado com sucesso consecutivo
+    - proxima_revisao: data da próxima revisão
+    """
+
+    __tablename__ = "spaced_repetition_card"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    # Escopo: pode ser por questão, assunto, disciplina, erro recorrente
+    escopo_tipo: Mapped[str] = mapped_column(String(30))  # "questao" | "assunto" | "disciplina" | "erro_recorrente"
+    escopo_id: Mapped[int] = mapped_column(Integer, index=True)  # ID conforme escopo_tipo
+    escopo_chave: Mapped[str | None] = mapped_column(String(200), nullable=True)  # chave legível (ex.: assunto:portugues:concordancia)
+
+    intervalo_dias: Mapped[int] = mapped_column(Integer, default=0)  # 0 = primeira vez
+    facilidade: Mapped[float] = mapped_column(Float, default=2.5)  # EF do SM-2
+    repeticoes: Mapped[int] = mapped_column(Integer, default=0)
+    proxima_revisao: Mapped[date] = mapped_column(Date, index=True)
+
+    ultima_qualidade: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0–5 (SM-2)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    __table_args__ = (
+        UniqueConstraint("escopo_tipo", "escopo_id", name="uq_sr_card_escopo"),
+    )
+
+
+class DiagnosticSession(Base):
+    """Sessão de diagnóstico de entrada (GEMINI 5.3, 10.1).
+
+    Curto, voluntário, por disciplina dos editais-alvo.
+    """
+
+    __tablename__ = "diagnostic_session"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    edital_chave: Mapped[str] = mapped_column(String(120), index=True)  # chave do edital-alvo
+    disciplinas: Mapped[list[str]] = mapped_column(JSON)  # lista de nomes de disciplinas
+    questoes_por_disciplina: Mapped[int] = mapped_column(Integer, default=5)
+
+    estado: Mapped[str] = mapped_column(String(20), default="em_andamento")  # em_andamento | concluido
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    concluido_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    itens: Mapped[list["DiagnosticItem"]] = relationship(
+        back_populates="sessao", cascade="all, delete-orphan"
+    )
+
+
+class DiagnosticItem(Base):
+    """Uma questão do diagnóstico com resultado."""
+
+    __tablename__ = "diagnostic_item"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sessao_id: Mapped[int] = mapped_column(
+        ForeignKey("diagnostic_session.id", ondelete="CASCADE"), index=True
+    )
+    question_id: Mapped[int] = mapped_column(
+        ForeignKey("question.id", ondelete="CASCADE"), index=True
+    )
+    disciplina: Mapped[str] = mapped_column(String(200))
+
+    resposta: Mapped[str] = mapped_column(String(10))
+    acerto: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    tempo_segundos: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    sessao: Mapped[DiagnosticSession] = relationship(back_populates="itens")
+    questao: Mapped[Question] = relationship()
+
+
+# --- Tabelas que faltavam do GEMINI 8 ---
+
+# Estados de etapa de concurso (GEMINI 8)
+ESTADO_ETAPA: tuple[str, ...] = (
+    "prevista",
+    "realizada",
+    "cancelada",
+    "resultado_divulgado",
+)
+EstadoEtapa = Literal["prevista", "realizada", "cancelada", "resultado_divulgado"]
+
+
+class ExamStage(Base):
+    """Etapa do concurso (objetiva, discursiva, títulos, física, outras) — GEMINI 8."""
+
+    __tablename__ = "exam_stage"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    position_id: Mapped[int] = mapped_column(
+        ForeignKey("position.id", ondelete="CASCADE"), index=True
+    )
+    tipo: Mapped[str] = mapped_column(String(50))  # objetiva, discursiva, titulos, fisica, outras
+    carater: Mapped[str] = mapped_column(String(20))  # eliminatoria | classificatoria
+    data: Mapped[date | None] = mapped_column(Date, nullable=True)
+    criterio_aprovacao: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pontuacao_minima: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estado: Mapped[str] = mapped_column(String(30), default="prevista")  # EstadoEtapa
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+# Estados de plano (GEMINI 8)
+ESTADO_PLANO: tuple[str, ...] = (
+    "rascunho",
+    "ativo",
+    "concluido",
+    "arquivado",
+)
+EstadoPlano = Literal["rascunho", "ativo", "concluido", "arquivado"]
+
+
+class PreparationPlan(Base):
+    """Plano de preparação por prova-alvo (GEMINI 8, 9.7, Apêndice D).
+
+    Persiste o plano gerado pelo planejamento reverso.
+    """
+
+    __tablename__ = "preparation_plan"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    position_id: Mapped[int] = mapped_column(
+        ForeignKey("position.id", ondelete="CASCADE"), index=True
+    )
+    versao_parametros: Mapped[str] = mapped_column(String(20), default="v1")  # ParametrosPlanejamento.VERSAO
+    estado: Mapped[str] = mapped_column(String(20), default="rascunho")  # EstadoPlano
+
+    data_inicio: Mapped[date] = mapped_column(Date)
+    data_prova: Mapped[date] = mapped_column(Date)
+    dias_restantes: Mapped[int] = mapped_column(Integer)
+    horas_liquidas_total: Mapped[float] = mapped_column(Float)
+    horas_estudo_novo: Mapped[float] = mapped_column(Float)
+    horas_revisao: Mapped[float] = mapped_column(Float)
+    horas_simulados: Mapped[float] = mapped_column(Float)
+    horas_folga: Mapped[float] = mapped_column(Float)
+    deficit_horas: Mapped[bool] = mapped_column(Boolean, default=False)
+    aviso_deficit: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    blocos: Mapped[list["PlanBlock"]] = relationship(
+        back_populates="plano", cascade="all, delete-orphan", order_by="PlanBlock.data_inicio"
+    )
+
+
+class PlanBlock(Base):
+    """Bloco semanal do plano (GEMINI 8, Apêndice D)."""
+
+    __tablename__ = "plan_block"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plano_id: Mapped[int] = mapped_column(
+        ForeignKey("preparation_plan.id", ondelete="CASCADE"), index=True
+    )
+
+    semana: Mapped[int] = mapped_column(Integer)  # 1, 2, 3... a partir do início
+    data_inicio: Mapped[date] = mapped_column(Date, index=True)
+    data_fim: Mapped[date] = mapped_column(Date)
+
+    # Horas planejadas por disciplina nesta semana (JSON: {disciplina: horas})
+    horas_por_disciplina: Mapped[dict] = mapped_column(JSON)
+    # Horas de revisão, simulados, folga
+    horas_revisao: Mapped[float] = mapped_column(Float, default=0)
+    horas_simulados: Mapped[float] = mapped_column(Float, default=0)
+    horas_folga: Mapped[float] = mapped_column(Float, default=0)
+
+    # Prioridades da semana (JSON: [{disciplina, prioridade, motivo}])
+    prioridades: Mapped[list] = mapped_column(JSON)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    plano: Mapped[PreparationPlan] = relationship(back_populates="blocos")

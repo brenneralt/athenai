@@ -1,0 +1,204 @@
+{
+  "banca": "Cebraspe",
+  "ano": 2026,
+  "orgao": "IBGE",
+  "cargo": "Recenseador",
+  "questoes": [
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Concordância",
+      "enunciado": "Assinale a opção em que a concordância verbal está INCORRETA:",
+      "alternativas": {
+        "A": "Os alunos, bem como o professor, chegaram atrasados.",
+        "B": "Nem os meninos nem a menina gostaram da aula.",
+        "C": "A maioria dos estudantes foram aprovados.",
+        "D": "Cada um dos candidatos deve apresentar seu documento."
+      },
+      "gabarito": "C",
+      "origem": "importado",
+      "explicacao": "Em 'A maioria dos estudantes foram aprovados', o sujeito é 'A maioria', que é singular, devendo o verbo concordar no singular: 'foi aprovado'."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Concordância",
+      "enunciado": "Assinale a opção em que a concordância nominal está CORRETA:",
+      "alternativas": {
+        "A": "Os dois irmão são médicos.",
+        "B": "Muitos problemas difíceis foram resolvidos.",
+        "C": "Várias pessoas importantes compareceram na reunião.",
+        "D": "Poucas coisa são realmente essenciais."
+      },
+      "gabarito": "B",
+      "origem": "importado",
+      "explicacao": "Em 'Muitos problemas difíceis foram resolvidos', há concordância correta: 'Muitos' (plural) concorda com 'problemas' (plural), 'difíceis' (plural) concorda com 'problemas', e 'foram resolvidos' (plural) concorda com o sujeito 'problemas'."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Regência",
+      "enunciado": "Assinale a opção em que a regência verbal está CORRETA:",
+      "alternativas": {
+        "A": "O diretor assistiu a palestra.",
+        "B": "Os alunos obedeceram ao professor.",
+        "C": "Ela preferiu não ir na festa.",
+        "D": "Nós assistimos o filme ontem."
+      },
+      "gabarito": "B",
+      "origem": "importado",
+      "explicacao": "O verbo 'obedecer' é transitivo indireto, exigindo a preposição 'a': 'obedeceram ao professor'."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Pontuação",
+      "enunciado": "Assinale a opção que apresenta o uso CORRETO da vírgula:",
+      "alternativas": {
+        "A": "O livro, que comprei ontem, é muito interessante.",
+        "B": "O livro que comprei ontem, é muito interessante.",
+        "C": "O livro, que comprei ontem é muito interessante.",
+        "D": "O livro que, comprei ontem, é muito interessante."
+      },
+      "gabarito": "A",
+      "origem": "importado",
+      "explicacao": "A oração explicativa 'que comprei ontem' deve vir entre vírgulas."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Crase",
+      "enunciado": "Assinale a opção em que o uso da crase está CORRETO:",
+      "alternativas": {
+        "A": "Vou à escola todos os dias.",
+        "B": "Vou a escola todos os dias.",
+        "C": "Vou à o escola todos os dias.",
+        "D": "Vou a à escola todos os dias."
+      },
+      "gabarito": "A",
+      "origem": "importado",
+      "explicacao": "A crase ocorre antes de palavra feminina que exija a preposição 'a': 'ir à escola' (ir a + a escola = à escola)."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Acentuação",
+      "enunciado": "Assinale a opção em que TODAS as palavras estão acentuadas CORRETAMENTE:",
+      "alternativas": {
+        "A": "sábia, héroi, idéia, vôo",
+        "B": "sábia, herói, ideia, vôo",
+        "C": "sábia, herói, idéia, voo",
+        "D": "sábia, herói, ideia, voo"
+      },
+      "gabarito": "D",
+      "origem": "importado",
+      "explicacao": "Segundo a nova ortografia: 'sábia' (paroxítona terminada em ditongo), 'herói' (oxítona terminada em ditongo), 'ideia' (paroxítona terminada em ditongo, sem acento), 'voo' (monossílabo tônico terminado em ditongo, sem acento)."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Interpretação de Texto",
+      "enunciado": "Leia o trecho: 'O recenseador percorre as ruas, batendo de porta em porta, coletando dados essenciais para o planejamento das políticas públicas.' Assinale a alternativa que melhor expressa a ideia central do trecho:",
+      "alternativas": {
+        "A": "O trabalho do recenseador é cansativo.",
+        "B": "O recenseador coleta dados importantes para o planejamento público.",
+        "C": "As ruas são percorridas por recenseadores.",
+        "D": "As políticas públicas dependem de dados."
+      },
+      "gabarito": "B",
+      "origem": "importado",
+      "explicacao": "A ideia central é que o recenseador coleta dados essenciais para o planejamento de políticas públicas."
+    },
+    {
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Reescrita de Frases",
+      "enunciado": "Assinale a opção que reescreve CORRETAMENTE a frase: 'Apesar de cansado, o recenseador continuou trabalhando.'",
+      "alternativas": {
+        "A": "Embora cansado, o recenseador continuou trabalhando.",
+        "B": "Porque cansado, o recenseador continuou trabalhando.",
+        "C": "Se cansado, o recenseador continuou trabalhando.",
+        "D": "Quando cansado, o recenseador continuou trabalhando."
+      },
+      "gabarito": "A",
+      "origem": "importado",
+      "explicacao": "'Embora' é a conjunção adequada para expressar concessão, mantendo o sentido original de 'Apesar de'."
+    },
+    {
+      "disciplina": "Raciocínio Lógico",
+      "assunto": "Lógica Proposicional",
+      "enunciado": "Se 'Todos os recenseadores são servidores públicos' e 'João é recenseador', então:",
+      "alternativas": {
+        "A": "João não é servidor público.",
+        "B": "João é servidor público.",
+        "C": "João pode ou não ser servidor público.",
+        "D": "Não é possível concluir."
+      },
+      "gabarito": "B",
+      "origem": "importado",
+      "explicacao": "Silogismo válido: Todo A é B; x é A; logo, x é B."
+    },
+    {
+      "disciplina": "Raciocínio Lógico",
+      "assunto": "Lógica Proposicional",
+      "enunciado": "Considere as proposições: p: 'Chove hoje'; q: 'Levo guarda-chuva'. A implicação 'Se chove hoje, então levo guarda-chuva' é representada por:",
+      "alternativas": {
+        "A": "p ∧ q",
+        "B": "p ∨ q",
+        "C": "p → q",
+        "D": "p ↔ q"
+      },
+      "gabarito": "C",
+      "origem": "importado",
+      "explicacao": "A seta '→' representa a implicação (se... então...)."
+    },
+    {
+      "disciplina": "Raciocínio Lógico",
+      "assunto": "Silogismos",
+      "enunciado": "Nenhum mamífero é réptil. Alguns animais são mamíferos. Logo:",
+      "alternativas": {
+        "A": "Alguns animais não são répteis.",
+        "B": "Todos os animais são répteis.",
+        "C": "Nenhum animal é mamífero.",
+        "D": "Todos os mamíferos são animais."
+      },
+      "gabarito": "A",
+      "origem": "importado",
+      "explicacao": "Como alguns animais são mamíferos e nenhum mamífero é réptil, segue-se que alguns animais (os mamíferos) não são répteis."
+    },
+    {
+      "disciplina": "Raciocínio Lógico",
+      "assunto": "Análise Combinatória",
+      "enunciado": "De quantas formas 4 recenseadores podem ser distribuídos em 2 equipes de 2 pessoas cada, se a ordem das equipes não importa?",
+      "alternativas": {
+        "A": "3",
+        "B": "6",
+        "C": "12",
+        "D": "24"
+      },
+      "gabarito": "A",
+      "origem": "importado",
+      "explicacao": "C(4,2) = 6 maneiras de escolher a primeira equipe; a segunda é determinada. Como a ordem das equipes não importa, divide-se por 2! = 2. Resultado: 6/2 = 3."
+    },
+    {
+      "disciplina": "Raciocínio Lógico",
+      "assunto": "Porcentagem",
+      "enunciado": "Um recenseador visitou 80 domicílios em um dia. No dia seguinte, visitou 25% a mais. Quantos domicílios visitou no segundo dia?",
+      "alternativas": {
+        "A": "90",
+        "B": "100",
+        "C": "110",
+        "D": "120"
+      },
+      "gabarito": "B",
+      "origem": "importado",
+      "explicacao": "25% de 80 = 20. 80 + 20 = 100 domicílios."
+    },
+    {
+      "disciplina": "Raciocínio Lógico",
+      "assunto": "Raciocínio Espacial",
+      "enunciado": "Um quarteirão tem 4 esquinas. Em cada esquina há um recenseador. Cada recenseador deve visitar as 2 esquinas adjacentes à sua. Quantas visitas no total serão realizadas?",
+      "alternativas": {
+        "A": "4",
+        "B": "6",
+        "C": "8",
+        "D": "12"
+      },
+      "gabarito": "C",
+      "origem": "importado",
+      "explicacao": "Cada um dos 4 recenseadores visita 2 esquinas = 8 visitas. (Note que cada esquina é visitada por 2 recenseadores)."
+    }
+  ]
+}
