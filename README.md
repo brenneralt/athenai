@@ -77,13 +77,28 @@ uv run python scripts/build_executable.py
 # Ou diretamente com PyInstaller
 uv run pyinstaller athenai.spec
 
-# Executável gerado em dist/athenai (~40 MB)
+# Executável gerado em dist/athenai (~90 MB)
 ./dist/athenai --help
 ./dist/athenai entrevista
 ./dist/athenai simulado listar
 ./dist/athenai questoes grafo --exportar
 ./dist/athenai plano ibge-03-2026 --versao 11 --com-conhecimento
 ```
+
+# Fase 4 — Interface web local (GUI, FastAPI + HTMX)
+
+```bash
+# Instalar dependências da GUI
+uv sync --extra gui
+
+# Abrir a interface (http://127.0.0.1:8000)
+uv run athenai gui --abrir
+
+# Porta/host customizados
+uv run athenai gui --host 0.0.0.0 --porta 9000
+```
+
+Páginas: Dashboard, Simulados, Questões (importar/responder/erro/revisão/desempenho/grafo/professor), Planejamento, Conhecimento (importar/buscar/perguntar), Configuração. Cada ação executa o subcomando `athenai` correspondente via subprocess — o CLI é a única fonte de verdade.
 
 **Métricas de performance (Fase 4 — `uv run python -m athenai.core.benchmark`):**
 

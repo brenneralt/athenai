@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block active_config %}active{% endblock %}
+{% block title %}Configuração - AthenAI{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+    <h1 class="h2">Configuração</h1>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header">
+        <h5 class="mb-0"><i class="bi bi-gear"></i> Integrações</h5>
+    </div>
+    <div class="card-body">
+        <p class="text-muted">
+            Defina as credenciais no arquivo <code>.env</code> do projeto. Esta página apenas
+            <strong>testa</strong> as configurações; não as persiste.
+        </p>
+        <div class="row g-3">
+            <div class="col-md-6">
+                <label class="form-label"><i class="bi bi-folder"></i> Caminho do cofre Obsidian</label>
+                <input type="text" class="form-control" name="vault_path" id="cfg-vault" placeholder="/home/user/Vault">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label"><i class="bi bi-telegram"></i> Telegram Bot Token</label>
+                <input type="text" class="form-control" name="telegram_token" id="cfg-telegram-token" placeholder="123456:ABC...">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label">Telegram Chat ID</label>
+                <input type="text" class="form-control" name="telegram_chat" id="cfg-telegram-chat" placeholder="-1001234567890">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label"><i class="bi bi-stars"></i> Gemini API Key</label>
+                <input type="text" class="form-control" name="gemini_key" id="cfg-gemini" placeholder="AIza...">
+            </div>
+        </div>
+        <button class="btn btn-primary mt-3" hx-post="/config/testar" hx-include="#cfg-vault,#cfg-telegram-token,#cfg-telegram-chat,#cfg-gemini" hx-target="#cfg-result">
+            <i class="bi bi-check-circle"></i> Testar Configurações
+        </button>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5>
+    </div>
+    <div class="card-body">
+        <div id="cfg-result" class="output-area p-3 monospace"></div>
+    </div>
+</div>
+
+<div class="card mt-4">
+    <div class="card-header">
+        <h5 class="mb-0"><i class="bi bi-info-circle"></i> Sobre</h5>
+    </div>
+    <div class="card-body">
+        <p class="mb-1"><strong>AthenAI</strong> v0.4.0 — Mentor de estudos local-first para concursos públicos.</p>
+        <p class="mb-1 text-muted">SQLite • FTS5 • Knowledge Graph • Professor Adaptativo • Planejamento Reverso</p>
+        <p class="mb-0 text-muted">Prova-alvo: IBGE 03/2026 — Recenseador (31/01/2027). Congelamento: 20/12/2026.</p>
+    </div>
+</div>
+{% endblock %}

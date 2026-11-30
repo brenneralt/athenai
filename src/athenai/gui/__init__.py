@@ -1,0 +1,1 @@
+"""AthenAI GUI — interface web local (FastAPI + HTMX)."""

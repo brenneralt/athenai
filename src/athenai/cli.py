@@ -771,6 +771,31 @@ def cmd_biblioteca_salvar(args, escrever: Callable[[str], None] = print) -> int:
     return 0
 
 
+def cmd_gui(args) -> int:
+    """Abre a interface web local (FastAPI + HTMX). Requer extra 'gui'."""
+    try:
+        import uvicorn  # noqa: F401
+        from athenai.gui.main import app
+    except ImportError:
+        print(
+            "GUI requer dependências extras. Instale com:\n"
+            "  uv sync --extra gui\n"
+            "ou: uv pip install fastapi uvicorn jinja2 python-multipart"
+        )
+        return 1
+
+    import uvicorn
+    import webbrowser
+    from threading import Timer
+
+    url = f"http://{args.host}:{args.porta}"
+    print(f"AthenAI GUI → {url}")
+    if args.abrir:
+        Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=args.host, port=args.porta)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="athenai", description="AthenAI — mentor de estudos local-first"
@@ -778,6 +803,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="comando", required=True)
 
     sub.add_parser("entrevista", help="entrevista de entrada (blocos A–G)")
+
+    gui = sub.add_parser("gui", help="abrir interface web local (FastAPI + HTMX)")
+    gui.add_argument("--host", default="127.0.0.1", help="endereço de escuta (padrão: 127.0.0.1)")
+    gui.add_argument("--porta", "-p", type=int, default=8000, help="porta (padrão: 8000)")
+    gui.add_argument("--abrir", action="store_true", help="abrir o navegador automaticamente")
 
     opp = sub.add_parser("oportunidade", help="cadastro e acompanhamento (9.1)")
     sub_opp = opp.add_subparsers(dest="subcomando", required=True)
@@ -996,6 +1026,9 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--listar", action="store_true", help="listar sessões")
 
     args = parser.parse_args(argv)
+
+    if args.comando == "gui":
+        return cmd_gui(args)
 
     if args.comando == "entrevista":
         return cmd_entrevista()

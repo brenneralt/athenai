@@ -72,6 +72,7 @@ def main() -> int:
         ["simulado", "--help"],
         ["conhecimento", "--help"],
         ["diagnostico", "--help"],
+        ["gui", "--help"],
     ]
 
     for cmd in test_commands:

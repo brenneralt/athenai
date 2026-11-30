@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block active_plano %}active{% endblock %}
+{% block title %}Planejamento - AthenAI{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+    <h1 class="h2">Planejamento Reverso</h1>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-calendar-plus"></i> Gerar Plano Semanal</h5></div>
+    <div class="card-body">
+        <div class="row g-3">
+            <div class="col-md-4">
+                <label class="form-label">Edital (chave)</label>
+                <input type="text" class="form-control" name="edital_chave" id="plano-edital" value="ibge-03-2026">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label">Versão</label>
+                <input type="number" class="form-control" name="versao" id="plano-versao" value="11">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Horas/semana</label>
+                <input type="number" step="0.5" class="form-control" name="horas_semanais" id="plano-horas" value="10">
+            </div>
+            <div class="col-md-3 d-flex align-items-end">
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="com_conhecimento" id="plano-conhecimento" value="true">
+                    <label class="form-check-label" for="plano-conhecimento">Usar Knowledge Engine</label>
+                </div>
+            </div>
+        </div>
+        <button class="btn btn-primary mt-3" hx-post="/plano/gerar" hx-include="#plano-edital,#plano-versao,#plano-horas,#plano-conhecimento" hx-target="#plano-result">
+            <i class="bi bi-calendar-check"></i> Gerar Plano
+        </button>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5></div>
+    <div class="card-body"><div id="plano-result" class="output-area p-3 monospace"></div></div>
+</div>
+{% endblock %}

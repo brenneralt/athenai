@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block active_dashboard %}active{% endblock %}
+{% block title %}Dashboard - AthenAI{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+    <h1 class="h2">Dashboard</h1>
+    <div class="btn-toolbar mb-2 mb-md-0">
+        <span class="badge bg-primary rounded-pill">v0.4.0</span>
+    </div>
+</div>
+
+<div class="row mb-4">
+    <div class="col-md-4">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title text-primary">
+                    <i class="bi bi-arrow-repeat"></i> Próximas Revisões
+                </h5>
+                <div class="output-area p-3 monospace" id="revisoes-output">
+                    {% if revisoes.raw %}
+                        <pre class="mb-0">{{ revisoes.raw }}</pre>
+                    {% else %}
+                        <em class="text-muted">Nenhuma revisão pendente</em>
+                    {% endif %}
+                </div>
+                <button class="btn btn-sm btn-outline-primary mt-2" hx-post="/questoes/revisao" hx-target="#revisoes-output" hx-swap="innerHTML">
+                    <i class="bi bi-arrow-clockwise"></i> Atualizar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-4">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title text-success">
+                    <i class="bi bi-clipboard-check"></i> Simulados Recentes
+                </h5>
+                <div class="output-area p-3 monospace" id="simulados-output">
+                    {% if simulados.raw %}
+                        <pre class="mb-0">{{ simulados.raw }}</pre>
+                    {% else %}
+                        <em class="text-muted">Nenhum simulado criado</em>
+                    {% endif %}
+                </div>
+                <button class="btn btn-sm btn-outline-success mt-2" hx-get="/simulado" hx-target="#simulados-output" hx-swap="innerHTML">
+                    <i class="bi bi-list"></i> Listar todos
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-4">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title text-info">
+                    <i class="bi bi-lightning"></i> Ações Rápidas
+                </h5>
+                <div class="d-grid gap-2">
+                    <a href="/simulado" class="btn btn-primary">
+                        <i class="bi bi-plus-circle"></i> Novo Simulado
+                    </a>
+                    <a href="/questoes" class="btn btn-outline-primary">
+                        <i class="bi bi-question-circle"></i> Gerenciar Questões
+                    </a>
+                    <a href="/plano" class="btn btn-outline-success">
+                        <i class="bi bi-calendar-plus"></i> Gerar Plano Semanal
+                    </a>
+                    <a href="/conhecimento" class="btn btn-outline-info">
+                        <i class="bi bi-upload"></i> Importar PDF (Knowledge Engine)
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Status do sistema -->
+<div class="card">
+    <div class="card-header">
+        <h5 class="mb-0"><i class="bi bi-cpu"></i> Status do Sistema</h5>
+    </div>
+    <div class="card-body">
+        <div class="row">
+            <div class="col-md-6">
+                <button class="btn btn-outline-secondary" hx-get="/health" hx-target="#health-output" hx-swap="innerHTML">
+                    <i class="bi bi-check-circle"></i> Verificar Saúde
+                </button>
+                <div id="health-output" class="mt-2 monospace"></div>
+            </div>
+            <div class="col-md-6">
+                <button class="btn btn-outline-secondary" hx-post="/questoes/grafo" hx-target="#grafo-output" hx-swap="innerHTML">
+                    <i class="bi bi-diagram-3"></i> Ver Grafo de Conhecimento
+                </button>
+                <div id="grafo-output" class="mt-2 monospace output-area p-2"></div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -19,6 +19,9 @@ datas = [
     ("migrations", "migrations"),
     # Test fixtures (for CLI examples)
     ("tests/fixtures", "tests/fixtures"),
+    # GUI templates e static (FastAPI + HTMX)
+    ("src/athenai/gui/templates", "athenai/gui/templates"),
+    ("src/athenai/gui/static", "athenai/gui/static"),
 ]
 
 # Hidden imports that PyInstaller might miss
@@ -62,6 +65,13 @@ hiddenimports = [
     "athenai.llm.provedores",
     "athenai.llm.erros",
     "athenai.llm.registro",
+    "athenai.gui",
+    "athenai.gui.main",
+    "fastapi",
+    "uvicorn",
+    "jinja2",
+    "multipart",
+    "starlette",
     "pydantic",
     "pydantic_core",
     "sqlalchemy",
