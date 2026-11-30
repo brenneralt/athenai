@@ -3,6 +3,7 @@
 Implementados nesta fase:
 - Gemini (único provedor autorizado pelo usuário em 24/11/2026) — usa a API
   REST com a biblioteca padrão do Python, sem dependência adicional.
+- Freellmapi (autorizado pelo usuário em 29/11/2026) — API compatível com OpenAI.
 
 Groq, DeepSeek, OpenAI, Anthropic e Ollama ficam para quando forem autorizados
 e precisados (nada de código "para o futuro" — GEMINI 3.6).
@@ -24,6 +25,7 @@ from typing import Protocol
 from athenai.llm.erros import ErroProvedor
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+FREELLM_API_BASE_URL = "https://api.freellmapi.com/v1"
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,84 @@ def interpretar_payload(payload: dict, *, latencia_ms: int) -> RespostaProvedor:
     )
 
 
+class FreellmapiProvedor:
+    """Freellmapi via API compatível com OpenAI. Chave em FREELLM_API_KEY, fora do Git."""
+
+    nome = "freellmapi"
+
+    def __init__(
+        self, api_key: str | None = None, base_url: str = FREELLM_API_BASE_URL
+    ) -> None:
+        self._api_key = api_key if api_key is not None else os.environ.get("FREELLM_API_KEY", "")
+        self._base_url = base_url.rstrip("/")
+
+    def gerar(
+        self,
+        *,
+        modelo: str,
+        prompt: str,
+        sistema: str | None,
+        timeout_s: float,
+    ) -> RespostaProvedor:
+        if not self._api_key:
+            raise ErroProvedor("FREELLM_API_KEY não configurada")
+
+        url = f"{self._base_url}/chat/completions"
+        mensagens = []
+        if sistema:
+            mensagens.append({"role": "system", "content": sistema})
+        mensagens.append({"role": "user", "content": prompt})
+
+        payload = {
+            "model": modelo,
+            "messages": mensagens,
+            "stream": False,
+        }
+
+        requisicao = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._api_key}",
+            },
+            method="POST",
+        )
+
+        inicio = time.monotonic()
+        try:
+            with urllib.request.urlopen(requisicao, timeout=timeout_s) as resposta:
+                corpo = json.loads(resposta.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as erro:
+            detalhe = erro.read().decode("utf-8", errors="replace")[:300]
+            raise ErroProvedor(f"HTTP {erro.code}: {detalhe}") from erro
+        except (urllib.error.URLError, TimeoutError, OSError) as erro:
+            raise ErroProvedor(f"falha de rede/timeout: {erro}") from erro
+
+        latencia_ms = int((time.monotonic() - inicio) * 1000)
+        return interpretar_payload_openai(corpo, latencia_ms=latencia_ms)
+
+
+def interpretar_payload_openai(payload: dict, *, latencia_ms: int) -> RespostaProvedor:
+    """Extrai texto e uso do JSON do OpenAI/Freellmapi; erros viram `ErroProvedor`."""
+    escolhas = payload.get("choices") or []
+    if not escolhas:
+        raise ErroProvedor("resposta sem escolhas: " + json.dumps(payload, ensure_ascii=False)[:300])
+
+    mensagem = escolhas[0].get("message") or {}
+    texto = mensagem.get("content", "")
+    if not texto or not texto.strip():
+        raise ErroProvedor("escolha sem texto")
+
+    uso = payload.get("usage") or {}
+    return RespostaProvedor(
+        texto=texto,
+        tokens_entrada=uso.get("prompt_tokens"),
+        tokens_saida=uso.get("completion_tokens"),
+        latencia_ms=latencia_ms,
+    )
+
+
 def criar_provedores_padrao() -> dict[str, Provedor]:
-    """Provedores autorizados hoje: apenas Gemini."""
-    return {"gemini": GeminiProvedor()}
+    """Provedores autorizados: Gemini e Freellmapi."""
+    return {"gemini": GeminiProvedor(), "freellmapi": FreellmapiProvedor()}

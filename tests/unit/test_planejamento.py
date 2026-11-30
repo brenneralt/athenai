@@ -1,6 +1,6 @@
 """Testes unitários do Planejamento Reverso (GEMINI 5.5, Apêndice D)."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,6 +10,7 @@ from athenai.contests.planejamento import (
     ParametrosPlanejamento,
     PlanoSemanal,
     SemanaPlano,
+    _buscar_dominio_por_disciplina,
     _calcular_prioridades,
     _distribuir_horas,
     _dias_uteis_ate_prova,
@@ -18,6 +19,7 @@ from athenai.contests.planejamento import (
     gerar_plano_semanal,
 )
 from athenai.contests.models import Discipline, NoticeVersion, Position, Topic
+from athenai.questions.models import DiagnosticItem, DiagnosticSession, Question, Attempt
 
 
 def _make_position() -> Position:
@@ -268,3 +270,182 @@ class TestParametros:
                  ParametrosPlanejamento.RESERVA_FOLGA)
         assert total < 1.0
         assert total == 0.40  # 20% + 10% + 10%
+
+
+class TestBuscarDominioPorDisciplina:
+    """Testes da integração planejamento ↔ banco de questões (Fase 2)."""
+    
+    def _make_diagnostic_session(self, db, disc_acerto: dict):
+        """Cria sessão de diagnóstico com itens."""
+        sessao = DiagnosticSession(
+            id=1,
+            edital_chave="ibge-03-2026",
+            disciplinas=list(disc_acerto.keys()),
+            questoes_por_disciplina=5,
+            estado="concluido",
+            concluido_em=datetime.now(timezone.utc),
+        )
+        db.add(sessao)
+        db.flush()
+        
+        qid = 1
+        for disc, (acertos, total) in disc_acerto.items():
+            for i in range(total):
+                q = Question(
+                    id=qid,
+                    banca="Cebraspe",
+                    ano=2026,
+                    orgao="IBGE",
+                    cargo="Recenseador",
+                    disciplina=disc,
+                    assunto="Teste",
+                    enunciado=f"Questão {qid}",
+                    gabarito="A",
+                    origem="importado",
+                )
+                db.add(q)
+                db.flush()
+                
+                item = DiagnosticItem(
+                    sessao_id=sessao.id,
+                    question_id=q.id,
+                    disciplina=disc,
+                    resposta="A" if i < acertos else "B",
+                    acerto=(i < acertos),
+                    tempo_segundos=60,
+                    confianca_declarada=80,
+                )
+                db.add(item)
+                qid += 1
+        db.flush()
+        return sessao
+    
+    def _make_attempts(self, db, disc_acerto: dict, nivel="independente", start_id=100):
+        """Cria tentativas independentes/avaliação."""
+        qid = start_id
+        for disc, (acertos, total) in disc_acerto.items():
+            for i in range(total):
+                q = Question(
+                    id=qid,
+                    banca="Cebraspe",
+                    ano=2026,
+                    orgao="IBGE",
+                    cargo="Recenseador",
+                    disciplina=disc,
+                    assunto="Teste",
+                    enunciado=f"Questão {qid}",
+                    gabarito="A",
+                    origem="importado",
+                )
+                db.add(q)
+                db.flush()
+                
+                t = Attempt(
+                    question_id=q.id,
+                    resposta="A" if i < acertos else "B",
+                    acerto=(i < acertos),
+                    tempo_segundos=60,
+                    confianca_declarada=80,
+                    nivel_assistencia=nivel,
+                    tipo_sessao="estudo",
+                    data=datetime.now(timezone.utc),
+                )
+                db.add(t)
+                qid += 1
+        db.flush()
+    
+    def test_apenas_diagnostico(self, db_session):
+        """Domínio vem apenas do diagnóstico concluído."""
+        # Diagnóstico: Português 4/5 (80%), Matemática 2/5 (40%)
+        self._make_diagnostic_session(db_session, {
+            "Língua Portuguesa": (4, 5),
+            "Matemática": (2, 5),
+        })
+        
+        dominios = _buscar_dominio_por_disciplina(db_session)
+        
+        assert "língua portuguesa" in dominios
+        assert "matemática" in dominios
+        assert abs(dominios["língua portuguesa"] - 0.8) < 0.01
+        assert abs(dominios["matemática"] - 0.4) < 0.01
+    
+    def test_apenas_tentativas_independentes(self, db_session):
+        """Domínio vem apenas de tentativas independentes (amostra >= 3)."""
+        # Tentativas: Português 7/10 (70%), Matemática 3/5 (60%)
+        self._make_attempts(db_session, {
+            "Língua Portuguesa": (7, 10),
+            "Matemática": (3, 5),
+        })
+        
+        dominios = _buscar_dominio_por_disciplina(db_session)
+        
+        assert abs(dominios["língua portuguesa"] - 0.7) < 0.01
+        assert abs(dominios["matemática"] - 0.6) < 0.01
+    
+    def test_tentativas_ignoram_nao_independentes(self, db_session):
+        """Tentativas com assistência não contam para domínio."""
+        # 10 tentativas com assistência (não devem contar)
+        self._make_attempts(db_session, {
+            "Língua Portuguesa": (9, 10),  # 90% mas com ajuda
+        }, nivel="explicacao", start_id=100)
+        
+        # 3 tentativas independentes (devem contar)
+        self._make_attempts(db_session, {
+            "Língua Portuguesa": (1, 3),  # 33% independente
+        }, nivel="independente", start_id=200)
+        
+        dominios = _buscar_dominio_por_disciplina(db_session)
+        
+        # Deve usar apenas as independentes (33%)
+        assert abs(dominios["língua portuguesa"] - 1/3) < 0.02
+    
+    def test_combinacao_diagnostico_e_tentativas(self, db_session):
+        """Combina diagnóstico (peso maior) com tentativas (ponderado por amostra)."""
+        # Diagnóstico: Português 4/5 = 80%
+        self._make_diagnostic_session(db_session, {
+            "Língua Portuguesa": (4, 5),
+        })
+        # Tentativas: Português 6/10 = 60% (amostra maior)
+        self._make_attempts(db_session, {
+            "Língua Portuguesa": (6, 10),
+        })
+        
+        dominios = _buscar_dominio_por_disciplina(db_session)
+        
+        # Média ponderada: diagnóstico peso 1, tentativas peso min(10/10, 2) = 1
+        # (0.8 * 1 + 0.6 * 1) / 2 = 0.7
+        assert abs(dominios["língua portuguesa"] - 0.7) < 0.02
+    
+    def test_sem_dados_retorna_vazio(self, db_session):
+        """Sem diagnóstico nem tentativas retorna dict vazio."""
+        dominios = _buscar_dominio_por_disciplina(db_session)
+        assert dominios == {}
+    
+    def test_amostra_insuficiente_ignora_tentativas(self, db_session):
+        """Tentativas com menos de 3 questões são ignoradas."""
+        self._make_attempts(db_session, {
+            "Língua Portuguesa": (2, 2),  # 100% mas só 2 questões
+        })
+        
+        dominios = _buscar_dominio_por_disciplina(db_session)
+        
+        # Não deve considerar (amostra < 3)
+        assert "língua portuguesa" not in dominios
+
+
+# Fixture para sessão de banco real
+@pytest.fixture
+def db_session():
+    """Fixture que fornece sessão de banco real para testes de integração."""
+    from athenai.core.database import get_session, Base
+    from athenai.core.config import Settings
+    
+    settings = Settings.from_env()
+    from athenai.core.database import make_engine, make_session_factory
+    engine = make_engine(settings.db_path)
+    factory = make_session_factory(engine)
+    Base.metadata.create_all(engine)
+    session = factory()
+    yield session
+    session.close()
+    Base.metadata.drop_all(engine)

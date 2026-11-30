@@ -36,3 +36,14 @@ def make_engine(db_path: Path) -> Engine:
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
     """Fábrica de sessões com autoflush desligado por padrão (previsibilidade)."""
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def get_session() -> Session:
+    """Cria uma sessão direta usando o banco padrão do ambiente.
+    Útil para scripts/CLIs que não usam o padrão de factory do cli.py.
+    """
+    from athenai.core.config import Settings
+    settings = Settings.from_env()
+    engine = make_engine(settings.db_path)
+    factory = make_session_factory(engine)
+    return factory()

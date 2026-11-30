@@ -53,9 +53,9 @@ class Document(Base):
     opportunity_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("opportunity.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    # Referência opcional a edital (para documentos de edital)
-    edital_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("edital.id", ondelete="SET NULL"), nullable=True, index=True
+    # Referência opcional a notice_version (edital) - usa notice_version.id
+    notice_version_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("notice_version.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
     # Metadados do arquivo
@@ -92,7 +92,7 @@ class Document(Base):
     __table_args__ = (
         UniqueConstraint("file_hash", name="uq_document_file_hash"),
         Index("ix_document_opportunity_status", "opportunity_id", "status"),
-        Index("ix_document_edital_status", "edital_id", "status"),
+        Index("ix_document_notice_version_status", "notice_version_id", "status"),
     )
 
 

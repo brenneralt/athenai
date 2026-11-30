@@ -43,7 +43,7 @@ def cmd_importar(args: argparse.Namespace) -> int:
                     db,
                     str(path),
                     opportunity_id=args.oportunidade,
-                    edital_id=args.edital,
+                    notice_version_id=args.edital,
                 )
                 print(f"✓ Documento importado: {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
             else:
@@ -51,7 +51,7 @@ def cmd_importar(args: argparse.Namespace) -> int:
                     db,
                     str(path),
                     opportunity_id=args.oportunidade,
-                    edital_id=args.edital,
+                    notice_version_id=args.edital,
                     recursive=args.recursivo,
                 )
                 print(f"✓ {len(docs)} documento(s) importado(s):")
@@ -157,14 +157,14 @@ def cmd_buscar(args: argparse.Namespace) -> int:
             db,
             args.termo,
             opportunity_id=args.oportunidade,
-            edital_id=args.edital,
+            notice_version_id=args.edital,
         )
 
         results = search_chunks(
             db,
             args.termo,
             opportunity_id=args.oportunidade,
-            edital_id=args.edital,
+            notice_version_id=args.edital,
             limit=args.limite,
             offset=args.offset,
         )
@@ -192,7 +192,7 @@ def cmd_perguntar(args: argparse.Namespace) -> int:
             db,
             args.pergunta,
             opportunity_id=args.oportunidade,
-            edital_id=args.edital,
+            notice_version_id=args.edital,
             top_k=args.top_k,
         )
 
@@ -284,6 +284,59 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     return args.func(args)
+
+
+# --- Funções auxiliares para testes ---
+
+class ErroDocumento(Exception):
+    """Erro em operações de documento."""
+    pass
+
+
+def listar_documentos(
+    db: Session,
+    opportunity_id: Optional[int] = None,
+    edital_id: Optional[int] = None,
+    status: Optional[str] = None,
+    limite: int = 50,
+) -> list[Document]:
+    """Lista documentos com filtros opcionais."""
+    query = db.query(Document)
+
+    if opportunity_id:
+        query = query.filter(Document.opportunity_id == opportunity_id)
+    if edital_id:
+        query = query.filter(Document.notice_version_id == edital_id)
+    if status:
+        query = query.filter(Document.status == status)
+
+    return query.order_by(Document.created_at.desc()).limit(limite).all()
+
+
+def obter_documento(
+    db: Session,
+    doc_id: int,
+    incluir_chunks: bool = False,
+) -> Optional[Document]:
+    """Obtém documento por ID."""
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    return doc
+
+
+def remover_documento(db: Session, doc_id: int, forcar: bool = True) -> bool:
+    """Remove documento e seus chunks."""
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    if not doc:
+        return False
+
+    # Remove do FTS5 primeiro
+    from athenai.knowledge.ingestion import remove_document_fts5
+    remove_document_fts5(db, doc.id)
+
+    # Remove documento (cascata remove chunks)
+    db.delete(doc)
+    db.commit()
+    return True
 
 
 if __name__ == "__main__":

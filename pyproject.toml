@@ -1,10 +1,8 @@
 [project]
 name = "athenai"
-version = "0.0.1"
+version = "0.1.0"
 description = "Mentor de estudos local-first para concursos públicos (AthenAI)"
 requires-python = ">=3.12"
-# Dependências de runtime: vazias de propósito na Fase 0.
-# FastAPI/Pydantic/SQLAlchemy entram na Fase 1, item 1, com justificativa (GEMINI.md 16.5).
 dependencies = [
     "alembic>=1.20.1",
     "beautifulsoup4>=4.15.0",
@@ -16,9 +14,13 @@ dependencies = [
 [project.scripts]
 athenai = "athenai.cli:main"
 
-[dependency-groups]
+[project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "pytest-cov>=4.0",
+]
+build = [
+    "pyinstaller>=6.0",
 ]
 
 [build-system]
@@ -28,3 +30,17 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["src/athenai"]
+omit = ["*/tests/*", "*/migrations/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]

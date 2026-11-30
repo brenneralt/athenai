@@ -36,21 +36,75 @@ def build_fts5_query(query: str) -> str:
     """
     Constrói query FTS5 a partir de string do usuário.
     Suporta:
-    - "termo1 termo2" -> AND implícito
+    - "termo1 termo2" -> AND implícito (padrão do FTS5)
     - "termo1 OR termo2"
     - '"frase exata"'
     - "prefixo*"
     - "termo1 NEAR termo2" (proximidade)
     - "-termo" (NOT)
     """
-    # Sanitização básica: escapa aspas duplas não fechadas
-    # FTS5 usa aspas para frases exatas
     query = query.strip()
     if not query:
         return '""'
-
-    # Se não tem operadores explícitos, trata como AND implícito
-    # FTS5 já faz isso por padrão
+    
+    # Stopwords em português que devem ser removidas da query
+    # FTS5 unicode61 tokenizer já ignora algumas, mas removemos explicitamente
+    # para melhorar a precisão
+    STOPWORDS_PT = {
+        'a', 'o', 'e', 'é', 'de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na', 'nos', 'nas',
+        'um', 'uma', 'uns', 'umas', 'que', 'qual', 'quais', 'como', 'onde', 'quando', 'porque',
+        'para', 'com', 'sem', 'sob', 'sobre', 'entre', 'até', 'após', 'desde', 'durante',
+        'ser', 'estar', 'ter', 'haver', 'fazer', 'ir', 'vir', 'ver', 'dar', 'dizer',
+        'sou', 'és', 'é', 'somos', 'sois', 'são', 'era', 'eras', 'éramos', 'éreis', 'eram',
+        'estou', 'estás', 'está', 'estamos', 'estais', 'estão', 'tenho', 'tens', 'temos', 'tendes', 'têm',
+        'meu', 'minha', 'meus', 'minhas', 'teu', 'tua', 'teus', 'tuas', 'seu', 'sua', 'seus', 'suas',
+        'nosso', 'nossa', 'nossos', 'nossas', 'vosso', 'vossa', 'vossos', 'vossas',
+        'este', 'esta', 'estes', 'estas', 'esse', 'essa', 'esses', 'essas', 'aquele', 'aquela', 'aqueles', 'aquelas',
+        'isto', 'isso', 'aquilo', 'aqui', 'ali', 'lá', 'cá',
+        'muito', 'muita', 'muitos', 'muitas', 'pouco', 'pouca', 'poucos', 'poucas',
+        'todo', 'toda', 'todos', 'todas', 'outro', 'outra', 'outros', 'outras',
+        'mesmo', 'mesma', 'mesmos', 'mesmas', 'tal', 'tais', 'qual', 'quais',
+        'me', 'te', 'se', 'nos', 'vos', 'lhe', 'lhes', 'o', 'a', 'os', 'as',
+        'mim', 'ti', 'si', 'conosco', 'convosco',
+        'eu', 'tu', 'ele', 'ela', 'nós', 'vós', 'eles', 'elas',
+        'meu', 'minha', 'teu', 'tua', 'nosso', 'nossa', 'vosso', 'vossa',
+        # Verbos imperativos/infinitivos comuns em perguntas
+        'explique', 'explica', 'explique', 'descreva', 'descreve', 'defina', 'definir',
+        'diga', 'dizer', 'fale', 'falar', 'mostre', 'mostrar', 'liste', 'listar',
+        'cite', 'citar', 'resuma', 'resumir', 'explique', 'explique-me', 'me', 'diga-me',
+    }
+    
+    # Se já tem aspas (frase explícita), preserva
+    # Se tem operadores explícitos, preserva
+    has_operators = any(op in query.upper() for op in [' AND ', ' OR ', ' NOT ', ' NEAR ', '*'])
+    has_phrase = '"' in query
+    
+    # Converte "-termo" para "NOT termo" (FTS5 usa NOT ou ! para negação, - é filtro de coluna)
+    import re
+    query = re.sub(r'\s-(\w+)', r' NOT \1', query)
+    # Also handle leading "-termo"
+    query = re.sub(r'^-\s*(\w+)', r'NOT \1', query)
+    
+    # Re-check operators after conversion
+    has_operators = any(op in query.upper() for op in [' AND ', ' OR ', ' NOT ', ' NEAR ', '*'])
+    
+    if not has_operators and not has_phrase:
+        # Sem operadores explícitos: processa query natural
+        import re
+        # Remove pontuação, mantém alfanuméricos e acentos
+        query = re.sub(r'[^\w\s\u00C0-\u017F]', ' ', query)
+        # Normaliza espaços
+        query = re.sub(r'\s+', ' ', query).strip()
+        
+        # Remove stopwords
+        words = query.split()
+        filtered = [w for w in words if w.lower() not in STOPWORDS_PT and len(w) > 1]
+        
+        if filtered:
+            return ' '.join(filtered)
+        # Se tudo era stopword, usa query original limpa
+        return query
+    
     return query
 
 
@@ -58,7 +112,7 @@ def search_chunks(
     db: Session,
     query: str,
     opportunity_id: Optional[int] = None,
-    edital_id: Optional[int] = None,
+    notice_version_id: Optional[int] = None,
     document_ids: Optional[list[int]] = None,
     page_start: Optional[int] = None,
     page_end: Optional[int] = None,
@@ -72,16 +126,17 @@ def search_chunks(
     fts_query = build_fts5_query(query)
 
     # Constrói WHERE dinâmico
-    where_conditions = ["fts.document_chunk_fts MATCH :query"]
-    params = {"query": fts_query, "limit": limit, "offset": offset}
+    # FTS5 MATCH não aceita parâmetros bindados, precisamos injetar a query no SQL
+    where_conditions = [f"document_chunk_fts MATCH '{fts_query.replace("'", "''")}'"]
+    params = {"limit": limit, "offset": offset}
 
     if opportunity_id is not None:
         where_conditions.append("d.opportunity_id = :opportunity_id")
         params["opportunity_id"] = opportunity_id
 
-    if edital_id is not None:
-        where_conditions.append("d.edital_id = :edital_id")
-        params["edital_id"] = edital_id
+    if notice_version_id is not None:
+        where_conditions.append("d.notice_version_id = :notice_version_id")
+        params["notice_version_id"] = notice_version_id
 
     if document_ids:
         where_conditions.append("dc.document_id IN :document_ids")
@@ -106,10 +161,10 @@ def search_chunks(
             dc.page_start,
             dc.page_end,
             dc.text_clean,
-            snippet(document_chunk_fts, 2, '<mark>', '</mark>', '...', 32) as snippet,
+            snippet(document_chunk_fts, 5, '<mark>', '</mark>', '...', 32) as snippet,
             bm25(document_chunk_fts) as rank
-        FROM document_chunk_fts fts
-        JOIN document_chunk dc ON dc.id = fts.rowid
+        FROM document_chunk_fts
+        JOIN document_chunk dc ON dc.id = document_chunk_fts.chunk_id
         JOIN document d ON d.id = dc.document_id
         WHERE {where_clause}
         ORDER BY rank ASC
@@ -191,28 +246,29 @@ def count_search_results(
     db: Session,
     query: str,
     opportunity_id: Optional[int] = None,
-    edital_id: Optional[int] = None,
+    notice_version_id: Optional[int] = None,
 ) -> int:
     """Conta total de resultados para paginação."""
     fts_query = build_fts5_query(query)
 
-    where_conditions = ["fts.document_chunk_fts MATCH :query"]
-    params = {"query": fts_query}
+    # FTS5 MATCH não aceita parâmetros bindados
+    where_conditions = [f"document_chunk_fts MATCH '{fts_query.replace("'", "''")}'"]
+    params = {}
 
     if opportunity_id is not None:
         where_conditions.append("d.opportunity_id = :opportunity_id")
         params["opportunity_id"] = opportunity_id
 
-    if edital_id is not None:
-        where_conditions.append("d.edital_id = :edital_id")
-        params["edital_id"] = edital_id
+    if notice_version_id is not None:
+        where_conditions.append("d.notice_version_id = :notice_version_id")
+        params["notice_version_id"] = notice_version_id
 
     where_clause = " AND ".join(where_conditions)
 
     sql = f"""
         SELECT COUNT(*)
-        FROM document_chunk_fts fts
-        JOIN document_chunk dc ON dc.id = fts.rowid
+        FROM document_chunk_fts
+        JOIN document_chunk dc ON dc.id = document_chunk_fts.chunk_id
         JOIN document d ON d.id = dc.document_id
         WHERE {where_clause}
     """

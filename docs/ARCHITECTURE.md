@@ -1,6 +1,6 @@
 # AthenAI — Arquitetura
 
-> Estado: **Fase 2 concluída (29/11/2026)** — banco de questões, tentativas, análise de erros, revisão espaçada (SM-2), desempenho e diagnóstico de entrada. Fase 1 completa (tarefas 1a–9). Este documento descreve o que foi decidido e o que existe. O que não existe está marcado como "previsto". Fonte normativa: `GEMINI.md` (Especificação Mestra v4.0 congelada).
+> Estado: **Fase 3 concluída (29/11/2026)** — Knowledge Engine: ingestão (PDF/TXT/MD), chunking por frases, busca FTS5 nativa do SQLite, Q&A com citações via Model Gateway. Fases 1 e 2 completas. Este documento descreve o que foi decidido e o que existe. O que não existe está marcado como "previsto". Fonte normativa: `GEMINI.md` (Especificação Mestra v4.0 congelada).
 
 ## 1. Visão
 
@@ -47,24 +47,27 @@ athenai/
 │   ├── questions/          # ✅ banco de questões (F2 — GEMINI 10.1–10.3): Question, Attempt,
 │   │                       #    ErrorAnalysis, SpacedRepetitionCard, DiagnosticSession, DiagnosticItem
 │   ├── teaching/           # ⬜ professor (F4)
-│   ├── knowledge/          # ⬜ ingestão documental (F3)
+│   ├── knowledge/          # ✅ Knowledge Engine (F3 — GEMINI 14.4): ingestão (PDF/TXT/MD),
+│   │                       #    chunking por frases, indexação FTS5, busca híbrida, Q&A com citações
 │   ├── vault/              # ✅ exportação Obsidian: notas idempotentes com
 │   │                       #    frontmatter estável + marcadores (F1, tarefa 9)
 │   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
 │                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
-├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico`
+├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico|conhecimento`
 ├── scripts/                # ✅ monitor_concursos.py (cópia íntegra do original, sem alterações)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── web/                    # ⬜ só com telas que justifiquem (ADR)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
 │   └── versions/           # ✅ 0001 audit_log/llm_usage; 0002 perfil + entrevista;
 │                           #    0003 opportunity + fontes + histórico; 0004 position/requirement;
-│                           #    0005 question/attempt/error/sr_card/diagnostic/exam/prep
-├── tests/{unit,integration,fixtures}/  # ✅ 241 testes (config, backup, auditoria, migração,
+│                           #    0005 question/attempt/error/sr_card/diagnostic/exam/prep;
+│                           #    0006 document/document_chunk/knowledge_source + FTS5 virtual table
+├── tests/{unit,integration,fixtures}/  # ✅ 270 testes (config, backup, auditoria, migração,
 │                                       #    gateway, catálogo, perfil, motor, oportunidades,
 │                                       #    monitor, Telegram, CLI ponta a ponta, revisão,
 │                                       #    elegibilidade, disciplinas, compatibilidade,
-│                                       #    planejamento, exportação Obsidian, questões F2)
+│                                       #    planejamento, exportação Obsidian, questões F2,
+│                                       #    knowledge F3: ingestion, chunking, search, Q&A)
 ├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003, ADR-004, ADR-005
 ├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação + biblioteca_editais/
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
@@ -130,6 +133,17 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Migração 0005**: cria todas as tabelas Fase 2 com FKs, índices e constraints (unique em `error_analysis.attempt_id`, `spaced_repetition_card.escopo_tipo+escopo_id`).
 - **Total testes**: 241 passing.
 
+### **Existe (Fase 3 completa — GEMINI 14.4, 29/11/2026):**
+
+- `knowledge/` com **Knowledge Engine**: modelos `Document` (PDF/TXT/MD, hash SHA-256, status: pending/processing/ready/error, metadados: páginas, chunks, chars), `DocumentChunk` (chunk_index, page_start/page_end, text_clean, token_count), `KnowledgeSource` (pergunta + chunk fonte para citações rastreáveis).
+- **Ingestão e Chunking** (`ingestion.py`): `ingest_file` / `ingest_directory` — extração via PyMuPDF (PDF) / leitura nativa (TXT/MD), chunking por frases com sobreposição configurável (padrão 200 chars, overlap 50), idempotência por `file_hash` (re-importa só se mudou), associação opcional a `opportunity_id` e `notice_version_id`.
+- **Busca FTS5** (`search.py`): tabela virtual `document_chunk_fts` com triggers de sincronização automática; operadores AND/OR/NOT/phrase/prefix; filtros por documento, opportunity, notice_version, páginas; ranking BM25 nativo do SQLite; snippet com destaque (`<mark>`); paginação (limit/offset).
+- **Q&A com Citações** (`qa.py`): `ask_question` via Model Gateway (fallback sem LLM real retorna trechos mais relevantes); citações com document_id, chunk_id, snippet, página, confidence; parâmetros `opportunity_id`, `notice_version_id`, `top_k`.
+- **CLI Fase 3**: `athenai conhecimento importar|listar|mostrar|remover|buscar|perguntar|reindexar` — subcomando `conhecimento` integrado ao CLI principal.
+- **Testes Fase 3**: 21 unitários (`tests/unit/test_knowledge_fase3.py`) + 8 integração (`tests/integration/test_knowledge_fase3_pipeline.py`) cobrindo pipeline completo, filtros, operadores FTS5, remoção cascata, reindexação.
+- **Migração 0006**: cria tabelas `document`, `document_chunk`, `knowledge_source` + tabela virtual `document_chunk_fts` (FTS5) com 6 colunas (chunk_id, document_id, chunk_index, page_start, page_end, text_clean) e 4 triggers (insert/update/delete sincronizam FTS5 ↔ chunks).
+- **Total testes**: 270 passing.
+
 ### **Corrigidos recentemente (avaliação 4):**
 
 - Overlay de correções agora funciona para `requisitos_adicionais` e `conteudo_programatico` (caminhos compatíveis).
@@ -149,13 +163,14 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Elegibilidade** (código determinístico com base em profile + editais materializados).
 - **Exportação para Obsidian** (vault idempotente, frontmatter estável).
 
-### **Ainda não existe (Fase 3–4):**
+### **Ainda não existe (Fase 3b–4):**
 
 - API (adiado até consumidor real).
 - **Simulados** (GEMINI 10.4): geração, execução, correção, relatório.
-- **Professor/Knowledge** (Fases 3–4): ingestão documental, grafo de conhecimento, ensino com assistência decrescente.
+- **Professor/Knowledge Graph** (Fase 3b — GEMINI 11): grafo de conhecimento, relacionamentos entre chunks, ensino com assistência decrescente (nível 1–6).
 - **Planejamento reverso Fase 2**: integração com banco de questões e desempenho histórico.
 - Integração com proyecto ConcursoQuestões (React+Vite+Supabase) via ADR-003 (importação por arquivo já implementada na Fase 2).
+- **Integração Knowledge Engine → Planejamento** (GEMINI 14.5): usar documentos importados para sugerir disciplinas/conteúdos no plano.
 
 ## 9. Experiência e interface futura
 

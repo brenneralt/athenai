@@ -32,6 +32,17 @@ from athenai.contests.servicos import (
     registrar_retificacao,
 )
 from athenai.contests.telegram import ErroTelegram, configurado, enviar_alerta
+from athenai.contests.integracao_conhecimento import (
+    MaterialEstudo,
+    DisciplinaComMaterial,
+    PlanoComConhecimento,
+    buscar_materiais_por_disciplina,
+    enriquecer_plano_com_conhecimento,
+    buscar_materiais_para_semana,
+    gerar_plano_com_conhecimento,
+    imprimir_plano_com_conhecimento,
+    estatisticas_conhecimento_para_plano,
+)
 
 __all__ = [
     "ErroMonitor",
@@ -39,6 +50,9 @@ __all__ = [
     "ErroTelegram",
     "Falha",
     "FONTES_SERIAS",
+    "MaterialEstudo",
+    "DisciplinaComMaterial",
+    "PlanoComConhecimento",
     "Novidade",
     "Opportunity",
     "OpportunitySource",
@@ -47,13 +61,19 @@ __all__ = [
     "SITUACOES",
     "TIPOS_FONTE",
     "baseline_padrao",
+    "buscar_materiais_por_disciplina",
+    "buscar_materiais_para_semana",
     "buscar_por_orgao",
     "cadastrar_oportunidade",
     "carregar_monitor",
     "caminho_padrao_monitor",
     "configurado",
+    "enriquecer_plano_com_conhecimento",
     "enviar_alerta",
+    "estatisticas_conhecimento_para_plano",
     "formatar_alerta",
+    "gerar_plano_com_conhecimento",
+    "imprimir_plano_com_conhecimento",
     "listar_oportunidades",
     "mudar_situacao",
     "proxima_situacao",

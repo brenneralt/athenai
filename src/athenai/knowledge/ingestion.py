@@ -11,6 +11,7 @@ Funcionalidades:
 import hashlib
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Optional
 
@@ -18,7 +19,7 @@ import fitz  # PyMuPDF
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from athenai.core.config import settings
+from athenai.core.config import Settings
 from athenai.knowledge.models import Document, DocumentChunk, DocumentStatus, DocumentType
 
 
@@ -66,14 +67,15 @@ def extract_text_from_pdf(filepath: str) -> tuple[str, int]:
     Retorna (texto_completo, total_paginas).
     """
     doc = fitz.open(filepath)
+    total_pages = len(doc)
     pages_text = []
-    for page_num in range(len(doc)):
+    for page_num in range(total_pages):
         page = doc[page_num]
         text = page.get_text("text")
         pages_text.append(text)
     doc.close()
     full_text = "\n\n---PAGE_BREAK---\n\n".join(pages_text)
-    return full_text, len(doc)
+    return full_text, total_pages
 
 
 def extract_text_from_txt(filepath: str) -> tuple[str, int]:
@@ -93,7 +95,17 @@ def extract_text(filepath: str, doc_type: DocumentType) -> tuple[str, int]:
 
 
 def clean_text(text: str) -> str:
-    """Limpa texto para busca: normaliza espaços, remove caracteres de controle."""
+    """Limpa texto para busca: normaliza espaços, remove caracteres de controle e lixo.
+
+    Remove marca d'água/rodapés de sites (ex.: ``pcimarkpci <base64>`` e
+    ``www.pciconcursos.com.br``) que poluem o conteúdo extraído de PDFs
+    baixados de concurseiros. Essas linhas aparecem uma vez por página e não
+    têm valor de conteúdo, mas atrapalham a busca e poluem os snippets.
+    """
+    # Remove marca d'água base64 do pciconcursos (linha inteira)
+    text = re.sub(r"(?im)^\s*pcimarkpci\s+\S+\s*$", "", text)
+    # Remove rodapé/cabeçalho de URL do pciconcursos (linha inteira)
+    text = re.sub(r"(?im)^\s*www\.pciconcursos\.com\.br\s*$", "", text)
     # Substitui quebras de linha múltiplas por espaço
     text = re.sub(r"\n{3,}", "\n\n", text)
     # Remove caracteres de controle exceto \n e \t
@@ -123,7 +135,7 @@ def chunk_text(
     while start < text_len:
         end = min(start + chunk_size, text_len)
 
-        # Tenta quebrar em frase ou parágrafo
+        # Tenta quebrar em frase ou parágrafo (apenas se não estiver no fim)
         if end < text_len:
             # Procura ponto final, quebra de parágrafo ou espaço
             for sep in [". ", "\n\n", "\n", " "]:
@@ -136,8 +148,15 @@ def chunk_text(
         if len(chunk_text) >= min_chunk_size:
             chunks.append((chunk_text, start, end))
 
-        # Avança com sobreposição
-        start = end - chunk_overlap
+        # Avança com sobreposição - apenas se não chegamos ao fim
+        if end >= text_len:
+            break
+        # Garante avanço: se a sobreposição faria start voltar ou ficar igual
+        # (ex.: chunk curto próximo do min_chunk_size), avança sem sobreposição.
+        proximo_start = end - chunk_overlap
+        if proximo_start <= start:
+            proximo_start = end
+        start = proximo_start
         if start >= text_len:
             break
 
@@ -182,7 +201,7 @@ def create_or_get_document(
     db: Session,
     filepath: str,
     opportunity_id: Optional[int] = None,
-    edital_id: Optional[int] = None,
+    notice_version_id: Optional[int] = None,
 ) -> Document:
     """
     Cria ou recupera documento existente (por hash).
@@ -208,7 +227,7 @@ def create_or_get_document(
 
     doc = Document(
         opportunity_id=opportunity_id,
-        edital_id=edital_id,
+        notice_version_id=notice_version_id,
         filename=filename,
         original_path=os.path.abspath(filepath),
         file_hash=file_hash,
@@ -251,7 +270,7 @@ def process_document(
 
         # Cria chunks no banco
         created_chunks = 0
-        for idx, (chunk_text, char_start, char_end) in enumerate(chunks_data):
+        for idx, (chunk_content, char_start, char_end) in enumerate(chunks_data):
             page_start, page_end = estimate_page_for_chunk(
                 clean_full_text, char_start, char_end, total_pages
             )
@@ -263,8 +282,8 @@ def process_document(
                 page_end=page_end,
                 char_start=char_start,
                 char_end=char_end,
-                text=chunk_text,
-                text_clean=chunk_text,  # já limpo
+                text=chunk_content,
+                text_clean=chunk_content,  # já limpo
             )
             db.add(chunk)
             created_chunks += 1
@@ -274,7 +293,7 @@ def process_document(
         document.total_chunks = created_chunks
         document.total_chars = len(clean_full_text)
         document.status = DocumentStatus.READY
-        document.processed_at = db.execute(text("SELECT datetime('now')")).scalar()
+        document.processed_at = datetime.utcnow()
         db.flush()
 
         # Indexa no FTS5
@@ -292,19 +311,21 @@ def process_document(
 def index_chunks_fts5(db: Session, document_id: int) -> None:
     """
     Indexa chunks de um documento na tabela virtual FTS5.
-    A tabela FTS5 é criada na migração.
+    A tabela FTS5 é criada na migração com colunas explícitas.
+    FTS5 virtual tables não suportam UPSERT, então usamos DELETE + INSERT.
     """
-    # Insere/atualiza na tabela FTS5
+    # Remove entradas existentes para este documento
+    db.execute(
+        text("DELETE FROM document_chunk_fts WHERE document_id = :doc_id"),
+        {"doc_id": document_id},
+    )
+    # Insere novos chunks - usa colunas explícitas conforme migration (incluindo chunk_id)
     db.execute(
         text("""
-            INSERT INTO document_chunk_fts (rowid, document_id, chunk_index, text_clean, page_start, page_end)
+            INSERT INTO document_chunk_fts (chunk_id, document_id, chunk_index, text_clean, page_start, page_end)
             SELECT id, document_id, chunk_index, text_clean, page_start, page_end
             FROM document_chunk
             WHERE document_id = :doc_id
-            ON CONFLICT(rowid) DO UPDATE SET
-                text_clean = excluded.text_clean,
-                page_start = excluded.page_start,
-                page_end = excluded.page_end
         """),
         {"doc_id": document_id},
     )
@@ -326,7 +347,7 @@ def reindex_all_fts5(db: Session) -> int:
     db.execute(text("DELETE FROM document_chunk_fts"))
     db.execute(
         text("""
-            INSERT INTO document_chunk_fts (rowid, document_id, chunk_index, text_clean, page_start, page_end)
+            INSERT INTO document_chunk_fts (chunk_id, document_id, chunk_index, text_clean, page_start, page_end)
             SELECT id, document_id, chunk_index, text_clean, page_start, page_end
             FROM document_chunk
         """)
@@ -341,7 +362,7 @@ def ingest_file(
     db: Session,
     filepath: str,
     opportunity_id: Optional[int] = None,
-    edital_id: Optional[int] = None,
+    notice_version_id: Optional[int] = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> Document:
@@ -349,7 +370,7 @@ def ingest_file(
     Pipeline completo: cria/recupera documento, processa, indexa.
     Retorna o documento processado.
     """
-    doc = create_or_get_document(db, filepath, opportunity_id, edital_id)
+    doc = create_or_get_document(db, filepath, opportunity_id, notice_version_id)
 
     if doc.status == DocumentStatus.READY:
         # Já processado, opcionalmente reprocessa
@@ -364,7 +385,7 @@ def ingest_directory(
     db: Session,
     directory: str,
     opportunity_id: Optional[int] = None,
-    edital_id: Optional[int] = None,
+    notice_version_id: Optional[int] = None,
     recursive: bool = True,
     extensions: Optional[list[str]] = None,
 ) -> list[Document]:
@@ -381,7 +402,7 @@ def ingest_directory(
     documents = []
     for f in files:
         try:
-            doc = ingest_file(db, str(f), opportunity_id, edital_id)
+            doc = ingest_file(db, str(f), opportunity_id, notice_version_id)
             documents.append(doc)
         except Exception as e:
             # Log erro mas continua

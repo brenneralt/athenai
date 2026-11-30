@@ -236,9 +236,16 @@ def confirmar_campo(edital: NoticeVersion, caminho: str) -> NoticeVersion:
 
 
 def obter_valor_final(extracao: dict, correcoes: dict | None, caminho: str) -> Any:
-    """Resolve valor final: correção prevalece sobre modelo."""
-    if correcoes and caminho in correcoes:
-        return correcoes[caminho]
+    """Resolve valor final: correção prevalece sobre modelo.
+
+    O overlay de correções pode armazenar a chave com ou sem sufixo ".valor"
+    (compatibilidade com materialização de Requirements/Topics).
+    """
+    if correcoes:
+        if caminho in correcoes:
+            return correcoes[caminho]
+        if f"{caminho}.valor" in correcoes:
+            return correcoes[f"{caminho}.valor"]
     obj = _get_valor(extracao, caminho)
     if obj is None:
         return None
@@ -319,12 +326,13 @@ def _materializar_disciplinas_cargo(
 
     disciplinas = extracao.get("cargo", [{}])[idx_cargo].get("disciplinas", [])
     for i, disc in enumerate(disciplinas):
-        nome_disc = disc.get("nome", {}).get("valor")
+        base = f"cargo[{idx_cargo}].disciplinas[{i}]"
+        nome_disc = obter_valor_final(extracao, correcoes, f"{base}.nome")
         if not nome_disc:
             continue
 
-        qtd_questoes = disc.get("quantidade_questoes", {}).get("valor")
-        peso = disc.get("peso", {}).get("valor")
+        qtd_questoes = obter_valor_final(extracao, correcoes, f"{base}.quantidade_questoes")
+        peso = obter_valor_final(extracao, correcoes, f"{base}.peso")
 
         disciplina = Discipline(
             position_id=pos.id,

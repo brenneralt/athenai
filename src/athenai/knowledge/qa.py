@@ -14,8 +14,9 @@ from sqlalchemy.orm import Session
 
 from athenai.knowledge.models import Document, DocumentChunk, KnowledgeSource
 from athenai.knowledge.search import SearchResult, search_chunks, get_chunk_context
-from athenai.llm.gateway import ModelGateway, LLMMessage
-from athenai.core.config import settings
+from athenai.llm.gateway import ModelGateway, RespostaLLM
+from athenai.llm.provedores import criar_provedores_padrao
+from athenai.core.config import Settings
 
 
 @dataclass
@@ -100,7 +101,7 @@ def ask_question(
     db: Session,
     question: str,
     opportunity_id: Optional[int] = None,
-    edital_id: Optional[int] = None,
+    notice_version_id: Optional[int] = None,
     document_ids: Optional[list[int]] = None,
     top_k: int = 5,
     model: Optional[str] = None,
@@ -114,7 +115,7 @@ def ask_question(
         db,
         question,
         opportunity_id=opportunity_id,
-        edital_id=edital_id,
+        notice_version_id=notice_version_id,
         document_ids=document_ids,
         limit=top_k,
     )
@@ -130,23 +131,19 @@ def ask_question(
     context, citations = build_context(search_results)
 
     # 3. Chama LLM via Model Gateway
-    gateway = ModelGateway()
-    messages = [
-        LLMMessage(role="system", content=SYSTEM_PROMPT_QA.format(context=context)),
-        LLMMessage(role="user", content=question),
-    ]
+    gateway = ModelGateway(provedores=criar_provedores_padrao())
+    system_prompt = SYSTEM_PROMPT_QA.format(context=context)
 
     try:
-        response = gateway.chat(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=1024,
+        response = gateway.gerar(
+            tarefa="qa",
+            prompt=question,
+            sistema=system_prompt,
         )
 
-        answer = response.content
-        model_used = response.model
-        tokens_used = response.usage.total_tokens if response.usage else 0
+        answer = response.texto
+        model_used = response.modelo
+        tokens_used = (response.tokens_entrada or 0) + (response.tokens_saida or 0)
 
         # 4. Registra fontes usadas (knowledge_source)
         ref_id = str(uuid.uuid4())[:8]
@@ -172,6 +169,18 @@ def ask_question(
 
     except Exception as e:
         # Em caso de erro no LLM, retorna resposta baseada apenas nos trechos
+        # Registra knowledge_source mesmo no fallback
+        ref_id = str(uuid.uuid4())[:8]
+        for cite in citations:
+            ks = KnowledgeSource(
+                document_id=cite.document_id,
+                chunk_id=cite.chunk_id,
+                usage_type="citation",
+                reference_id=ref_id,
+            )
+            db.add(ks)
+        db.flush()
+        
         fallback_answer = (
             "Erro ao consultar o modelo de linguagem. "
             "Aqui estão os trechos mais relevantes encontrados:\n\n"
@@ -183,6 +192,7 @@ def ask_question(
             question=question,
             answer=fallback_answer,
             citations=citations,
+            reference_id=ref_id,
             has_sources=True,
             model_used=None,
             tokens_used=0,
@@ -208,7 +218,7 @@ def ask_question_with_context(
 
     context, citations = build_context(context_chunks)
 
-    gateway = ModelGateway()
+    gateway = ModelGateway(provedores=criar_provedores_padrao())
     messages = [
         LLMMessage(role="system", content=SYSTEM_PROMPT_QA.format(context=context)),
         LLMMessage(role="user", content=question),

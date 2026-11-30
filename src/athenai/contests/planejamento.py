@@ -34,6 +34,8 @@ from athenai.profile.disponibilidade import (
 from athenai.profile.fatos import valor_fato
 from athenai.profile.metas import metas_ativas
 from athenai.profile.models import Goal, ProfileFact
+from athenai.questions.models import DiagnosticItem, DiagnosticSession
+from athenai.questions.tentativas import calcular_desempenho_por_disciplina
 
 
 # Parâmetros ajustáveis (Apêndice D) — versionados
@@ -135,13 +137,66 @@ def _horas_semanais_disponiveis(db: Session) -> tuple[float | None, float | None
 
 
 def _buscar_dominio_por_disciplina(db: Session) -> dict[str, float]:
-    """Busca domínio medido por disciplina (Fase 2: diagnóstico por questões).
+    """Busca domínio medido por disciplina (Fase 2: diagnóstico + tentativas).
     
-    Fase 1: retorna dict vazio → usa DOMINIO_PADRAO (0.5) para todas.
+    Combina:
+    1. Sessões de diagnóstico concluídas (DiagnosticItem) - maior peso
+    2. Tentativas independentes/avaliação (Attempt) - desempenho contínuo
+    
+    Retorna dict {disciplina_lower: dominio_0_a_1}.
+    Domínio = taxa_acerto / 100.
     """
-    # TODO: Fase 2 - buscar de fatos de diagnóstico
-    # Exemplo: fato "dominio.portugues" = 0.7
-    return {}
+    dominios = {}
+    
+    # 1. Buscar de sessões de diagnóstico concluídas
+    stmt = select(DiagnosticSession).where(DiagnosticSession.estado == "concluido")
+    sessoes = db.execute(stmt).scalars().all()
+    
+    for sessao in sessoes:
+        itens_stmt = select(DiagnosticItem).where(DiagnosticItem.sessao_id == sessao.id)
+        itens = list(db.execute(itens_stmt).scalars())
+        
+        from collections import defaultdict
+        por_disc: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0})
+        
+        for item in itens:
+            d = item.disciplina.lower()
+            por_disc[d]["total"] += 1
+            if item.acerto is True:
+                por_disc[d]["acertos"] += 1
+        
+        for disc, vals in por_disc.items():
+            total = vals["total"]
+            acertos = vals["acertos"]
+            if total > 0:
+                taxa = acertos / total
+                # Diagnóstico tem peso maior (evidência direta do edital-alvo)
+                # Se já existe domínio de tentativas, faz média ponderada
+                if disc in dominios:
+                    dominios[disc] = (dominios[disc] + taxa) / 2
+                else:
+                    dominios[disc] = taxa
+    
+    # 2. Buscar de tentativas independentes/avaliação (desempenho contínuo)
+    desempenho = calcular_desempenho_por_disciplina(db, apenas_independentes=True)
+    
+    for item in desempenho:
+        disc = item["disciplina"].lower()
+        taxa = item["taxa"] / 100.0
+        amostra = item["amostra"]
+        
+        # Só considera se tem amostra mínima (3+ questões)
+        if amostra >= 3:
+            if disc in dominios:
+                # Média ponderada pela amostra
+                # Diagnóstico geralmente tem menos questões, tentativas mais
+                peso_diagnostico = 1
+                peso_tentativas = min(amostra / 10, 2)  # máximo peso 2
+                dominios[disc] = (dominios[disc] * peso_diagnostico + taxa * peso_tentativas) / (peso_diagnostico + peso_tentativas)
+            else:
+                dominios[disc] = taxa
+    
+    return dominios
 
 
 def _extrair_datas_edital(edital: NoticeVersion) -> dict[str, date]:

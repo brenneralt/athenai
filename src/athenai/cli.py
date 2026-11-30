@@ -64,7 +64,23 @@ from athenai.questions import (
     CAUSA_ERRO,
     ORIGEM_CAUSA,
     TIPO_SESSAO,
+    # Simulados
+    gerar_simulado,
+    iniciar_simulado,
+    responder_item_simulado,
+    concluir_simulado,
+    gerar_relatorio_simulado,
+    listar_simulados,
+    obter_simulado,
+    DisciplinaComposicao,
+    ErroSimulado,
+    ErroEstadoInvalido,
+    ErroComposicaoInvalida,
+    Simulado,
 )
+
+# Knowledge Engine CLI (Fase 3)
+from athenai.knowledge.cli import main as conhecimento_main
 
 CONFIRMA = {"sim", "s"}
 REPROVA = {"não", "nao", "n"}
@@ -600,11 +616,20 @@ def cmd_plano(
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         from athenai.contests import planejamento as mod_plan
+        from athenai.contests.integracao_conhecimento import (
+            gerar_plano_com_conhecimento,
+            imprimir_plano_com_conhecimento,
+        )
         from athenai.contests.models import NoticeVersion
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Respeita --versao se informado, senão pega a mais recente
+        query = db.query(NoticeVersion).filter_by(chave=args.chave)
+        if getattr(args, "versao", None) is not None:
+            query = query.filter_by(versao=args.versao)
+        else:
+            query = query.order_by(NoticeVersion.versao.desc())
+        nv = query.first()
+        
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -612,13 +637,25 @@ def cmd_plano(
             escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
             return 2
 
-        planos = mod_plan.gerar_plano_para_edital(db, nv.id)
-        if not planos:
-            escrever("Nenhuma posição materializada neste edital.")
-            return 0
+        # Se --com-conhecimento, usa integração; senão, plano puro
+        if getattr(args, "com_conhecimento", False):
+            from athenai.contests.models import Position
+            posicoes = db.query(Position).filter_by(notice_version_id=nv.id).all()
+            if not posicoes:
+                escrever("Nenhuma posição materializada neste edital.")
+                return 0
+            
+            for pos in posicoes:
+                plano = gerar_plano_com_conhecimento(db, pos, notice_version_id=nv.id)
+                imprimir_plano_com_conhecimento(plano, escrever, mostrar_materiais=True)
+        else:
+            planos = mod_plan.gerar_plano_para_edital(db, nv.id)
+            if not planos:
+                escrever("Nenhuma posição materializada neste edital.")
+                return 0
 
-        for plano in planos:
-            mod_plan.imprimir_plano(plano, escrever)
+            for plano in planos:
+                mod_plan.imprimir_plano(plano, escrever)
     return 0
 
 
@@ -666,7 +703,22 @@ def cmd_biblioteca_listar() -> int:
         ultima = ed.get('ultima')
         data_str = ultima.get('data', '')[:10] if ultima else 'n/a'
         obs_str = ultima.get('observacao', '') if ultima else ''
+        
+        # Informações da extração
+        extracao = ed.get('extracao', {})
+        orgao = extracao.get('orgao') or 'Desconhecido'
+        cargos = extracao.get('cargos', [])
+        banca = extracao.get('banca')
+        data_prova = extracao.get('data_prova')
+        
         print(f"{ed['chave']} — v{data_str}")
+        print(f"  órgão: {orgao}")
+        if cargos:
+            print(f"  cargo(s): {', '.join(cargos)}")
+        if banca:
+            print(f"  banca: {banca}")
+        if data_prova:
+            print(f"  prova: {data_prova}")
         if obs_str:
             print(f"  obs: {obs_str}")
     return 0
@@ -791,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
     plano = sub.add_parser("plano", help="gerar plano semanal reverso até a prova (5.5, tarefa 8)")
     plano.add_argument("chave", help="chave do edital")
     plano.add_argument("--versao", type=int, default=None, help="versão específica")
+    plano.add_argument("--com-conhecimento", action="store_true", help="incluir referências de material do Knowledge Engine (Fase 3)")
 
     # Biblioteca de editais históricos (para comparação)
     sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")
@@ -806,6 +859,37 @@ def main(argv: list[str] | None = None) -> int:
     exp = vault_sub.add_parser("exportar", help="escrever/atualizar notas no cofre (idempotente)")
     exp.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
 
+    # Simulados (Fase 2, GEMINI 10.4)
+    sim = sub.add_parser("simulado", help="simulados: gerar, executar, corrigir, relatório (Fase 2)")
+    sub_sim = sim.add_subparsers(dest="subcomando", required=True)
+
+    sim_gerar = sub_sim.add_parser("gerar", help="gerar novo simulado baseado na composição do edital")
+    sim_gerar.add_argument("edital_chave", help="chave do edital (ex.: ibge-03-2026)")
+    sim_gerar.add_argument("cargo", help="nome do cargo (ex.: Recenseador)")
+    sim_gerar.add_argument("nome", help="nome do simulado (ex.: Simulado 1)")
+    sim_gerar.add_argument("--tempo", type=int, default=None, help="tempo limite em minutos")
+    sim_gerar.add_argument("--seed", type=int, default=None, help="seed para reprodutibilidade")
+    sim_gerar.add_argument("--versao", type=int, default=None, help="versão do edital (padrão: última)")
+
+    sim_iniciar = sub_sim.add_parser("iniciar", help="iniciar simulado gerado")
+    sim_iniciar.add_argument("simulado_id", type=int, help="ID do simulado")
+
+    sim_responder = sub_sim.add_parser("responder", help="responder uma questão do simulado")
+    sim_responder.add_argument("simulado_id", type=int)
+    sim_responder.add_argument("ordem", type=int, help="ordem da questão no simulado (1, 2, 3...)")
+    sim_responder.add_argument("resposta", help="A, B, C, D, E ou PULEI")
+    sim_responder.add_argument("--tempo", type=int, default=None, help="tempo em segundos")
+    sim_responder.add_argument("--confianca", type=int, default=None, help="0-100")
+
+    sim_concluir = sub_sim.add_parser("concluir", help="finalizar simulado e calcular resultado")
+    sim_concluir.add_argument("simulado_id", type=int)
+
+    sim_relatorio = sub_sim.add_parser("relatorio", help="ver relatório detalhado do simulado")
+    sim_relatorio.add_argument("simulado_id", type=int)
+
+    sim_listar = sub_sim.add_parser("listar", help="listar simulados")
+    sim_listar.add_argument("--edital", default=None, help="filtrar por edital")
+
     # Questões, tentativas, erros, revisão espaçada (Fase 2, GEMINI 10)
     quest = sub.add_parser("questoes", help="banco de questões, tentativas, erros, revisão (Fase 2)")
     sub_quest = quest.add_subparsers(dest="subcomando", required=True)
@@ -817,6 +901,45 @@ def main(argv: list[str] | None = None) -> int:
     imp_q.add_argument("--ano-default", type=int, default=None)
     imp_q.add_argument("--orgao-default", default=None)
     imp_q.add_argument("--cargo-default", default=None)
+
+    # Conhecimento / Knowledge Engine (Fase 3, GEMINI 14.4)
+    conhec = sub.add_parser("conhecimento", help="Knowledge Engine: ingestão, busca, Q&A (Fase 3)")
+    sub_conhec = conhec.add_subparsers(dest="subcomando", required=True)
+
+    imp_k = sub_conhec.add_parser("importar", help="importar arquivo ou diretório")
+    imp_k.add_argument("caminho", type=Path, help="caminho do arquivo ou diretório")
+    imp_k.add_argument("--oportunidade", type=int, default=None, help="ID da oportunidade")
+    imp_k.add_argument("--edital", type=int, default=None, help="ID do edital")
+    imp_k.add_argument("--recursivo", action="store_true", default=True, help="buscar recursivamente")
+
+    lst_k = sub_conhec.add_parser("listar", help="listar documentos importados")
+    lst_k.add_argument("--oportunidade", type=int, default=None)
+    lst_k.add_argument("--edital", type=int, default=None)
+    lst_k.add_argument("--status", choices=["pending", "processing", "ready", "error"])
+    lst_k.add_argument("--limite", type=int, default=50)
+
+    show_k = sub_conhec.add_parser("mostrar", help="mostrar detalhes de um documento")
+    show_k.add_argument("doc_id", type=int)
+    show_k.add_argument("--chunks", action="store_true", help="listar chunks")
+
+    rm_k = sub_conhec.add_parser("remover", help="remover documento")
+    rm_k.add_argument("doc_id", type=int)
+    rm_k.add_argument("--forcar", "-f", action="store_true")
+
+    search_k = sub_conhec.add_parser("buscar", help="buscar nos documentos (FTS5)")
+    search_k.add_argument("termo", help="termo de busca (operadores FTS5)")
+    search_k.add_argument("--oportunidade", type=int, default=None)
+    search_k.add_argument("--edital", type=int, default=None)
+    search_k.add_argument("--limite", type=int, default=10)
+    search_k.add_argument("--offset", type=int, default=0)
+
+    ask_k = sub_conhec.add_parser("perguntar", help="perguntar sobre os documentos")
+    ask_k.add_argument("pergunta", help="pergunta a ser respondida")
+    ask_k.add_argument("--oportunidade", type=int, default=None)
+    ask_k.add_argument("--edital", type=int, default=None)
+    ask_k.add_argument("--top-k", type=int, default=5)
+
+    reindex_k = sub_conhec.add_parser("reindexar", help="reindexar todos os chunks no FTS5")
 
     resp = sub_quest.add_parser("responder", help="registrar tentativa em uma questão")
     resp.add_argument("question_id", type=int)
@@ -844,6 +967,22 @@ def main(argv: list[str] | None = None) -> int:
     des.add_argument("--filtrar-disciplina", default=None, help="filtrar por disciplina")
     des.add_argument("--filtrar-banca", default=None, help="filtrar por banca")
     des.add_argument("--todas-assistencias", action="store_true", help="incluir não-independentes")
+
+    grafo_cmd = sub_quest.add_parser("grafo", help="grafo de conhecimento: nós, arestas, conceitos fracos (5.8, 11)")
+    grafo_cmd.add_argument("--filtrar-disciplina", default=None, help="filtrar por disciplina")
+    grafo_cmd.add_argument("--filtrar-banca", default=None, help="filtrar por banca")
+    grafo_cmd.add_argument("--fracos", action="store_true", help="listar conceitos fracos")
+    grafo_cmd.add_argument("--exportar", action="store_true", help="exportar grafo como Markdown (links [[...]])")
+
+    prof_cmd = sub_quest.add_parser("professor", help="professor adaptativo: aula, resolução guiada, desafio (10.4, 12)")
+    prof_cmd.add_argument("modo", choices=["aula", "guiada", "desafio", "dependencia"],
+                          help="aula estruturada | resolução guiada | desafio deliberado | dependência de ajuda")
+    prof_cmd.add_argument("--disciplina", required=True, help="disciplina")
+    prof_cmd.add_argument("--assunto", default=None, help="assunto (para aula/dependência)")
+    prof_cmd.add_argument("--questao", type=int, default=None, help="ID da questão (para guiada/desafio)")
+    prof_cmd.add_argument("--tipo-desafio", default="tentar_antes",
+                          choices=["tentar_antes", "variacao", "inversao", "sem_pista"],
+                          help="tipo de desafio deliberado")
 
     # Diagnóstico de entrada (Fase 2, GEMINI 5.3, 10.1)
     diag = sub.add_parser("diagnostico", help="diagnóstico de entrada por disciplina dos editais-alvo")
@@ -902,6 +1041,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "vault":
         return cmd_vault_exportar(args)
 
+    if args.comando == "simulado":
+        if args.subcomando == "gerar":
+            return cmd_simulado_gerar(args)
+        if args.subcomando == "iniciar":
+            return cmd_simulado_iniciar(args)
+        if args.subcomando == "responder":
+            return cmd_simulado_responder(args)
+        if args.subcomando == "concluir":
+            return cmd_simulado_concluir(args)
+        if args.subcomando == "relatorio":
+            return cmd_simulado_relatorio(args)
+        if args.subcomando == "listar":
+            return cmd_simulado_listar(args)
+
     if args.comando == "questoes":
         if args.subcomando == "importar":
             return cmd_questoes_importar(args)
@@ -913,9 +1066,18 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_questoes_revisao(args)
         if args.subcomando == "desempenho":
             return cmd_questoes_desempenho(args)
+        if args.subcomando == "grafo":
+            return cmd_questoes_grafo(args)
+        if args.subcomando == "professor":
+            return cmd_questoes_professor(args)
 
     if args.comando == "diagnostico":
         return cmd_diagnostico(args)
+
+    if args.comando == "conhecimento":
+        # Delegar para o CLI do knowledge
+        import sys
+        return conhecimento_main(sys.argv[2:])
 
     return 2
 
@@ -1097,6 +1259,350 @@ def cmd_questoes_desempenho(
                     f"  {r['disciplina']} / {r['assunto']}: {r['acertos']}/{r['total']} = {r['taxa']}% "
                     f"(amostra: {r['amostra']})"
                 )
+    return 0
+
+
+def cmd_questoes_grafo(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Grafo de conhecimento: resumo, conceitos fracos ou exportação Markdown (GEMINI 5.8, 11)."""
+    from athenai.questions.grafo import (
+        construir_grafo,
+        exportar_grafo_para_obsidian,
+    )
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        grafo = construir_grafo(
+            db, disciplina=args.filtrar_disciplina, banca=args.filtrar_banca
+        )
+
+        if args.exportar:
+            escrever(exportar_grafo_para_obsidian(grafo))
+            return 0
+
+        stats = grafo.estatisticas()
+        escrever(
+            f"Grafo de conhecimento: {stats['total_nos']} nós, "
+            f"{stats['total_arestas']} arestas."
+        )
+        for tipo, n in sorted(stats["nos_por_tipo"].items()):
+            escrever(f"  nós {tipo}: {n}")
+        for tipo, n in sorted(stats["arestas_por_tipo"].items()):
+            escrever(f"  arestas {tipo}: {n}")
+
+        if args.fracos:
+            escrever("")
+            escrever("Conceitos fracos (desempenho abaixo do limiar):")
+            fracos = grafo.conceitos_fracos()
+            if not fracos:
+                escrever("  Nenhum conceito fraco identificado.")
+            for f in fracos:
+                escrever(
+                    f"  {f['disciplina']} / {f['assunto']}: "
+                    f"{f['taxa_acerto']}% de acerto "
+                    f"(amostra {f['amostra']}, confiança {f['confianca']})"
+                )
+    return 0
+
+
+def cmd_questoes_professor(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Professor adaptativo: aula estruturada, resolução guiada, desafio, dependência (GEMINI 10.4, 12)."""
+    from athenai.questions.teaching.professor import (
+        ProfessorContext,
+        gerar_aula_estruturada,
+        gerar_resolucao_guiada,
+        propor_desafio_deliberado,
+        calcular_dependencia_ajuda,
+    )
+    from athenai.questions.models import Question
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        contexto = ProfessorContext(
+            edital_chave="ibge-03-2026",
+            disciplinas=[args.disciplina],
+            prioridades={},
+            data_atual=None,
+        )
+
+        if args.modo == "aula":
+            aula = gerar_aula_estruturada(
+                contexto, args.disciplina, args.assunto or "", db=db
+            )
+            escrever(aula.teoria)
+            if aula.exemplos:
+                escrever("")
+                escrever("Exemplos resolvidos:")
+                for ex in aula.exemplos:
+                    escrever(f"  - {ex['enunciado']} (gabarito: {ex['gabarito']})")
+            if aula.exercicios:
+                escrever("")
+                escrever(f"Exercícios sugeridos: {', '.join(map(str, aula.exercicios))}")
+            return 0
+
+        if args.modo == "guiada":
+            if args.questao is None:
+                escrever("Erro: --questao é obrigatório para resolução guiada.")
+                return 2
+            questao = db.get(Question, args.questao)
+            if questao is None:
+                escrever(f"Erro: questão {args.questao} não encontrada.")
+                return 2
+            resposta = gerar_resolucao_guiada(contexto, questao)
+            escrever(resposta.mensagem)
+            return 0
+
+        if args.modo == "desafio":
+            if args.questao is None:
+                escrever("Erro: --questao é obrigatório para desafio deliberado.")
+                return 2
+            questao = db.get(Question, args.questao)
+            if questao is None:
+                escrever(f"Erro: questão {args.questao} não encontrada.")
+                return 2
+            desafio = propor_desafio_deliberado(
+                contexto, questao, tipo=args.tipo_desafio
+            )
+            escrever(f"Desafio deliberado ({desafio.tipo}):")
+            escrever(f"  {desafio.descricao}")
+            escrever(f"  Objetivo: {desafio.objetivo}")
+            return 0
+
+        if args.modo == "dependencia":
+            dep = calcular_dependencia_ajuda(
+                contexto, args.disciplina, args.assunto or "", db=db
+            )
+            escrever(
+                f"Dependência de ajuda — {dep.disciplina} / {dep.assunto}: "
+                f"{dep.taxa_sem_ajuda * 100:.0f}% sem ajuda "
+                f"({dep.sem_ajuda}/{dep.total_tentativas} tentativas)."
+            )
+            escrever(f"  Tendência: {dep.tendencia}")
+            escrever(f"  Recomendação: {dep.recomendacao}")
+            return 0
+
+    return 0
+
+
+# --- Simulados (GEMINI 10.4) ---
+
+
+def _obter_composicao_edital(db, edital_chave: str, versao: int | None, cargo: str) -> list[DisciplinaComposicao]:
+    """Obtém a composição da prova a partir do edital materializado."""
+    from athenai.contests.models import Discipline, NoticeVersion, Position
+
+    # Buscar edital (NoticeVersion)
+    query = db.query(NoticeVersion).filter_by(chave=edital_chave)
+    if versao:
+        query = query.filter_by(versao=versao)
+    else:
+        query = query.order_by(NoticeVersion.versao.desc())
+    edital = query.first()
+    if not edital:
+        raise ErroSimulado(f"Edital '{edital_chave}' não encontrado")
+
+    # Buscar disciplinas do cargo
+    posicao = db.query(Position).filter_by(notice_version_id=edital.id, nome=cargo).first()
+    if not posicao:
+        raise ErroSimulado(f"Cargo '{cargo}' não encontrado no edital '{edital_chave}'")
+
+    disciplinas = db.query(Discipline).filter_by(position_id=posicao.id).all()
+    if not disciplinas:
+        raise ErroSimulado(f"Nenhuma disciplina materializada para o cargo '{cargo}'")
+
+    composicao = []
+    for d in disciplinas:
+        # Usar quantidade_questoes e peso do edital, se disponível
+        qtd = d.quantidade_questoes or 0
+        peso = d.peso or 1.0
+        if qtd > 0:
+            composicao.append(DisciplinaComposicao(
+                disciplina=d.nome,
+                qtd=qtd,
+                peso=peso,
+                assuntos=None  # todos os assuntos
+            ))
+
+    if not composicao:
+        raise ErroSimulado(f"Nenhuma disciplina com quantidade de questões definida para o cargo '{cargo}'")
+
+    return composicao
+
+
+def cmd_simulado_gerar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Gera um novo simulado baseado na composição do edital."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            composicao = _obter_composicao_edital(db, args.edital_chave, args.versao, args.cargo)
+        except ErroSimulado as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        # Mostrar composição
+        escrever(f"Composição do simulado '{args.nome}' para {args.cargo} ({args.edital_chave}):")
+        total = 0
+        for d in composicao:
+            escrever(f"  {d.disciplina}: {d.qtd} questões (peso {d.peso})")
+            total += d.qtd
+        escrever(f"  Total: {total} questões")
+
+        if args.tempo:
+            escrever(f"  Tempo limite: {args.tempo} minutos")
+
+        try:
+            simulado = gerar_simulado(
+                db,
+                edital_chave=args.edital_chave,
+                cargo=args.cargo,
+                nome=args.nome,
+                composicao=composicao,
+                tempo_limite_minutos=args.tempo,
+                seed=args.seed,
+            )
+        except ErroComposicaoInvalida as e:
+            escrever(f"Erro ao gerar simulado: {e}")
+            return 2
+
+        escrever(f"\n✅ Simulado #{simulado.id} gerado com {simulado.total_questoes} questões (estado: rascunho)")
+        escrever("Use 'athenai simulado iniciar <ID>' para começar.")
+    return 0
+
+
+def cmd_simulado_iniciar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Inicia um simulado gerado."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            simulado = iniciar_simulado(db, args.simulado_id)
+        except ErroSimulado as e:
+            escrever(f"Erro: {e}")
+            return 2
+        except ErroEstadoInvalido as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        escrever(f"🚀 Simulado #{simulado.id} '{simulado.nome}' iniciado!")
+        escrever(f"   {simulado.total_questoes} questões | {simulado.tempo_limite_minutos or 'sem'} min de limite")
+        escrever("\nUse 'athenai simulado responder <ID> <ordem> <resposta> [--tempo SEG] [--confianca 0-100]'")
+        escrever("Respostas: A, B, C, D, E ou PULEI")
+    return 0
+
+
+def cmd_simulado_responder(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Responde uma questão do simulado."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            item = responder_item_simulado(
+                db,
+                args.simulado_id,
+                args.ordem,
+                args.resposta.upper(),
+                tempo_segundos=args.tempo,
+                confianca_declarada=args.confianca,
+            )
+        except ErroSimulado as e:
+            escrever(f"Erro: {e}")
+            return 2
+        except ErroEstadoInvalido as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        status = "✅" if item.acerto else ("⏭️" if item.resposta == "PULEI" else "❌")
+        gab = f" (gabarito: {item.gabarito})" if item.resposta != "PULEI" else ""
+        escrever(f"{status} Questão {item.ordem}/{item.simulado.total_questoes}: {item.resposta}{gab}")
+        if item.tempo_segundos:
+            escrever(f"   ⏱️  {item.tempo_segundos}s")
+        if item.confianca_declarada is not None:
+            escrever(f"   🎯 Confiança: {item.confianca_declarada}%")
+    return 0
+
+
+def cmd_simulado_concluir(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Finaliza o simulado e mostra resultado resumido."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            simulado = concluir_simulado(db, args.simulado_id)
+        except ErroSimulado as e:
+            escrever(f"Erro: {e}")
+            return 2
+        except ErroEstadoInvalido as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        escrever(f"🏁 Simulado #{simulado.id} '{simulado.nome}' concluído!")
+        escrever(f"   Acertos: {simulado.acertos}/{simulado.total_questoes} = {simulado.taxa_acerto}%")
+        if simulado.nota_ponderada is not None:
+            escrever(f"   Nota ponderada: {simulado.nota_ponderada}%")
+        escrever("\nUse 'athenai simulado relatorio <ID>' para ver o detalhado.")
+    return 0
+
+
+def cmd_simulado_relatorio(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra relatório detalhado do simulado."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            rel = gerar_relatorio_simulado(db, args.simulado_id)
+        except ErroSimulado as e:
+            escrever(f"Erro: {e}")
+            return 2
+        except ErroEstadoInvalido as e:
+            escrever(f"Erro: {e}")
+            return 2
+
+        escrever(f"📊 Relatório — {rel.nome} (#{rel.simulado_id})")
+        escrever(f"   Concluído em: {rel.concluido_em.strftime('%d/%m/%Y %H:%M') if rel.concluido_em else 'N/A'}")
+        escrever(f"   Total: {rel.total_questoes} questões | Acertos: {rel.acertos} | Taxa: {rel.taxa_acerto}%")
+        if rel.nota_ponderada is not None:
+            escrever(f"   Nota ponderada: {rel.nota_ponderada}%")
+        if rel.tempo_total_segundos:
+            min_total = rel.tempo_total_segundos // 60
+            seg_total = rel.tempo_total_segundos % 60
+            escrever(f"   Tempo total: {min_total}m {seg_total}s")
+
+        escrever("\n--- Por disciplina ---")
+        for d in rel.por_disciplina:
+            escrever(f"\n  {d['disciplina']} (peso {d['peso']}): {d['acertos']}/{d['qtd']} = {d['taxa_acerto']}%")
+            for a in d.get("assuntos", []):
+                if a["qtd"] > 0:
+                    escrever(f"    • {a['assunto']}: {a['acertos']}/{a['qtd']} = {a['taxa_acerto']}%")
+
+    return 0
+
+
+def cmd_simulado_listar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista simulados."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        simulados = listar_simulados(db, args.edital)
+        if not simulados:
+            escrever("Nenhum simulado encontrado.")
+            return 0
+
+        for s in simulados:
+            status_icon = {"rascunho": "📝", "em_andamento": "🚀", "concluido": "🏁", "arquivado": "📦"}.get(s.estado, "❓")
+            escrito = f"  #{s.id} {status_icon} {s.nome} ({s.cargo}) — {s.total_questoes} q — {s.estado}"
+            if s.estado == "concluido":
+                escrito += f" | {s.acertos}/{s.total_questoes} = {s.taxa_acerto}%"
+            escrever(escrito)
     return 0
 
 

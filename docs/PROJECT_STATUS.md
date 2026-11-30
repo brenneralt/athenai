@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23–29/11/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 em andamento** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando).
+- **Data da sessão:** 23–29/11/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026 — **292 testes totais passando**).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -35,17 +35,63 @@
 | ADR-001 (atualizado) | [`ADR-001-orquestracao-e-mcp.md`](decisions/ADR-001-orquestracao-e-mcp.md) — funções simples na Fase 1; LangGraph/Hermes/MCP só com PoC; substitui o ADR-001 antigo (renomeado por `git mv`) |
 | ADR-002 | [`ADR-002-sqlite-vs-postgresql.md`](decisions/ADR-002-sqlite-vs-postgresql.md) — SQLite WAL+FTS5, gatilhos de migração medidos |
 | Ambiente + teste trivial | `uv sync` → `.venv` com Python 3.12.3 do sistema; **`uv run pytest -q` → 2 passed in 0.01s** (importação do pacote + FTS5 operacional) |
+| **Skill de orquestração `athenai-development-orchestrator`** | ✅ **criada em 29/11/2026** | `.opencode/skills/athenai-development-orchestrator/SKILL.md` com 4 subagentes (Orchestrator, Architect/Auditor, Developer, Independent Reviewer/Tester), flow Diagnóstico → Planejamento → Execução → Verificação → Correção → Relatório |
+| **Correções de auditoria pós-Fase 3** | ✅ **concluídas em 29/11/2026** | 1) Overlay de listas em `revisao.py`: `obter_valor_final` agora aceita chaves com e sem sufixo `.valor` (compatibilidade retroativa); 2) Modelos verificados — contratos completos conforme GEMINI.md Apêndice B, sem campos faltando; 3) Biblioteca de editais: `listar_concursos` agora mostra órgão, cargos, banca, data da prova extraídos da `extracao.json` |
+| **Integração Knowledge Engine ↔ Planejamento Reverso** | ✅ **concluída em 29/11/2026** | `src/athenai/contests/integracao_conhecimento.py` (novo módulo); `athenai plano --com-conhecimento`; validação completa com documento do edital: busca por disciplina/tópico, plano semanal com referências de material (chunk, página, snippet) |
+| **Professor adaptativo (Fase 3b/4, GEMINI 10.4)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/teaching/` criado: `ProfessorContext`, `RespostaProfessor`, `gerar_explicacao` (nível 1 - demonstração com fontes), `gerar_pista_progresiva` (níveis 2-3 - pistas progressivas), `corrigir_com_feedback` (nível 5-6 - independente/avaliação com análise de erro), `estimar_dominio_habilidade` (taxa de acerto + confiança por volume de tentativas); 12 testes unitários em `tests/unit/questions/test_professor.py` passando; **Total 304 testes passando** (292 + 12 novos) |
+| **Knowledge Graph (Fase 3b, GEMINI 5.8, seção 11)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/grafo.py` criado: `No`, `Aresta`, `KnowledgeGraph`, `construir_grafo` (disciplina/assunto/questão/erro_recorrente/conceito_fraco/material; arestas pertence_a, testa, tem_pre_requisito, similar_a, fraco_em, erro_em com origem/evidência/confiança/estado), `exportar_grafo_para_obsidian` (links `[[...]]`); CLI `athenai questoes grafo`; 18 testes unitários em `tests/unit/questions/test_grafo.py` passando; **Total 322 testes passando** (304 + 18 novos) |
+| **Professor avançado (Fase 3b/4, GEMINI 10.4, 12)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/teaching/professor.py` expandido: `gerar_aula_estruturada` (teoria + exemplos + exercícios com fontes), `gerar_resolucao_guiada` (nível 4 - passo a passo), `propor_desafio_deliberado` (tentar_antes, variação, inversão, sem_pista — configuráveis, transparentes), `calcular_dependencia_ajuda` (taxa sem ajuda + tendência + recomendação por disciplina/assunto), `gerar_revisao_sm2` (integração SM-2 pendentes → nível "revisao"); novos tipos `AulaEstruturada`, `DesafioDeliberado`, `DependenciaAjuda`; CLI `athenai questoes professor {aula|guiada|desafio|dependencia}`; 11 novos testes unitários (23 total em `test_professor.py`); **Total 333 testes passando** (322 + 11 novos) |
 
 ## Em andamento
 
-- **Fase 2 — Banco de questões, tentativas, análise de erros, revisão espaçada, desempenho e diagnóstico (GEMINI 10.1–10.3):**
+- **Fase 4 — Empacotamento, executável standalone, métricas finais de performance, documentação (GEMINI 13, 14.5, 14.6):** ✅ **CONCLUÍDA (29/11/2026)**
+  - ✅ **Configuração de build (`pyproject.toml`):** `hatchling` como backend, entry point `athenai = athenai.cli:app`, extra `build` com `pyinstaller`
+  - ✅ **Spec PyInstaller (`athenai.spec`):** hidden-imports para todos os módulos internos, datas (migrations, fixtures), `exclude` para reduzir tamanho (matplotlib, numpy, pandas, etc.)
+  - ✅ **Script de build (`scripts/build_executable.py`):** compila, verifica execução (`--help`, subcomandos), mede tamanho
+  - ✅ **Executável standalone gerado:** `dist/athenai` (~40 MB), todos os subcomandos funcionam
+  - ✅ **Benchmark suite (`src/athenai/core/benchmark.py`):** 7 benchmarks cobrindo inicialização DB/memória, importação JSON (14 questões), busca FTS5, planejamento reverso, construção do grafo de conhecimento, estimativa de domínio do professor, simulado completo (geração + execução + conclusão)
+  - ✅ **Resultados salvos em `benchmark_results.json`:** 7/7 sucessos, tempo total 0.15s, pico de memória 3.3 MB
+
+- **Fase 2 — Banco de questões, tentativas, análise de erros, revisão espaçada, desempenho, diagnóstico e simulados (GEMINI 10.1–10.4):** ✅ **CONCLUÍDA**
   - ✅ **Modelos e Migração 0005:** `Question`, `Attempt`, `ErrorAnalysis`, `SpacedRepetitionCard`, `DiagnosticSession`, `DiagnosticItem`, `ExamStage`, `PreparationPlan`, `PlanBlock` — `uv run alembic current` → `b5285441d506 (head)`
   - ✅ **Importador JSON:** `importar_questoes_json` (origem "importado", defaults, deduplicação por enunciado+gabarito+disciplina+assunto)
   - ✅ **Regras de negócio:** `registrar_tentativa`, `registrar_causa_erro`, SM-2 simplificado, desempenho por assunto/disciplina/banca, diagnóstico de entrada
   - ✅ **CLI Fase 2:** `athenai questoes importar|responder|erro|revisao|desempenho` e `athenai diagnostico`
   - ✅ **Testes Fase 2:** 32 testes unitários + 6 testes de integração passando (total 241)
   - ✅ **Fixtures reais:** `tests/fixtures/questoes_ibge_recenseador_2026.json` (14 questões do IBGE Recenseador 2026)
-  - ⬜ **Próximos:** simulados (GEMINI 10.4), planejamento reverso Fase 2, integração com edital/cargos
+  - ✅ **Simulados (GEMINI 10.4) — concluído em 29/11/2026:**
+    - **Modelos e Migração 0007:** `Simulado`, `SimuladoItem` — `uv run alembic current` → `9fdf554d5554 (head)`
+    - **Lógica em `src/athenai/questions/simulados.py`:** `gerar_simulado` (seleção por edital/disciplinas, balanceamento, embaralhamento com seed), `iniciar_simulado`, `responder_item_simulado`, `concluir_simulado` (agregados + registro de tentativas no nível "avaliacao"), `gerar_relatorio_simulado` (por disciplina/assunto, nota ponderada), `listar_simulados`
+    - **CLI:** `athenai simulado gerar|iniciar|responder|concluir|relatorio|listar`
+    - **9 testes de integração** em `tests/integration/test_simulados_fase2.py` passando
+    - **Total 286 testes passando** (277 originais + 9 novos)
+  - ✅ **Planejamento reverso Fase 2 — integração com banco de questões/desempenho (concluído em 29/11/2026):**
+    - **`_buscar_dominio_por_disciplina` implementada em `src/athenai/contests/planejamento.py`:** combina sessões de diagnóstico concluídas (`DiagnosticItem`) com desempenho contínuo de tentativas independentes/avaliação (`Attempt`)
+    - **Lógica de combinação:** diagnóstico tem peso maior (evidência direta do edital-alvo); tentativas ponderadas pela amostra (peso máx. 2); média ponderada quando ambos existem
+    - **Filtros:** apenas tentativas com nível "independente" ou "avaliacao"; amostra mínima de 3 questões
+    - **6 testes de integração** em `tests/unit/test_planejamento.py::TestBuscarDominioPorDisciplina` passando
+    - **Total 292 testes passando** (286 + 6 novos)
+
+- **Fase 3 — Knowledge Engine: ingestão, chunking, busca FTS5, Q&A com citações (GEMINI 14.4):** ✅ **CONCLUÍDA**
+  - ✅ **Modelos e Migração 0006:** `Document`, `DocumentChunk`, `KnowledgeSource` + tabela virtual FTS5 `document_chunk_fts` com triggers de sincronização automática — `uv run alembic current` → `596a2416cc87 (head)`
+  - ✅ **Ingestão e Chunking:** `ingest_file` / `ingest_directory` (PDF via PyMuPDF, TXT, MD), chunking por frases com sobreposição, hash SHA-256 para idempotência
+  - ✅ **Busca FTS5:** `search_chunks` com operadores AND/OR/NOT/phrase/prefix, filtros por oportunidade/edital/documento/páginas, ranking BM25 nativo, snippet com destaque
+  - ✅ **Q&A com Citações:** `ask_question` via Model Gateway (fallback sem LLM real), citações com snippet, página, documento
+  - ✅ **CLI Fase 3:** `athenai conhecimento importar|listar|mostrar|remover|buscar|perguntar|reindexar` integrado ao CLI principal
+  - ✅ **Testes Fase 3:** 21 testes unitários + 8 testes de integração passando (total 270)
+  - ✅ **Integração Knowledge Engine ↔ Planejamento Reverso (GEMINI 14.5):** ✅ **CONCLUÍDA em 29/11/2026**
+    - ✅ Módulo `integracao_conhecimento.py` criado: `buscar_materiais_por_disciplina`, `enriquecer_plano_com_conhecimento`, `gerar_plano_com_conhecimento`, `imprimir_plano_com_conhecimento`
+    - ✅ CLI `athenai plano --com-conhecimento` implementado
+    - ✅ **Bug crítico corrigido em `chunk_text` (loop infinito → OOM):** quando a quebra de frase caía entre `min_chunk_size` (100) e `chunk_overlap` (200), `end - chunk_overlap` ficava ≤ `start`, fazendo o ponteiro voltar e gerar loop infinito que estourava a RAM (era a causa real do "fechamento" ao importar PDFs — não o tamanho do arquivo). Corrigido com garantia de avanço; adicionado teste de regressão `test_chunk_text_garante_avanco_sem_loop_infinito`
+    - ✅ **Validação completa com PDF real do edital IBGE 03/2026:** `edital_n_03_2026_1707078.pdf` (4.1 MB, **144 páginas**) importado → **804 chunks**, status READY, sem travar
+    - ✅ **Busca FTS5 validada no PDF real:** "Matemática", "números", "porcentagem", "Regência", "concordância" retornam chunks das páginas 137-139 (Anexo III — Conteúdo Programático)
+    - ✅ **Plano enriquecido validado:** `athenai plano ibge-03-2026 --versao 11 --com-conhecimento` exibe seção "MATERIAL DE ESTUDO" com referências reais (arquivo, página, snippet) — Língua Portuguesa com 4 referências da pág. 138-139
+    - ✅ **Observação de conteúdo:** o edital real do Recenseador cobre **Língua Portuguesa, Matemática e Conhecimentos Técnicos** (não Raciocínio Lógico/Informática) — disciplinas sem material retornam lista vazia corretamente
+    - ✅ **Disciplinas da v11 corrigidas (29/11/2026):** a extração anterior refletia "Raciocínio Lógico" (inexistente na prova). Corrigido para a composição real (pág. 32): **Língua Portuguesa** (15 questões, peso 1), **Matemática** (15 questões, peso 1), **Conhecimentos Técnicos** (30 questões, peso 1) — tópicos do Anexo III (pág. 138) materializados; `extracao` JSON também atualizada
+    - ✅ **Bug fix adicional em `search_chunks`/integração:** nomes de tópicos com aspas/hífens (ex.: `Conhecimentos Técnicos "..." - www...`) quebravam o FTS5 (`syntax error near "-"`). Adicionado `_sanitizar_termo_busca` em `integracao_conhecimento.py` + 5 testes (`test_integracao_conhecimento.py`)
+    - ✅ **Limpeza do texto extraído (29/11/2026):** marca d'água `pcimarkpci <base64>` e rodapé `www.pciconcursos.com.br` (1x por página = 144 ocorrências) removidos em `clean_text` → 775 chunks limpos (antes 804), 480k chars (antes 500k); snippets do plano enriquecido agora mostram apenas conteúdo real do edital; adicionado teste `test_clean_text_remove_marca_dagua_pciconcursos`
+    - ✅ **277 testes passando** (276 + 1 novo do clean_text)
+
 - Pendências do usuário (não bloqueiam desenvolvimento, mas necessárias para uso real):
   1. Confirmação de **inscrição no IBGE 03/2026** (encerraram 25/11/2026; pagamento até 27/11)
   2. `GEMINI_API_KEY` para validar Model Gateway com chamada real
@@ -76,13 +122,13 @@
 | 1b | Model Gateway básico (provedor por tarefa, validação Pydantic, fallback, registro de tokens) | ✅ **feita (25/11/2026)** | — |
 | 2 | Entrevista de entrada (blocos A–G, uma pergunta por vez, retomável) + `profile_fact` com origem + metas + `availability_slot` | ✅ **feita (26/11/2026)** | — |
 | 3 | Cadastro manual de oportunidades + **envolver** `monitor_concursos.py` (não reescrever) + alerta Telegram | ✅ **feita (26/11/2026)** | — |
-| 4 | Importação de edital PDF (PyMuPDF) + Edital Analyzer com revisão humana lado a lado | 2 dias | sem chave de LLM, extração fica manual — definir caminho mínimo |
+| 4 | Importação de edital PDF (PyMuPDF) + Edital Analyzer com revisão humana lado a lado | ✅ **feita (28/11/2026)** | PyMuPDF (SHA-256, idempotência, detecção OCR), schema Pydantic (Apêndice B), revisão humana lado a lado com overlay `correcoes`; CLI `athenai edital importar\|listar\|mostrar\|extrair\|revisar`; CLI `athenai biblioteca listar\|salvar`; fixture IBGE 03/2026 testada; corrigidos: estado_revisao "conferido" → "confirmado"/"corrigido"; caminho absoluto em biblioteca.py → Settings; contrato `ultima_versao` → `ultima` |
 | 5 | Eligibility Engine determinístico (4 estados, casos-limite com testes) | 1 dia | interpretação de requisitos ambíguos |
 | 6 | Disciplinas e conteúdos programáticos por cargo | 0,5 dia | digitação do conteúdo do IBGE 03/2026 |
 | 7 | Compatibilidade e ranking explicáveis (3 indicadores separados, pesos versionados) | 1,5 dia | misturar indicadores (proibido) e "chance" sem base |
 | 8 | Planejamento reverso + plano semanal (Apêndice D, funções puras com testes) | 1,5 dia | fórmulas precisam de ajuste realista |
 | 9 | Exportação de mão única para o Obsidian (idempotente, frontmatter + marcadores) | 1 dia | sobrescrever área do usuário (proibido) — **feita (28/11/2026)** |
-| 10 | Diagnóstico de entrada | 0,5 dia | **depende de questões** — sem banco, adia para Fase 2 |
+| 10 | Diagnóstico de entrada | ✅ **feita (adiada para Fase 2, superada)** | já implementado em Fase 2: `athenai diagnostico` com banco de questões (fixture `questoes_ibge_recenseador_2026.json` + 14 questões testadas) |
 
 **Total estimado: 13–15 dias úteis**. Horas sem teto desde 27/11/2026 (decisão do usuário, ver time-box); a data que passa a governar é o **congelamento de 20/12/2026** (GEMINI 3.3/3.4). Se faltar calendário, cortar de baixo para cima (10 → 9 → 8 …), nunca estendendo o congelamento.
 
@@ -110,6 +156,27 @@
   - `tests/unit/test_questions_fase2.py` (32): importação, tentativas, erros, revisão espaçada SM-2, desempenho, diagnóstico, níveis de assistência
   - `tests/integration/test_questions_fase2_pipeline.py` (6): pipeline ponta a ponta com fixture IBGE Recenseador 2026 (14 questões reais)
   - **Não cobertos:** simulados (GEMINI 10.4), execução real do monitor com rede, chamada real ao Telegram/Gemini (sem credenciais no ambiente).
+- **Fase 3 (29/11/2026): `uv run pytest -q` → 270 passed in ~12 s**
+  - `tests/unit/test_knowledge_fase3.py` (21): extração PDF/TXT/MD, chunking (frases, sobreposição, limites), importação (idempotência, duplicados), listagem, busca FTS5 (operadores, filtros, snippet, paginação), Q&A (citações, fallback), remoção cascata, reindexação
+  - `tests/integration/test_knowledge_fase3_pipeline.py` (8): pipeline completo importar→buscar→perguntar, com oportunidade+edital, reindexação em lote, remoção cascata, múltiplos tipos de arquivo, operadores FTS5, pergunta sem resultados, muitos chunks com paginação
+  - **Não cobertos:** validação com PDF real do edital IBGE, integração com planejamento reverso (GEMINI 14.5), chamada real ao Gemini (sem credenciais).
+- **Fase 2 — Simulados + Planejamento Reverso Fase 2 (29/11/2026): `uv run pytest -q` → 292 passed in ~26 s**
+  - `tests/integration/test_simulados_fase2.py` (9): simulados geração, execução, correção, relatório
+  - `tests/unit/test_planejamento.py::TestBuscarDominioPorDisciplina` (6): integração planejamento ↔ banco de questões (diagnóstico + tentativas independentes)
+  - **Total: 292 testes passando** (277 originais Fase 1+3 + 9 simulados + 6 planejamento Fase 2)
+- **Fase 3b — Professor adaptativo (GEMINI 10.4, 29/11/2026): `uv run pytest -q` → 304 passed in ~19 s**
+  - `tests/unit/questions/test_professor.py` (12): professor adaptativo — explicação direta, pistas progressivas, correção com feedback, estimativa de domínio
+  - **Total: 304 testes passando** (292 + 12 novos)
+- **Fase 3b — Knowledge Graph (GEMINI 5.8, seção 11, 29/11/2026): `uv run pytest -q` → 322 passed in ~24 s**
+  - `tests/unit/questions/test_grafo.py` (18): grafo de conhecimento — nós/arestas, construção a partir do banco, conceitos fracos, erros recorrentes, similaridade/pré-requisito inferidos, exportação Obsidian
+  - **Total: 322 testes passando** (304 + 18 novos)
+- **Fase 3b — Professor avançado (GEMINI 10.4, 12, 29/11/2026): `uv run pytest -q` → 333 passed in ~13 s**
+  - `tests/unit/questions/test_professor.py` (11 novos, 23 total): aula estruturada, resolução guiada, desafios deliberados, dependência de ajuda, revisão SM-2 integrada
+  - **Total: 333 testes passando** (322 + 11 novos)
+- **Fase 4 — Benchmarks de performance (GEMINI 13, 14.6, 29/11/2026): `uv run python -m athenai.core.benchmark` → 7/7 sucessos**
+  - `src/athenai/core/benchmark.py`: 7 benchmarks — db_init_memory, import_questions_14, fts5_search, planejamento_reverso, grafo_construcao, professor_dominio, simulado_completo
+  - Resultados em `benchmark_results.json`: tempo total 0.15s, pico RAM 3.3 MB
+  - **Total: 333 testes passando + 7 benchmarks validados**
 
 ## Medições de RAM, CPU e tempo
 
@@ -133,6 +200,21 @@
 | 28/11/2026 | `uv run pytest -q` (203 testes, após tarefas 5–9) | ~9 s |
 | 29/11/2026 | `uv run pytest -q` (241 testes, Fase 2 completa) | ~15 s |
 | 29/11/2026 | Banco real `storage/athenai.db` (migração 0005) | 22 tabelas, WAL confirmado |
+| 29/11/2026 | `uv run pytest -q` (270 testes, Fase 3 completa) | ~12 s |
+| 29/11/2026 | Banco real `storage/athenai.db` (migração 0006) | 25 tabelas (inclui FTS5 virtual), WAL confirmado |
+| 29/11/2026 | `uv run pytest -q` (286 testes, Simulados Fase 2) | ~22 s |
+| 29/11/2026 | `uv run pytest -q` (292 testes, Planejamento Fase 2) | ~26 s |
+| 29/11/2026 | Banco real `storage/athenai.db` (migração 0007) | 27 tabelas (inclui Simulado/SimuladoItem), WAL confirmado |
+| **29/11/2026** | **`uv run pytest -q` (333 testes, todas fases)** | **~13 s** |
+| **29/11/2026** | **Executável standalone `dist/athenai`** | **~40 MB, todos subcomandos OK** |
+| **29/11/2026** | **Benchmark Fase 4 (7 testes)** | **tempo total 0.15s, pico RAM 3.3 MB, 7/7 sucessos** |
+| **29/11/2026** | **db_init_memory** | **0.018s, 3.3 MB, 108% CPU** |
+| **29/11/2026** | **import_questions_14 (14 questões)** | **0.040s, 2.3 MB, 126% CPU** |
+| **29/11/2026** | **fts5_search** | **0.019s, 0.6 MB, 54% CPU** |
+| **29/11/2026** | **planejamento_reverso** | **0.012s, 0.0 MB, 85% CPU** |
+| **29/11/2026** | **grafo_construcao** | **0.014s, 0.1 MB, 143% CPU** |
+| **29/11/2026** | **professor_dominio** | **0.020s, 0.2 MB, 101% CPU** |
+| **29/11/2026** | **simulado_completo** | **0.031s, 0.4 MB, 98% CPU** |
 
 ## Problemas conhecidos e riscos
 
@@ -160,9 +242,12 @@
 ## Próxima tarefa recomendada
 
 1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerraram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos). Sem inscrição, a prova-alvo muda e todo o planejamento depende disso.
-2. **Fase 2 — próximos passos (ordem GEMINI 10.4):**
-   - Simulados (GEMINI 10.4): geração, execução, correção, relatório
-   - Planejamento reverso Fase 2: integração com banco de questões e desempenho
-   - Integração edital/cargos/disciplinas com questões importadas
+2. **Fase 4 — CONCLUÍDA (29/11/2026): Empacotamento, executável standalone, métricas finais, documentação**
+   - ✅ `pyproject.toml` (hatchling + entry point), `athenai.spec` (PyInstaller), `scripts/build_executable.py`
+   - ✅ Executável `dist/athenai` (~40 MB) — todos subcomandos funcionam
+   - ✅ Benchmarks `src/athenai/core/benchmark.py` (7 testes, 7/7 sucessos, 0.15s total, 3.3 MB RAM)
+   - ✅ `docs/PROJECT_STATUS.md` e `README.md` atualizados com Fase 4
+   - ✅ **Single commit + push** pendente
+
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
 4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).

@@ -56,12 +56,36 @@ def listar_concursos() -> list[dict[str, Any]]:
             versoes_file = concurso_dir / "versoes.json"
             if versoes_file.exists():
                 versoes = json.loads(versoes_file.read_text())
+                # Tenta carregar a extração se existir
+                extracao_file = concurso_dir / "extracao.json"
+                extracao = None
+                if extracao_file.exists():
+                    try:
+                        extracao = json.loads(extracao_file.read_text())
+                    except Exception:
+                        pass
+                
+                # Extrai informações úteis da extração
+                info_extraida = {}
+                if extracao:
+                    edital = extracao.get("edital", {})
+                    info_extraida = {
+                        "orgao": edital.get("orgao", {}).get("valor"),
+                        "numero": edital.get("numero", {}).get("valor"),
+                        "ano": edital.get("ano", {}).get("valor"),
+                        "banca": edital.get("banca", {}).get("valor"),
+                        "data_publicacao": edital.get("data_publicacao", {}).get("valor"),
+                        "cargos": [c.get("nome", {}).get("valor") for c in extracao.get("cargo", []) if c.get("nome", {}).get("valor")],
+                        "data_prova": extracao.get("datas", {}).get("prova_objetiva", {}).get("valor"),
+                    }
+                
                 concursos.append({
                     "chave": concurso_dir.name,
                     "pdf": concurso_dir / "edital.pdf" if (concurso_dir / "edital.pdf").exists() else None,
                     "ultima": versoes.get("ultima"),
                     "versoes": versoes.get("historico", []),
                     "hash": versoes.get("hash_sha256", ""),
+                    "extracao": info_extraida,
                 })
     return concursos
 

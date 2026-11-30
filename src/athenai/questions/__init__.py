@@ -1,4 +1,4 @@
-"""Módulo de questões, tentativas, erros, revisão espaçada e diagnóstico (Fase 2)."""
+"""Módulo de questões, tentativas, erros, revisão espaçada, diagnóstico e simulados (Fase 2)."""
 from athenai.questions.models import (
     Question,
     Attempt,
@@ -35,6 +35,30 @@ from athenai.questions.tentativas import (
     ErroAnalise,
     ErroDiagnostico,
 )
+from athenai.questions.simulados import (
+    Simulado,
+    SimuladoItem,
+    ESTADO_SIMULADO,
+    DisciplinaComposicao,
+    SimuladoResultado,
+    ErroSimulado,
+    ErroEstadoInvalido,
+    ErroComposicaoInvalida,
+    gerar_simulado,
+    iniciar_simulado,
+    responder_item_simulado,
+    concluir_simulado,
+    gerar_relatorio_simulado,
+    listar_simulados,
+    obter_simulado,
+)
+from athenai.questions.grafo import (
+    KnowledgeGraph,
+    No,
+    Aresta,
+    construir_grafo,
+    exportar_grafo_para_obsidian,
+)
 
 __all__ = [
     "Question",
@@ -70,4 +94,26 @@ __all__ = [
     "ErroTentativa",
     "ErroAnalise",
     "ErroDiagnostico",
+    # Simulados
+    "Simulado",
+    "SimuladoItem",
+    "ESTADO_SIMULADO",
+    "DisciplinaComposicao",
+    "SimuladoResultado",
+    "ErroSimulado",
+    "ErroEstadoInvalido",
+    "ErroComposicaoInvalida",
+    "gerar_simulado",
+    "iniciar_simulado",
+    "responder_item_simulado",
+    "concluir_simulado",
+    "gerar_relatorio_simulado",
+    "listar_simulados",
+    "obter_simulado",
+    # Knowledge Graph
+    "KnowledgeGraph",
+    "No",
+    "Aresta",
+    "construir_grafo",
+    "exportar_grafo_para_obsidian",
 ]

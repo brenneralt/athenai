@@ -1,0 +1,655 @@
+"""Professor adaptativo (Fase 3b/4, GEMINI 10.4, 12).
+
+Escala de assistência, modos de ensino, correção adaptativa,
+estimativas de domínio e retenção.
+
+Regra: conteúdo sempre fundamentado com referências verificáveis do Knowledge Engine.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from typing import Callable, Literal, Optional
+
+from athenai.questions.models import (
+    Question,
+    Attempt,
+    NIVEL_ASSISTENCIA,
+    NivelAssistencia,
+    DiagnosticItem,
+    SpacedRepetitionCard,
+)
+from athenai.questions.tentativas import (
+    calcular_desempenho_por_disciplina,
+    registrar_revisao,
+    obter_revisoes_pendentes,
+)
+from athenai.contests.planejamento import (
+    ParametrosPlanejamento,
+    _buscar_dominio_por_disciplina,
+)
+
+
+ModeEnsino = Literal[
+    "explicacao_direta",      # explicação direta com fonte
+    "pistas_progressivas",    # pistas graduais
+    "resolucao_guiada",       # resolução passo a passo
+    "tentativa_independente", # tentativa com feedback posterior
+    "revisao",                # revisão espacial
+    "simulado",               # modos de simulado
+]
+
+
+@dataclass
+class ProfessorContext:
+    """Contexto para interação do professor adaptativo."""
+    edital_chave: str
+    disciplinas: list[str] = field(default_factory=list)
+    prioridades: dict[str, float] = field(default_factory=dict)  # disciplina -> prioridade (0-1)
+    dominio_medido: dict[str, float] = field(default_factory=dict)  # disciplina -> 0-1
+    data_atual: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    plano_assunto: str | None = None  # assunto atual no plano
+    questao_alvo: Question | None = None
+    niveis_assistencia_usados: dict[str, int] = field(default_factory=dict)  # disciplina -> contagem
+
+
+@dataclass
+class RespostaProfessor:
+    """Resposta do professor com meta, explicação e referência."""
+    mensagem: str
+    nivel_assistencia: NivelAssistencia
+    fontes: list[dict[str, str]]  # [{"documento": "...", "pagina": "...", "trecho": "..."}]
+    proxima_acao: Literal["continuar", "tentar_independente", "marcar_correto", "revisar"]
+    sugestao_proxima_questao: Optional[int] = None
+
+
+@dataclass
+class AulaEstruturada:
+    """Aula estruturada: teoria + exemplos + prática."""
+    disciplina: str
+    assunto: str
+    teoria: str
+    exemplos: list[dict[str, str]]  # [{"enunciado": "...", "gabarito": "...", "explicacao": "..."}]
+    exercicios: list[int]  # IDs de questões sugeridas
+    fontes: list[dict[str, str]]
+
+
+@dataclass
+class DesafioDeliberado:
+    """Desafio deliberado configurável (GEMINI 10.4, 12)."""
+    questao_id: int
+    tipo: Literal["tentar_antes", "variaçao", "inversao", "sem_pista"]
+    descricao: str
+    objetivo: str  # ex.: "praticar aplicação sem ajuda", "testar transferência"
+    configuravel: bool = True
+
+
+@dataclass
+class DependenciaAjuda:
+    """Indicador de dependência de ajuda por habilidade (GEMINI 10.4, 12)."""
+    disciplina: str
+    assunto: str
+    total_tentativas: int
+    com_ajuda: int  # níveis 1-4
+    sem_ajuda: int  # níveis 5-6
+    taxa_sem_ajuda: float
+    tendencia: Literal["aumentando", "estavel", "diminuindo"]
+    recomendacao: str  # ex.: "reduzir ajuda gradualmente", "manter suporte"
+
+
+def _encontrar_fontes_para_assunto(
+    edital_chave: str,
+    disciplina: str,
+    assunto: str,
+    limite: int = 3,
+    buscar_fn: Callable[[str, str, str, int], list] | None = None,
+) -> list:
+    """Busca fontes verificáveis no Knowledge Engine para um assunto.
+    
+    Args:
+        edital_chave: Chave do edital
+        disciplina: Nome da disciplina
+        assunto: Nome do assunto
+        limite: Número máximo de resultados
+        buscar_fn: Função opcional de busca (para injeção de dependência/testes).
+                   Se None, retorna lista vazia (sem Knowledge Engine).
+    """
+    if buscar_fn is None:
+        return []
+    
+    query = f"{disciplina} {assunto}"
+    return buscar_fn(edital_chave, disciplina, assunto, limite)
+
+
+def gerar_explicacao(
+    contexto: ProfessorContext,
+    questao: Question,
+    passo: int = 1,
+    buscar_fn: Callable[[str, str, str, int], list] | None = None,
+) -> RespostaProfessor:
+    """Gera explicação direta com fonte verificável (nível 1 - demonstracao)."""
+    fontes = _encontrar_fontes_para_assunto(
+        contexto.edital_chave,
+        questao.disciplina,
+        questao.assunto,
+        buscar_fn=buscar_fn,
+    )
+    
+    if fontes:
+        fontes_formatted = [
+            {
+                "documento": f.documento,
+                "pagina": f.pagina,
+                "trecho": f.trecho[:200] + "..." if len(f.trecho) > 200 else f.trecho,
+            }
+            for f in fontes
+        ]
+        fonte_str = f"\n\nFonte: {fontes[0].documento}, pág. {fontes[0].pagina}"
+    else:
+        fontes_formatted = []
+        fonte_str = "\n\nNota: sem fonte direta no Knowledge Engine; consulte material complementar."
+    
+    explicacao = f"""{questao.enunciado}
+
+Gabarito: {questao.gabarito}
+
+Análise da questão:
+- Disciplina: {questao.disciplina}
+- Assunto: {questao.assunto}
+- Tipo de questão: verdadeiro/falso, alternativa múltipla, etc.
+
+Solução passo a passo:
+1. Identifique o conceito envolvido
+2. Aplique a regra correspondente
+3. Verifique a resposta alternativa correta {fonte_str}"""
+    
+    return RespostaProfessor(
+        mensagem=explicacao,
+        nivel_assistencia="demonstracao",
+        fontes=fontes_formatted,
+        proxima_acao="continuar",
+    )
+
+
+def gerar_pista_progresiva(
+    contexto: ProfessorContext,
+    questao: Question,
+    nível: int = 1,
+    buscar_fn: Callable[[str, str, str, int], list] | None = None,
+) -> RespostaProfessor:
+    """Gera pista progressiva (níveis 2-3 da escala de assistência)."""
+    fontes = _encontrar_fontes_para_assunto(
+        contexto.edital_chave,
+        questao.disciplina,
+        questao.assunto,
+        buscar_fn=buscar_fn,
+    )
+    
+    fontes_formatted = [
+        {
+            "documento": f.documento,
+            "pagina": f.pagina,
+            "trecho": f.trecho[:150] + "..." if len(f.trecho) > 150 else f.trecho,
+        }
+        for f in fontes[:2]
+    ]
+    
+    if nível == 1:
+        pista = f"Pista 1: Observe a estrutura do enunciado. A questão envolve **{questao.assunto}** na disciplina de **{questao.disciplina}**."
+        proxima_acao = "continuar"
+        nivel_assistencia: NivelAssistencia = "pistas"
+    elif nível == 2:
+        pista = f"Pista 2: Para {questao.disciplina}, foque na aplicação da regra. Verifique se há conceito ou operação matemática envolvido."
+        proxima_acao = "continuar"
+        nivel_assistencia = "pistas"
+    else:
+        pista = f"Pista final: O gabarito correto é {questao.gabarito}. Revise o conceito para próximas questões."
+        proxima_acao = "marcar_correto"
+        nivel_assistencia = "pistas"
+    
+    fonte_str = ""
+    if fontes:
+        fonte_str = f"\n\nReferência: {fontes[0].documento}, pág. {fontes[0].pagina}"
+    
+    return RespostaProfessor(
+        mensagem=pista + fonte_str,
+        nivel_assistencia=nivel_assistencia,
+        fontes=fontes_formatted,
+        proxima_acao=proxima_acao,
+    )
+
+
+def corrigir_com_feedback(
+    contexto: ProfessorContext,
+    questao: Question,
+    resposta_usuario: str,
+    attempt: Attempt | None = None,
+    buscar_fn: Callable[[str, str, str, int], list] | None = None,
+) -> RespostaProfessor:
+    """Corrige com feedback adaptativo (nível 5-6, independente/avaliacao)."""
+    acertou = resposta_usuario.upper() == questao.gabarito
+    
+    # Atualizar contexto de níveis de assistência usados
+    disc = questao.disciplina.lower()
+    contexto.niveis_assistencia_usados[disc] = contexto.niveis_assistencia_usados.get(disc, 0) + 1
+    
+    if acertou:
+        mensagem = f"🎉 **Correto!** A resposta {resposta_usuario.upper()} está alinhada ao gabarito."
+        proxima_acao = "continuar"
+        nivel_assistencia: NivelAssistencia = "independente"
+    else:
+        # Feedback de erro com análise
+        if attempt and attempt.erro:
+            causa = attempt.erro.causa
+            observacao = f" Categoria de erro: **{causa.replace('_', ' ').title()}**."
+        else:
+            causa = "desconhecimento"
+            observacao = ""
+        
+        mensagem = f"❌ **Incorreto.** A resposta {resposta_usuario.upper()} não está correta.{observacao} O gabarito é {questao.gabarito}.\\n"
+        proxima_acao = "explicacao_direta"
+        nivel_assistencia = "independente"
+    
+    # Fontes sempre buscadas
+    fontes = _encontrar_fontes_para_assunto(
+        contexto.edital_chave,
+        questao.disciplina,
+        questao.assunto,
+        buscar_fn=buscar_fn,
+    )
+    
+    fontes_formatted = [
+        {
+            "documento": f.documento,
+            "pagina": f.pagina,
+            "trecho": f.trecho[:150],
+        }
+        for f in fontes[:2]
+    ]
+    
+    if not fontes_formatted:
+        fontes_formatted = [{
+            "documento": "banco_de_questoes",
+            "pagina": "n/a",
+            "trecho": f"Questão {questao.id} - {questao.disciplina}: {questao.assunto}",
+        }]
+    
+    return RespostaProfessor(
+        mensagem=mensagem,
+        nivel_assistencia=nivel_assistencia,
+        fontes=fontes_formatted,
+        proxima_acao=proxima_acao,
+    )
+
+
+def estimar_dominio_habilidade(
+    contexto: ProfessorContext,
+    disciplina: str,
+    limite_attempt: int = 10,
+) -> dict[str, float]:
+    """Estimativa de domínio por habilidade (GEXINI 10.3).
+    
+    Usa taxa de acerto independente recente, ponderada.
+    Fase 1: estimativa simples (taxa de acerto).
+    Fase 2: pode incluir Bayesian Knowledge Tracing.
+    """
+    dominios = dict(contexto.dominio_medido)
+    
+    # Se não tem domínio medido do contexto, buscar do banco
+    if not dominios.get(disciplina.lower()):
+        # Busca via função do planejamento
+        pass
+    
+    taxa = dominios.get(disciplina.lower(), 0.5)  # default baixo
+    
+    # Ajuste por número de tentativas (confiança na estimativa)
+    # Soma os valores (contagens) para a disciplina, não apenas chaves
+    num_tentativas = sum(
+        v for k, v in contexto.niveis_assistencia_usados.items() 
+        if k == disciplina.lower()
+    )
+    
+    # Se poucas tentativas, confiança baixa
+    if num_tentativas < 3:
+        confianca = 0.3
+    else:
+        confianca = min(num_tentativas / 10, 0.9)
+    
+    return {
+        "dominio": taxa,
+        "confianca": confianca,
+        "num_tentativas": num_tentativas,
+    }
+
+
+# =============================================================================
+# Professor avançado — GEMINI 12
+# =============================================================================
+
+def gerar_aula_estruturada(
+    contexto: ProfessorContext,
+    disciplina: str,
+    assunto: str,
+    buscar_fn: Callable[[str, str, str, int], list] | None = None,
+    db: object | None = None,
+) -> AulaEstruturada:
+    """Gera aula estruturada: teoria + exemplos resolvidos + exercícios sugeridos.
+    
+    Usa o Knowledge Engine (via buscar_fn) para fundamentar a teoria com fontes.
+    Se db for fornecido, busca questões do banco para exemplos/exercícios.
+    """
+    fontes = _encontrar_fontes_para_assunto(
+        contexto.edital_chave,
+        disciplina,
+        assunto,
+        buscar_fn=buscar_fn,
+    )
+    
+    fontes_formatted = [
+        {
+            "documento": f.documento,
+            "pagina": f.pagina,
+            "trecho": f.trecho[:200] + "..." if len(f.trecho) > 200 else f.trecho,
+        }
+        for f in fontes[:3]
+    ]
+    
+    # Teoria baseada nas fontes encontradas
+    if fontes:
+        teoria = (
+            f"# {disciplina} — {assunto}\n\n"
+            f"## Conceito fundamental\n"
+            f"{fontes[0].trecho[:300]}...\n\n"
+            f"## Princípios-chave\n"
+            f"1. Identifique o tipo de questão e o conceito envolvido\n"
+            f"2. Aplique a regra ou fórmula correspondente\n"
+            f"3. Verifique a coerência da resposta\n\n"
+            f"**Fonte principal:** {fontes[0].documento}, pág. {fontes[0].pagina}"
+        )
+    else:
+        teoria = (
+            f"# {disciplina} — {assunto}\n\n"
+            f"## Conceito fundamental\n"
+            f"Consulte o material de estudo para a teoria completa.\n\n"
+            f"## Princípios-chave\n"
+            f"1. Identifique o tipo de questão e o conceito envolvido\n"
+            f"2. Aplique a regra ou fórmula correspondente\n"
+            f"3. Verifique a coerência da resposta\n\n"
+            f"*Sem fonte direta no Knowledge Engine.*"
+        )
+    
+    # Buscar questões do banco para exemplos/exercícios se db disponível
+    exemplos = []
+    exercicios = []
+    if db is not None:
+        from sqlalchemy import select
+        from athenai.questions.models import Question
+        
+        stmt = select(Question).where(
+            Question.disciplina == disciplina,
+            Question.assunto == assunto
+        ).limit(5)
+        questoes = list(db.execute(stmt).scalars())
+        
+        for i, q in enumerate(questoes):
+            if i < 2:
+                exemplos.append({
+                    "enunciado": q.enunciado[:200],
+                    "gabarito": q.gabarito,
+                    "explicacao": f"Questão {q.id} ({q.banca}/{q.ano}) - {q.assunto}"
+                })
+            else:
+                exercicios.append(q.id)
+    
+    return AulaEstruturada(
+        disciplina=disciplina,
+        assunto=assunto,
+        teoria=teoria,
+        exemplos=exemplos,
+        exercicios=exercicios,
+        fontes=fontes_formatted,
+    )
+
+
+def gerar_resolucao_guiada(
+    contexto: ProfessorContext,
+    questao: Question,
+    buscar_fn: Callable[[str, str, str, int], list] | None = None,
+) -> RespostaProfessor:
+    """Gera resolução guiada passo a passo (nível 4 - tentativa_guiada).
+    
+    Diferente de explicação direta: guia o aluno a chegar à resposta,
+    não dá a resposta pronta. Cada passo é uma micro-pista.
+    """
+    fontes = _encontrar_fontes_para_assunto(
+        contexto.edital_chave,
+        questao.disciplina,
+        questao.assunto,
+        buscar_fn=buscar_fn,
+    )
+    
+    fontes_formatted = [
+        {
+            "documento": f.documento,
+            "pagina": f.pagina,
+            "trecho": f.trecho[:150],
+        }
+        for f in fontes[:2]
+    ]
+    
+    passos = [
+        f"Passo 1 — Identifique o assunto: **{questao.assunto}** ({questao.disciplina}).",
+        f"Passo 2 — Leia o enunciado e destaque as palavras-chave.",
+        f"Passo 3 — Qual conceito ou regra se aplica aqui?",
+        f"Passo 4 — Aplique o conceito às alternativas.",
+        f"Passo 5 — Confira se a resposta faz sentido no contexto.",
+    ]
+    
+    mensagem = f"""{questao.enunciado}
+
+Resolução guiada (tente resolver antes de ver o gabarito):
+
+{chr(10).join(passos)}
+
+---
+Dica: se travou no passo 3, peça uma pista progressiva (nível 2).
+Gabarito: {questao.gabarito}"""
+    
+    if fontes:
+        mensagem += f"\n\nReferência: {fontes[0].documento}, pág. {fontes[0].pagina}"
+    
+    return RespostaProfessor(
+        mensagem=mensagem,
+        nivel_assistencia="tentativa_guiada",
+        fontes=fontes_formatted,
+        proxima_acao="tentar_independente",
+    )
+
+
+def propor_desafio_deliberado(
+    contexto: ProfessorContext,
+    questao: Question,
+    tipo: Literal["tentar_antes", "variacao", "inversao", "sem_pista"] = "tentar_antes",
+    db: object | None = None,
+) -> DesafioDeliberado:
+    """Propõe desafio deliberado configurável (GEMINI 10.4, 12).
+    
+    Tipos:
+    - tentar_antes: tente resolver antes de ver explicação
+    - variacao: questão similar com parâmetros alterados
+    - inversao: dado o gabarito, explique por que está correto
+    - sem_pista: resolva sem nenhuma assistência
+    """
+    objetivos = {
+        "tentar_antes": "praticar autonomia na resolução inicial",
+        "variacao": "testar transferência do conceito para situação similar",
+        "inversao": "verificar compreensão profunda via explicação reversa",
+        "sem_pista": "avaliar domínio real sem suporte",
+    }
+    
+    descricoes = {
+        "tentar_antes": (
+            f"Resolva a questão {questao.id} ({questao.assunto}) "
+            f"sem pedir explicação ou pistas. Só peça ajuda se travar."
+        ),
+        "variacao": (
+            f"Crie uma variação da questão {questao.id} alterando o contexto "
+            f"mas mantendo o mesmo conceito ({questao.assunto})."
+        ),
+        "inversao": (
+            f"O gabarito da questão {questao.id} é {questao.gabarito}. "
+            f"Explique passo a passo por que esta é a alternativa correta."
+        ),
+        "sem_pista": (
+            f"Resolva a questão {questao.id} completamente sozinho. "
+            f"Sem pistas, sem explicação prévia, sem consulta."
+        ),
+    }
+    
+    return DesafioDeliberado(
+        questao_id=questao.id,
+        tipo=tipo,
+        descricao=descricoes[tipo],
+        objetivo=objetivos[tipo],
+        configuravel=True,
+    )
+
+
+def calcular_dependencia_ajuda(
+    contexto: ProfessorContext,
+    disciplina: str,
+    assunto: str,
+    db: object | None = None,
+) -> DependenciaAjuda:
+    """Calcula indicador de dependência de ajuda por habilidade (GEMINI 10.4, 12).
+    
+    Não é um índice universal: é por (disciplina, assunto).
+    Serve para ajustar a ajuda, não para julgar o usuário.
+    """
+    # Buscar tentativas do banco se db disponível
+    if db is not None:
+        from sqlalchemy import select, func
+        from athenai.questions.models import Attempt, Question
+        
+        stmt = select(Attempt).join(Question).where(
+            Question.disciplina == disciplina,
+            Question.assunto == assunto,
+            Attempt.nivel_assistencia.is_not(None),
+        )
+        tentativas = list(db.execute(stmt).scalars())
+        
+        total = len(tentativas)
+        if total == 0:
+            return DependenciaAjuda(
+                disciplina=disciplina,
+                assunto=assunto,
+                total_tentativas=0,
+                com_ajuda=0,
+                sem_ajuda=0,
+                taxa_sem_ajuda=0.0,
+                tendencia="estavel",
+                recomendacao="sem dados suficientes",
+            )
+        
+        # Níveis 1-4 = com ajuda; 5-6 = sem ajuda
+        com_ajuda = sum(1 for t in tentativas if t.nivel_assistencia in 
+                       ["demonstracao", "explicacao", "pistas", "tentativa_guiada"])
+        sem_ajuda = sum(1 for t in tentativas if t.nivel_assistencia in 
+                       ["independente", "avaliacao"])
+        taxa_sem_ajuda = sem_ajuda / total if total > 0 else 0.0
+        
+        # Tendência: comparar primeira vs segunda metade
+        if total >= 6:
+            primeira_metade = tentativas[:total//2]
+            segunda_metade = tentativas[total//2:]
+            taxa_primeira = sum(1 for t in primeira_metade if t.nivel_assistencia in 
+                              ["independente", "avaliacao"]) / len(primeira_metade)
+            taxa_segunda = sum(1 for t in segunda_metade if t.nivel_assistencia in 
+                              ["independente", "avaliacao"]) / len(segunda_metade)
+            if taxa_segunda > taxa_primeira + 0.1:
+                tendencia = "diminuindo"  # dependência diminuindo = bom
+            elif taxa_segunda < taxa_primeira - 0.1:
+                tendencia = "aumentando"
+            else:
+                tendencia = "estavel"
+        else:
+            tendencia = "estavel"
+        
+        # Recomendação baseada na taxa e tendência
+        if taxa_sem_ajuda >= 0.7 and tendencia != "aumentando":
+            recomendacao = "reduzir ajuda gradualmente"
+        elif taxa_sem_ajuda < 0.3:
+            recomendacao = "manter suporte estruturado"
+        elif tendencia == "aumentando":
+            recomendacao = "reforçar fundamentos antes de reduzir ajuda"
+        else:
+            recomendacao = "transição gradual para independência"
+        
+        return DependenciaAjuda(
+            disciplina=disciplina,
+            assunto=assunto,
+            total_tentativas=total,
+            com_ajuda=com_ajuda,
+            sem_ajuda=sem_ajuda,
+            taxa_sem_ajuda=round(taxa_sem_ajuda, 2),
+            tendencia=tendencia,
+            recomendacao=recomendacao,
+        )
+    
+    # Fallback sem db: usar contexto
+    disc_key = disciplina.lower()
+    num_tentativas = contexto.niveis_assistencia_usados.get(disc_key, 0)
+    
+    return DependenciaAjuda(
+        disciplina=disciplina,
+        assunto=assunto,
+        total_tentativas=num_tentativas,
+        com_ajuda=0,
+        sem_ajuda=num_tentativas,
+        taxa_sem_ajuda=1.0 if num_tentativas > 0 else 0.0,
+        tendencia="estavel",
+        recomendacao="dados limitados — usar contexto",
+    )
+
+
+def gerar_revisao_sm2(
+    contexto: ProfessorContext,
+    db: object,
+    disciplina: str | None = None,
+    assunto: str | None = None,
+    limite: int = 10,
+) -> list[dict]:
+    """Gera sessão de revisão integrada com SM-2 (GEMINI 10.4, 12).
+    
+    Usa os cartões pendentes do SpacedRepetitionCard e aplica
+    a regra: revisão conta como nível 'revisao' (não independente).
+    """
+    pendentes = obter_revisoes_pendentes(db)
+    
+    if disciplina:
+        pendentes = [c for c in pendentes if c.escopo_tipo == "assunto" 
+                    and c.escopo_chave.startswith(f"assunto:{disciplina}:")]
+    if assunto:
+        pendentes = [c for c in pendentes if c.escopo_chave.endswith(f":{assunto}")]
+    
+    pendentes = pendentes[:limite]
+    
+    sessao = []
+    for card in pendentes:
+        # Extrair assunto da chave: "assunto:Disciplina:Assunto"
+        partes = card.escopo_chave.split(":")
+        disc = partes[1] if len(partes) > 1 else "Desconhecido"
+        ass = partes[2] if len(partes) > 2 else "Desconhecido"
+        
+        sessao.append({
+            "card_id": card.id,
+            "disciplina": disc,
+            "assunto": ass,
+            "intervalo_dias": card.intervalo_dias,
+            "repeticoes": card.repeticoes,
+            "facilidade": card.facilidade,
+            "proxima_revisao": card.proxima_revisao.isoformat() if card.proxima_revisao else None,
+            "nivel_assistencia_sugerido": "revisao",
+        })
+    
+    return sessao

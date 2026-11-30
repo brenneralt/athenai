@@ -1,0 +1,73 @@
+{
+  "resultados": [
+    {
+      "nome": "db_init_memory",
+      "tempo_segundos": 0.018354726998950355,
+      "memoria_mb": 3.29296875,
+      "cpu_percent": 108.2,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    },
+    {
+      "nome": "import_questions_14",
+      "tempo_segundos": 0.039751320000505075,
+      "memoria_mb": 2.2890625,
+      "cpu_percent": 125.5,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    },
+    {
+      "nome": "fts5_search",
+      "tempo_segundos": 0.018594647001009434,
+      "memoria_mb": 0.55859375,
+      "cpu_percent": 53.5,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    },
+    {
+      "nome": "planejamento_reverso",
+      "tempo_segundos": 0.011573399999178946,
+      "memoria_mb": 0.03515625,
+      "cpu_percent": 84.6,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    },
+    {
+      "nome": "grafo_construcao",
+      "tempo_segundos": 0.013918738997745095,
+      "memoria_mb": 0.12890625,
+      "cpu_percent": 142.6,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    },
+    {
+      "nome": "professor_dominio",
+      "tempo_segundos": 0.019741747997613857,
+      "memoria_mb": 0.16796875,
+      "cpu_percent": 100.7,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    },
+    {
+      "nome": "simulado_completo",
+      "tempo_segundos": 0.03060037899922463,
+      "memoria_mb": 0.41015625,
+      "cpu_percent": 97.7,
+      "sucesso": true,
+      "erro": null,
+      "metadados": {}
+    }
+  ],
+  "resumo": {
+    "total_testes": 7,
+    "tempo_total_segundos": 0.1525349599942274,
+    "pico_memoria_mb": 3.29296875,
+    "sucessos": 7
+  }
+}
