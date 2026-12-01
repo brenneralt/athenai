@@ -1,101 +1,315 @@
 {% extends "base.html" %}
-{% block active_dashboard %}active{% endblock %}
+{% set pagina = 'dashboard' %}
 {% block title %}Dashboard - AthenAI{% endblock %}
 
+{% set d = r.desempenho|default({}) %}
+{% set rev = r.revisoes|default({}) %}
+{% set sim = r.simulados|default({}) %}
+{% set con = r.conhecimento|default({}) %}
+{% set sis = r.sistema|default({}) %}
+{% set conc = r.concurso %}
+{% set plano = r.plano %}
+{% set metas = r.metas|default({}) %}
+{% set evolucao = r.evolucao|default([]) %}
+{% set disc = d.por_disciplina|default([]) %}
+{% set ordenadas = disc|sort(attribute='taxa') %}
+{% set fraca = ordenadas[0] if ordenadas else none %}
+
+{% block topo %}
+<span class="chip"><i class="bi bi-calendar3"></i> {{ r.data|default('—') }}</span>
+{% if conc and conc.data_prova and conc.dias_restantes is not none %}
+<span class="chip chip-acc"><i class="bi bi-flag"></i> {{ conc.cargo or conc.chave }} · {{ conc.dias_restantes }} dia(s) para a prova</span>
+{% elif conc %}
+<span class="chip"><i class="bi bi-flag"></i> {{ conc.chave }}</span>
+{% endif %}
+{% endblock %}
+
+{% block topo_acoes %}
+<a class="btn btn-primary btn-sm" href="/professor"><i class="bi bi-mortarboard-fill"></i> Tirar uma dúvida</a>
+{% endblock %}
+
 {% block content %}
-<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
-    <h1 class="h2">Dashboard</h1>
-    <div class="btn-toolbar mb-2 mb-md-0">
-        <span class="badge bg-primary rounded-pill">v0.4.0</span>
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Dashboard</h1>
+        <p class="subtitulo">
+            Estado real do seu preparo, lido do banco local em {{ r.data|default('—') }}.
+            Cada número vem de uma contagem — nada aqui é estimativa ou simulação.
+        </p>
     </div>
 </div>
 
-<div class="row mb-4">
-    <div class="col-md-4">
-        <div class="card">
-            <div class="card-body">
-                <h5 class="card-title text-primary">
-                    <i class="bi bi-arrow-repeat"></i> Próximas Revisões
-                </h5>
-                <div class="output-area p-3 monospace" id="revisoes-output">
-                    {% if revisoes.raw %}
-                        <pre class="mb-0">{{ revisoes.raw }}</pre>
-                    {% else %}
-                        <em class="text-muted">Nenhuma revisão pendente</em>
-                    {% endif %}
-                </div>
-                <button class="btn btn-sm btn-outline-primary mt-2" hx-post="/questoes/revisao" hx-target="#revisoes-output" hx-swap="innerHTML">
-                    <i class="bi bi-arrow-clockwise"></i> Atualizar
-                </button>
-            </div>
+{% if r.erros %}
+<div class="panel revelar" style="border-color:#f0dcb8;background:var(--c-warn-soft)">
+    <h2 class="panel-titulo"><i class="bi bi-exclamation-triangle"></i> Alguns dados não puderam ser lidos</h2>
+    <ul class="mb-0">
+        {% for erro in r.erros %}<li>{{ erro }}</li>{% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<div class="grid grid-kpi" style="margin-bottom:var(--s-4)">
+    <div class="kpi revelar">
+        <div class="kpi-topo">
+            <span class="kpi-icone"><i class="bi bi-arrow-repeat"></i></span>
+            <span class="kpi-rotulo">Revisões pendentes</span>
+        </div>
+        <div class="kpi-valor"><span data-contar="{{ rev.pendentes|default(0) }}">{{ rev.pendentes|default(0) }}</span></div>
+        <div class="kpi-nota">
+            {% if rev.proxima %}próxima em {{ rev.proxima }}{% else %}nenhuma revisão agendada{% endif %}
         </div>
     </div>
 
-    <div class="col-md-4">
-        <div class="card">
-            <div class="card-body">
-                <h5 class="card-title text-success">
-                    <i class="bi bi-clipboard-check"></i> Simulados Recentes
-                </h5>
-                <div class="output-area p-3 monospace" id="simulados-output">
-                    {% if simulados.raw %}
-                        <pre class="mb-0">{{ simulados.raw }}</pre>
-                    {% else %}
-                        <em class="text-muted">Nenhum simulado criado</em>
-                    {% endif %}
-                </div>
-                <button class="btn btn-sm btn-outline-success mt-2" hx-get="/simulado" hx-target="#simulados-output" hx-swap="innerHTML">
-                    <i class="bi bi-list"></i> Listar todos
-                </button>
-            </div>
+    <div class="kpi revelar" data-atraso="60">
+        <div class="kpi-topo">
+            <span class="kpi-icone ok"><i class="bi bi-bullseye"></i></span>
+            <span class="kpi-rotulo">Taxa de acerto</span>
+        </div>
+        {% if d.taxa_acerto is defined and d.taxa_acerto is not none %}
+        <div class="kpi-valor">
+            <span data-contar="{{ d.taxa_acerto }}" data-decimais="1">{{ d.taxa_acerto }}</span><span class="unidade">%</span>
+        </div>
+        <div class="kpi-nota">{{ d.acertos|default(0) }} de {{ d.avaliadas|default(0) }} tentativas avaliadas</div>
+        {% else %}
+        <div class="kpi-valor">—</div>
+        <div class="kpi-nota">nenhuma tentativa avaliada ainda</div>
+        {% endif %}
+    </div>
+
+    <div class="kpi revelar" data-atraso="120">
+        <div class="kpi-topo">
+            <span class="kpi-icone info"><i class="bi bi-clipboard-check"></i></span>
+            <span class="kpi-rotulo">Simulados concluídos</span>
+        </div>
+        <div class="kpi-valor"><span data-contar="{{ sim.concluidos|default(0) }}">{{ sim.concluidos|default(0) }}</span></div>
+        <div class="kpi-nota">
+            {% if sim.total|default(0) > 0 %}
+            {{ sim.total }} criado(s) · {{ sim.em_andamento|default(0) }} em andamento
+            {% else %}nenhum simulado criado{% endif %}
         </div>
     </div>
 
-    <div class="col-md-4">
-        <div class="card">
-            <div class="card-body">
-                <h5 class="card-title text-info">
-                    <i class="bi bi-lightning"></i> Ações Rápidas
-                </h5>
-                <div class="d-grid gap-2">
-                    <a href="/simulado" class="btn btn-primary">
-                        <i class="bi bi-plus-circle"></i> Novo Simulado
-                    </a>
-                    <a href="/questoes" class="btn btn-outline-primary">
-                        <i class="bi bi-question-circle"></i> Gerenciar Questões
-                    </a>
-                    <a href="/plano" class="btn btn-outline-success">
-                        <i class="bi bi-calendar-plus"></i> Gerar Plano Semanal
-                    </a>
-                    <a href="/conhecimento" class="btn btn-outline-info">
-                        <i class="bi bi-upload"></i> Importar PDF (Knowledge Engine)
-                    </a>
-                </div>
-            </div>
+    <div class="kpi revelar" data-atraso="180">
+        <div class="kpi-topo">
+            <span class="kpi-icone warn"><i class="bi bi-collection"></i></span>
+            <span class="kpi-rotulo">Acervo (Knowledge Engine)</span>
+        </div>
+        <div class="kpi-valor"><span data-contar="{{ con.documentos|default(0) }}">{{ con.documentos|default(0) }}</span><span class="unidade"> doc(s)</span></div>
+        <div class="kpi-nota">
+            {% if con.trechos|default(0) > 0 %}{{ con.trechos }} trechos indexados (FTS5){% else %}nenhum documento importado{% endif %}
         </div>
     </div>
 </div>
 
-<!-- Status do sistema -->
-<div class="card">
-    <div class="card-header">
-        <h5 class="mb-0"><i class="bi bi-cpu"></i> Status do Sistema</h5>
+<div class="grid grid-dash">
+    <div class="grid" style="gap:var(--s-4)">
+        <section class="panel revelar">
+            <h2 class="panel-titulo"><i class="bi bi-graph-up"></i> Desempenho por disciplina</h2>
+            {% if disc %}
+            <p class="panel-sub">
+                Taxa de acerto em tentativas independentes/avaliação. A amostra aparece
+                sempre — poucos itens não significam domínio (GEMINI 10.2).
+            </p>
+            {% for item in disc %}
+            <div class="disc-item">
+                <div style="flex:1;min-width:0">
+                    <div class="disc-nome">{{ item.disciplina }}</div>
+                    <div class="disc-meta">{{ item.acertos }} de {{ item.total }} · amostra {{ item.amostra }}</div>
+                    <div class="barra">
+                        <span class="barra-fill" data-progresso="{{ item.taxa }}" style="width: {{ item.taxa }}%"></span>
+                    </div>
+                </div>
+                <div class="disc-valor">{{ item.taxa }}%</div>
+            </div>
+            {% endfor %}
+            {% else %}
+            <div class="vazio">
+                <i class="bi bi-inbox"></i>
+                <strong>Nenhuma tentativa registrada</strong>
+                <p>Importe questões e responda algumas para ver o desempenho por disciplina.</p>
+                <a class="btn btn-outline-primary btn-sm" href="/questoes">Abrir banco de questões</a>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="panel revelar">
+            <h2 class="panel-titulo"><i class="bi bi-bullseye"></i> Foco de estudo</h2>
+            {% set tem_foco = (rev.pendentes|default(0) > 0) or (plano and plano.blocos_hoje) or fraca %}
+            {% if tem_foco %}
+            <p class="panel-sub">Derivado do que existe no banco hoje — sem sugestão quando não há dado.</p>
+            {% if rev.pendentes|default(0) > 0 %}
+            <div class="foco-item">
+                <span class="foco-marca"><i class="bi bi-arrow-repeat"></i></span>
+                <span class="foco-corpo">
+                    <strong>{{ rev.pendentes }} revisão(ões) vencida(s)</strong>
+                    <span>Revisão espaçada pendente{% if rev.proxima %} · próxima em {{ rev.proxima }}{% endif %}</span>
+                </span>
+            </div>
+            {% endif %}
+            {% if plano and plano.blocos_hoje %}
+            <div class="foco-item">
+                <span class="foco-marca"><i class="bi bi-calendar-day"></i></span>
+                <span class="foco-corpo">
+                    <strong>Plano de hoje</strong>
+                    <span>
+                        {% for b in plano.blocos_hoje %}
+                            {% for disciplina, horas in b.horas_por_disciplina.items() %}{{ disciplina }}: {{ horas }}h{% if not loop.last %} · {% endif %}{% endfor %}
+                            {% if b.horas_revisao %} · revisão {{ b.horas_revisao }}h{% endif %}
+                            {% if b.horas_simulados %} · simulado {{ b.horas_simulados }}h{% endif %}
+                        {% endfor %}
+                    </span>
+                </span>
+            </div>
+            {% endif %}
+            {% if fraca %}
+            <div class="foco-item">
+                <span class="foco-marca"><i class="bi bi-signpost-split"></i></span>
+                <span class="foco-corpo">
+                    <strong>{{ fraca.disciplina }}: {{ fraca.taxa }}% de acerto</strong>
+                    <span>Menor taxa entre as disciplinas com tentativa · amostra {{ fraca.amostra }} questão(ões)</span>
+                </span>
+            </div>
+            {% endif %}
+            {% else %}
+            <div class="vazio">
+                <i class="bi bi-compass"></i>
+                <strong>Sem base para sugerir foco</strong>
+                <p>
+                    Ainda não há revisões pendentes, plano semanal nem tentativas
+                    registradas. Quando houver dado, o foco aparece aqui.
+                </p>
+                <a class="btn btn-outline-primary btn-sm" href="/plano">Gerar plano semanal</a>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="panel revelar">
+            <h2 class="panel-titulo"><i class="bi bi-activity"></i> Evolução (tentativas por dia)</h2>
+            {% if evolucao %}
+            <p class="panel-sub">Só dias com tentativa avaliada registrada no banco.</p>
+            {% for dia in evolucao[-7:] %}
+            <div class="disc-item">
+                <div style="flex:1;min-width:0">
+                    <div class="disc-nome" style="font-size:var(--t-sm)">{{ dia.data }}</div>
+                    <div class="barra">
+                        <span class="barra-fill ok" data-progresso="{{ dia.taxa }}" style="width: {{ dia.taxa }}%"></span>
+                    </div>
+                </div>
+                <div class="disc-valor" style="font-size:var(--t-sm)">{{ dia.acertos }}/{{ dia.avaliadas }} · {{ dia.taxa }}%</div>
+            </div>
+            {% endfor %}
+            {% else %}
+            <div class="vazio">
+                <i class="bi bi-calendar-x"></i>
+                <strong>Nenhuma tentativa ainda</strong>
+                <p>A linha do tempo começa a ser desenhada na primeira questão respondida.</p>
+            </div>
+            {% endif %}
+        </section>
     </div>
-    <div class="card-body">
-        <div class="row">
-            <div class="col-md-6">
-                <button class="btn btn-outline-secondary" hx-get="/health" hx-target="#health-output" hx-swap="innerHTML">
-                    <i class="bi bi-check-circle"></i> Verificar Saúde
-                </button>
-                <div id="health-output" class="mt-2 monospace"></div>
+
+    <div class="grid" style="gap:var(--s-4)">
+        <section class="panel revelar" data-atraso="80">
+            <h2 class="panel-titulo"><i class="bi bi-lightning"></i> Ações rápidas</h2>
+            <div class="grid" style="gap:var(--s-2)">
+                <a class="acao-rapida" href="/professor">
+                    <i class="bi bi-mortarboard-fill"></i>
+                    <span class="txt"><strong>Tirar uma dúvida</strong><small>Professor: busca no acervo + Model Gateway</small></span>
+                </a>
+                <a class="acao-rapida" href="/questoes">
+                    <i class="bi bi-question-circle"></i>
+                    <span class="txt"><strong>Banco de questões</strong><small>importar, responder, registrar erro</small></span>
+                </a>
+                <a class="acao-rapida" href="/simulado">
+                    <i class="bi bi-clipboard-check"></i>
+                    <span class="txt"><strong>Simulados</strong><small>gerar, iniciar, concluir, relatório</small></span>
+                </a>
+                <a class="acao-rapida" href="/plano">
+                    <i class="bi bi-calendar-week"></i>
+                    <span class="txt"><strong>Planejamento reverso</strong><small>gerar plano semanal até a prova</small></span>
+                </a>
+                <a class="acao-rapida" href="/conhecimento">
+                    <i class="bi bi-database"></i>
+                    <span class="txt"><strong>Importar material</strong><small>PDFs para o Knowledge Engine</small></span>
+                </a>
             </div>
-            <div class="col-md-6">
-                <button class="btn btn-outline-secondary" hx-post="/questoes/grafo" hx-target="#grafo-output" hx-swap="innerHTML">
-                    <i class="bi bi-diagram-3"></i> Ver Grafo de Conhecimento
-                </button>
-                <div id="grafo-output" class="mt-2 monospace output-area p-2"></div>
+        </section>
+
+        <section class="panel revelar" data-atraso="140">
+            <h2 class="panel-titulo"><i class="bi bi-flag"></i> Concurso-alvo</h2>
+            {% if plano and plano.data_prova %}
+            <div class="foco-item">
+                <span class="foco-marca"><i class="bi bi-calendar-event"></i></span>
+                <span class="foco-corpo">
+                    <strong>
+                        {% if plano.dias_restantes is not none %}Prova em {{ plano.dias_restantes }} dia(s)
+                        {% else %}Prova em {{ plano.data_prova }}{% endif %}
+                    </strong>
+                    <span>{{ plano.data_prova }} · plano {{ plano.estado }}</span>
+                </span>
             </div>
-        </div>
+            {% if plano.aviso_deficit %}
+            <div class="foco-item">
+                <span class="foco-marca"><i class="bi bi-exclamation-circle"></i></span>
+                <span class="foco-corpo">
+                    <strong>Déficit de horas no plano</strong>
+                    <span>{{ plano.aviso_deficit }}</span>
+                </span>
+            </div>
+            {% endif %}
+            {% elif conc %}
+            <div class="foco-item">
+                <span class="foco-marca"><i class="bi bi-journal-text"></i></span>
+                <span class="foco-corpo">
+                    <strong>{{ conc.chave }}</strong>
+                    <span>
+                        {% if conc.data_prova %}prova em {{ conc.data_prova }}{% else %}sem data de prova registrada{% endif %}
+                        · origem: {{ conc.origem }}
+                    </span>
+                </span>
+            </div>
+            {% else %}
+            <div class="vazio">
+                <i class="bi bi-journal-x"></i>
+                <strong>Nenhum edital ou plano ativo</strong>
+                <p>Importe um edital e gere o plano para ver datas e prazo aqui.</p>
+                <a class="btn btn-outline-primary btn-sm" href="/plano">Abrir planejamento</a>
+            </div>
+            {% endif %}
+            {% if metas.ativas %}
+            <div class="foco-item" style="border-top:1px dashed var(--c-border)">
+                <span class="foco-marca"><i class="bi bi-star"></i></span>
+                <span class="foco-corpo">
+                    <strong>{{ metas.ativas }} meta(s) ativa(s)</strong>
+                    <span>{% for g in metas.lista %}{{ g.descricao }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+                </span>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="panel revelar" data-atraso="200">
+            <h2 class="panel-titulo"><i class="bi bi-hdd-stack"></i> Sistema</h2>
+            <div class="grid" style="gap:var(--s-2)">
+                <div class="chip {% if sis.gemini_configurado %}chip-ok{% else %}chip-warn{% endif %}">
+                    <i class="bi bi-key"></i>
+                    GEMINI_API_KEY: {{ 'presente' if sis.gemini_configurado else 'ausente' }}
+                </div>
+                <div class="chip {% if sis.freellm_configurado %}chip-ok{% else %}chip-warn{% endif %}">
+                    <i class="bi bi-key"></i>
+                    FREELLM_API_KEY: {{ 'presente' if sis.freellm_configurado else 'ausente' }}
+                </div>
+                {% if sis.modelos %}
+                <div class="chip chip-acc"><i class="bi bi-cpu"></i>
+                    modelos: {{ sis.modelos.gemini }}{% if sis.modelos.freellmapi %} · {{ sis.modelos.freellmapi }}{% endif %}
+                </div>
+                {% endif %}
+                <div class="chip chip-oculta-mobile"><i class="bi bi-database"></i> {{ sis.banco|default('banco local') }}</div>
+            </div>
+            <p class="panel-sub" style="margin-top:var(--s-3)">
+                A chave presente não garante que o provedor responda: a resposta real
+                aparece na conversa do Professor, com o motivo em caso de falha.
+            </p>
+        </section>
     </div>
 </div>
 {% endblock %}

@@ -1,10 +1,39 @@
 {% extends "base.html" %}
-{% block active_config %}active{% endblock %}
+{% set pagina = 'config' %}
 {% block title %}Configuração - AthenAI{% endblock %}
+{% set sis = r.sistema|default({}) %}
 
 {% block content %}
-<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
-    <h1 class="h2">Configuração</h1>
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Configuração</h1>
+        <p class="subtitulo">
+            Credenciais vivem no <code>.env</code> (fora do Git). Esta página apenas
+            <strong>testa</strong> — ela não persiste segredo nenhum.
+        </p>
+    </div>
+</div>
+
+<div class="panel mb-4 revelar">
+    <h2 class="panel-titulo"><i class="bi bi-hdd-stack"></i> Estado atual</h2>
+    <div class="grid" style="gap:var(--s-2);max-width:640px">
+        <div class="chip {% if sis.gemini_configurado %}chip-ok{% else %}chip-warn{% endif %}">
+            <i class="bi bi-key"></i> GEMINI_API_KEY: {{ 'presente' if sis.gemini_configurado else 'ausente' }}
+        </div>
+        <div class="chip {% if sis.freellm_configurado %}chip-ok{% else %}chip-warn{% endif %}">
+            <i class="bi bi-key"></i> FREELLM_API_KEY: {{ 'presente' if sis.freellm_configurado else 'ausente' }}
+        </div>
+        {% if sis.modelos %}
+        <div class="chip chip-acc"><i class="bi bi-cpu"></i>
+            Gemini: {{ sis.modelos.gemini }}{% if sis.modelos.freellmapi %} · Freellmapi: {{ sis.modelos.freellmapi }}{% endif %}
+        </div>
+        {% endif %}
+        <div class="chip"><i class="bi bi-database"></i> banco: {{ sis.banco|default('—') }}</div>
+    </div>
+    <p class="panel-sub" style="margin-top:var(--s-3)">
+        "Presente" significa que a variável existe no ambiente. Se o provedor falhar
+        na hora (rede, chave inválida), o Professor mostra o motivo exato.
+    </p>
 </div>
 
 <div class="card mb-4">
@@ -49,14 +78,10 @@
     </div>
 </div>
 
-<div class="card mt-4">
-    <div class="card-header">
-        <h5 class="mb-0"><i class="bi bi-info-circle"></i> Sobre</h5>
-    </div>
-    <div class="card-body">
-        <p class="mb-1"><strong>AthenAI</strong> v0.4.0 — Mentor de estudos local-first para concursos públicos.</p>
-        <p class="mb-1 text-muted">SQLite • FTS5 • Knowledge Graph • Professor Adaptativo • Planejamento Reverso</p>
-        <p class="mb-0 text-muted">Prova-alvo: IBGE 03/2026 — Recenseador (31/01/2027). Congelamento: 20/12/2026.</p>
-    </div>
+<div class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-info-circle"></i> Sobre</h2>
+    <p class="mb-1"><strong>AthenAI</strong> v0.4.0 — mentor de estudos local-first para concursos públicos.</p>
+    <p class="mb-1 text-muted">SQLite • FTS5 • Knowledge Graph • Professor adaptativo • Planejamento reverso</p>
+    <p class="mb-0 text-muted">Prova-alvo: IBGE 03/2026 — Recenseador (31/01/2027). Congelamento: 20/12/2026.</p>
 </div>
 {% endblock %}

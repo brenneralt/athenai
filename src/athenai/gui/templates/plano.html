@@ -1,43 +1,90 @@
 {% extends "base.html" %}
-{% block active_plano %}active{% endblock %}
+{% set pagina = 'plano' %}
 {% block title %}Planejamento - AthenAI{% endblock %}
+{% set plano = r.plano %}
+{% set conc = r.concurso %}
 
 {% block content %}
-<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
-    <h1 class="h2">Planejamento Reverso</h1>
-</div>
-
-<div class="card mb-4">
-    <div class="card-header"><h5 class="mb-0"><i class="bi bi-calendar-plus"></i> Gerar Plano Semanal</h5></div>
-    <div class="card-body">
-        <div class="row g-3">
-            <div class="col-md-4">
-                <label class="form-label">Edital (chave)</label>
-                <input type="text" class="form-control" name="edital_chave" id="plano-edital" value="ibge-03-2026">
-            </div>
-            <div class="col-md-2">
-                <label class="form-label">Versão</label>
-                <input type="number" class="form-control" name="versao" id="plano-versao" value="11">
-            </div>
-            <div class="col-md-3">
-                <label class="form-label">Horas/semana</label>
-                <input type="number" step="0.5" class="form-control" name="horas_semanais" id="plano-horas" value="10">
-            </div>
-            <div class="col-md-3 d-flex align-items-end">
-                <div class="form-check">
-                    <input class="form-check-input" type="checkbox" name="com_conhecimento" id="plano-conhecimento" value="true">
-                    <label class="form-check-label" for="plano-conhecimento">Usar Knowledge Engine</label>
-                </div>
-            </div>
-        </div>
-        <button class="btn btn-primary mt-3" hx-post="/plano/gerar" hx-include="#plano-edital,#plano-versao,#plano-horas,#plano-conhecimento" hx-target="#plano-result">
-            <i class="bi bi-calendar-check"></i> Gerar Plano
-        </button>
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Planejamento reverso</h1>
+        <p class="subtitulo">
+            Calcula dias e horas líquidas até a prova e distribui as disciplinas —
+            código determinístico, não palpite de modelo.
+        </p>
     </div>
 </div>
 
-<div class="card">
-    <div class="card-header"><h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5></div>
-    <div class="card-body"><div id="plano-result" class="output-area p-3 monospace"></div></div>
+<section class="panel mb-4 revelar">
+    <h2 class="panel-titulo"><i class="bi bi-calendar-check"></i> Plano atual</h2>
+    {% if plano and plano.data_prova %}
+    <p class="panel-sub">
+        Estado <strong>{{ plano.estado }}</strong> · início {{ plano.data_inicio }} ·
+        prova {{ plano.data_prova }}{% if plano.dias_restantes is not none %} ({{ plano.dias_restantes }} dia(s) restantes){% endif %}
+    </p>
+    {% if plano.aviso_deficit %}
+    <div class="chip chip-warn" style="margin-bottom:var(--s-3)"><i class="bi bi-exclamation-triangle"></i> {{ plano.aviso_deficit }}</div>
+    {% endif %}
+    {% if plano.blocos_hoje %}
+    <h3 style="font-size:var(--t-base);margin-top:var(--s-3)">Bloco de hoje</h3>
+    {% for b in plano.blocos_hoje %}
+    <div class="foco-item">
+        <span class="foco-marca"><i class="bi bi-calendar-day"></i></span>
+        <span class="foco-corpo">
+            <strong>Semana {{ b.semana }}</strong>
+            <span>
+                {% for disciplina, horas in b.horas_por_disciplina.items() %}{{ disciplina }}: {{ horas }}h{% if not loop.last %} · {% endif %}{% endfor %}
+                {% if b.horas_revisao %} · revisão {{ b.horas_revisao }}h{% endif %}
+                {% if b.horas_simulados %} · simulado {{ b.horas_simulados }}h{% endif %}
+            </span>
+        </span>
+    </div>
+    {% endfor %}
+    {% else %}
+    <p class="form-text">Nenhum bloco de estudo cai hoje.</p>
+    {% endif %}
+    {% else %}
+    <div class="vazio">
+        <i class="bi bi-calendar-x"></i>
+        <strong>Nenhum plano ativo</strong>
+        <p>
+            {% if conc and conc.chave %}Edital conhecido: {{ conc.chave }} — gere o plano abaixo.
+            {% else %}Importe um edital para gerar o plano semanal até a prova.{% endif %}
+        </p>
+    </div>
+    {% endif %}
+</section>
+
+<div class="panel mb-4 revelar">
+    <h2 class="panel-titulo"><i class="bi bi-calendar-plus"></i> Gerar plano semanal</h2>
+    <div class="grid grid-3">
+        <div>
+            <label class="form-label" for="plano-edital">Edital (chave)</label>
+            <input type="text" class="form-control" name="edital_chave" id="plano-edital"
+                   value="{{ conc.chave if conc and conc.chave else 'ibge-03-2026' }}">
+        </div>
+        <div>
+            <label class="form-label" for="plano-versao">Versão</label>
+            <input type="number" class="form-control" name="versao" id="plano-versao" value="11">
+        </div>
+        <div class="d-flex align-items-end">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="com_conhecimento" id="plano-conhecimento" value="true">
+                <label class="form-check-label" for="plano-conhecimento">Usar Knowledge Engine</label>
+            </div>
+        </div>
+    </div>
+    <p class="form-text mt-2">
+        Horas e disponibilidade vêm do perfil e da entrevista — não há campo de horas
+        aqui para não fingir uma informação que o sistema ainda não tem.
+    </p>
+    <button class="btn btn-primary mt-2" hx-post="/plano/gerar" hx-include="#plano-edital,#plano-versao,#plano-conhecimento" hx-target="#plano-result">
+        <i class="bi bi-calendar-check"></i> Gerar plano
+    </button>
+</div>
+
+<div class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-terminal"></i> Resultado</h2>
+    <div id="plano-result" class="output-area p-3 monospace"></div>
 </div>
 {% endblock %}

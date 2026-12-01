@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% set pagina = 'professor' %}
+{% block title %}Professor - AthenAI{% endblock %}
+{% set con = r.conhecimento|default({}) %}
+{% set sis = r.sistema|default({}) %}
+{% block topo %}
+<span class="chip chip-acc"><i class="bi bi-mortarboard-fill"></i> Professor</span>
+<span class="chip chip-oculta-mobile">{{ con.documentos|default(0) }} documento(s) no acervo</span>
+{% endblock %}
+{% block topo_acoes %}
+{% if sis.gemini_configurado or sis.freellm_configurado %}
+<span class="chip chip-ok"><i class="bi bi-key"></i> chave de IA detectada</span>
+{% else %}
+<span class="chip chip-warn"><i class="bi bi-key"></i> nenhuma chave de IA</span>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="chat">
+    <div class="chat-cabecalho">
+        <span class="chat-avatar" aria-hidden="true"><i class="bi bi-mortarboard-fill"></i></span>
+        <span class="chat-quem">
+            <strong>Professor</strong>
+            <span>
+                {% if sis.gemini_configurado or sis.freellm_configurado %}
+                Busca no acervo (FTS5) e responde pelo Model Gateway.
+                {% else %}
+                Nenhuma chave <code>GEMINI_API_KEY</code>/<code>FREELLM_API_KEY</code> no ambiente — as respostas vão indicar o problema.
+                {% endif %}
+            </span>
+        </span>
+    </div>
+
+    <div class="thread" id="thread" role="log" aria-live="polite" aria-relevant="additions">
+        {% if mensagens %}
+            {% for m in mensagens %}{% include "_mensagem.html" %}{% endfor %}
+        {% else %}
+        <div class="chat-vazio">
+            <span class="selo" aria-hidden="true"><i class="bi bi-mortarboard-fill"></i></span>
+            <h2>Tire uma dúvida com o Professor</h2>
+            <p>
+                A pergunta é buscada no seu acervo (Knowledge Engine) e respondida pelo
+                Model Gateway. Sem documento recuperado, ele avisa que nada foi consultado;
+                sem provedor configurado, ele diz isso — nada é inventado.
+            </p>
+            <div class="sugestoes">
+                <button type="submit" name="sugestao" class="sugestao"
+                        value="O que devo estudar hoje, segundo o meu plano?"
+                        data-pergunta="O que devo estudar hoje, segundo o meu plano?">
+                    <i class="bi bi-calendar-check"></i> O que estudar hoje?
+                </button>
+                <button type="submit" name="sugestao" class="sugestao"
+                        value="Explique concordância verbal com um exemplo simples."
+                        data-pergunta="Explique concordância verbal com um exemplo simples.">
+                    <i class="bi bi-lightbulb"></i> Explicar um conceito
+                </button>
+                <button type="submit" name="sugestao" class="sugestao"
+                        value="Quais disciplinas estão com menor taxa de acerto nas minhas questões?"
+                        data-pergunta="Quais disciplinas estão com menor taxa de acerto nas minhas questões?">
+                    <i class="bi bi-graph-up"></i> Meus pontos fracos
+                </button>
+                <button type="submit" name="sugestao" class="sugestao"
+                        value="Resuma o que há no meu acervo sobre o cargo de Recenseador."
+                        data-pergunta="Resuma o que há no meu acervo sobre o cargo de Recenseador.">
+                    <i class="bi bi-collection"></i> Resumir o acervo
+                </button>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="digitando" id="digitando" aria-hidden="true">
+            <span class="msg-avatar"><i class="bi bi-mortarboard-fill"></i></span>
+            <span class="pontos"><span></span><span></span><span></span></span>
+        </div>
+    </div>
+
+    <form class="composer" id="formPergunta" method="post" action="/professor/conversar"
+          hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend">
+        <input type="hidden" name="historico" id="historico" value="">
+        <div class="composer-caixa">
+            <label class="sr-only" for="pergunta">Sua pergunta</label>
+            <textarea id="pergunta" name="pergunta" rows="1" maxlength="4000"
+                      placeholder="Pergunte ao Professor… (Enter envia, Shift+Enter quebra linha)"
+                      required>{{ pergunta }}</textarea>
+            <button class="btn-enviar" type="submit" aria-label="Enviar pergunta">
+                <i class="bi bi-send-fill" aria-hidden="true"></i>
+            </button>
+        </div>
+        <div class="composer-linha">
+            <label class="sr-only" for="ctxDisciplina">Disciplina (opcional)</label>
+            <input class="form-control form-control-sm" id="ctxDisciplina" name="disciplina"
+                   maxlength="120" placeholder="Disciplina (opcional)" value="{{ disciplina }}">
+            <label class="sr-only" for="ctxEdital">Concurso ou edital (opcional)</label>
+            <input class="form-control form-control-sm" id="ctxEdital" name="edital"
+                   maxlength="80" placeholder="Concurso/edital (opcional)" value="{{ edital }}">
+        </div>
+        <div class="composer-ajuda">
+            <span>Resposta vem do Model Gateway; fontes só aparecem se o acervo foi consultado.</span>
+            <span>Entradas ficam neste navegador — nada sai da máquina além da pergunta ao modelo.</span>
+        </div>
+    </form>
+</div>
+{% endblock %}

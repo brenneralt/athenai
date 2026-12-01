@@ -1,10 +1,22 @@
 {% extends "base.html" %}
-{% block active_conhecimento %}active{% endblock %}
+{% set pagina = 'conhecimento' %}
 {% block title %}Conhecimento - AthenAI{% endblock %}
+{% set con = r.conhecimento|default({}) %}
 
 {% block content %}
-<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
-    <h1 class="h2">Knowledge Engine</h1>
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Knowledge Engine</h1>
+        <p class="subtitulo">
+            Importação de PDF, indexação FTS5 e busca — a mesma base que alimenta
+            as respostas do Professor.
+        </p>
+    </div>
+    <div class="page-head-acoes">
+        <span class="chip chip-acc"><i class="bi bi-collection"></i>
+            {{ con.documentos|default(0) }} documento(s) · {{ con.trechos|default(0) }} trecho(s)
+        </span>
+    </div>
 </div>
 
 <div class="row">

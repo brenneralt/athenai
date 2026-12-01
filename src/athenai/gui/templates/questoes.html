@@ -1,10 +1,16 @@
 {% extends "base.html" %}
-{% block active_questoes %}active{% endblock %}
+{% set pagina = 'questoes' %}
 {% block title %}Questões - AthenAI{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
-    <h1 class="h2">Banco de Questões</h1>
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Banco de questões</h1>
+        <p class="subtitulo">
+            Importação de JSON, registro de tentativas e erros, revisão espaçada e
+            desempenho por disciplina com a amostra sempre visível.
+        </p>
+    </div>
 </div>
 
 <div class="card mb-4">
@@ -97,7 +103,7 @@
                     {% if desempenho.raw %}<pre class="mb-0">{{ desempenho.raw }}</pre>
                     {% else %}<em class="text-muted">Nenhum dado</em>{% endif %}
                 </div>
-                <button class="btn btn-outline-success w-100" hx-get="/questoes" hx-target="#desempenho-output" hx-swap="innerHTML">
+                <button class="btn btn-outline-success w-100" hx-post="/questoes/desempenho" hx-target="#desempenho-output" hx-swap="innerHTML">
                     <i class="bi bi-bar-chart"></i> Atualizar
                 </button>
             </div>
@@ -123,8 +129,13 @@
 
     <div class="col-md-6 mb-4">
         <div class="card h-100">
-            <div class="card-header"><h5 class="mb-0"><i class="bi bi-mortarboard"></i> Professor Adaptativo</h5></div>
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-mortarboard"></i> Aulas e desafios (modo estruturado)</h5></div>
             <div class="card-body">
+                <p class="form-text mb-2">
+                    Gera aula, resolução guiada ou desafio a partir do catálogo de ensino.
+                    Para conversar e tirar dúvidas com fontes, use a página
+                    <a href="/professor">Professor</a>.
+                </p>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <select class="form-select" name="tipo" id="prof-tipo">

@@ -1,0 +1,32 @@
+{# Balão de conversa do Professor. `m` = {papel, texto, resp?}.
+   O texto chega escapado do servidor (plain text) — nunca HTML do modelo. #}
+{% if m.papel == 'aluno' %}
+<div class="msg msg-aluno">
+    <span class="msg-avatar" aria-hidden="true"><i class="bi bi-person-fill"></i></span>
+    <div class="msg-balao"><div class="msg-corpo">{{ m.texto }}</div></div>
+</div>
+{% else %}
+{% set resp = m.resp|default({}) %}
+<div class="msg msg-professor{% if resp.status in ('erro', 'sem_provedor') %} msg-erro{% elif resp.status == 'sem_documentos' %} msg-aviso{% endif %}">
+    <span class="msg-avatar" aria-hidden="true"><i class="bi bi-mortarboard-fill"></i></span>
+    <div class="msg-balao">
+        <div class="msg-corpo">{{ m.texto }}</div>
+        {% if resp %}
+        <div class="msg-meta">
+            {% if resp.provedor %}
+            <span class="fonte"><i class="bi bi-cpu"></i> {{ resp.provedor }}/{{ resp.modelo }} · {{ resp.tokens }} tokens · {{ resp.latencia_ms }} ms</span>
+            {% endif %}
+            {% for f in resp.fontes %}
+            <span class="fonte"><i class="bi bi-file-earmark-text"></i> {{ f.documento }} — Pág. {{ f.pagina_inicio }}–{{ f.pagina_fim }}</span>
+            {% endfor %}
+            {% if resp.status == 'sem_documentos' %}
+            <span class="fonte"><i class="bi bi-shield-exclamation"></i> nenhum documento do acervo foi consultado</span>
+            {% endif %}
+            {% if resp.status in ('erro', 'sem_provedor') %}
+            <span class="fonte"><i class="bi bi-exclamation-triangle"></i> resposta não gerada</span>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endif %}

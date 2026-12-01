@@ -3,16 +3,24 @@
 Camada fina: cada endpoint monta e executa o subcomando `athenai` correspondente
 via subprocess e devolve o resultado (stdout/stderr) para o HTMX renderizar.
 Não reimplementa regras de negócio — o CLI é a única fonte de verdade.
+
+Regras desta camada (GEMINI 4.7, 16.4):
+- nada de dado fictício: o Dashboard lê `athenai resumo` (contagens reais);
+- o Professor fala `athenai professor conversar --json` (Knowledge Engine +
+  Model Gateway) e mostra erro claro quando não há provedor;
+- assets são locais (sem CDN) e a página funciona sem JavaScript.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -22,15 +30,43 @@ BASE_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+# Banco efetivo da interface: fixado uma vez para que os subprocessos
+# `athenai ...` usem exatamente o mesmo arquivo que a interface lê.
+try:
+    from athenai.core.config import Settings
+
+    _DB_PATH = str(Settings.from_env().db_path)
+except Exception:  # pragma: no cover - defesa
+    _DB_PATH = ""
+
+
+def _comando_athenai() -> list[str]:
+    """Executa o MESMO código da interface.
+
+    Evita o erro clássico de a interface (código novo) chamar um binário antigo
+    do PATH que ainda não conhece o subcomando. Em build PyInstaller o próprio
+    executável é o CLI.
+    """
+    if getattr(sys, "frozen", False):
+        return [sys.executable]
+    ao_lado = Path(sys.executable).with_name("athenai")
+    if ao_lado.exists():
+        return [str(ao_lado)]
+    return ["athenai"]
+
 
 def run_cli(args: list[str]) -> dict[str, Any]:
     """Executa o comando `athenai` e devolve exit_code/stdout/stderr."""
+    env = os.environ.copy()
+    if _DB_PATH:
+        env.setdefault("ATHENAI_DB_PATH", _DB_PATH)
     try:
         result = subprocess.run(
-            ["athenai", *args],
+            [*_comando_athenai(), *args],
             capture_output=True,
             text=True,
             timeout=120,
+            env=env,
         )
         return {
             "exit_code": result.returncode,
@@ -59,32 +95,162 @@ def _escape_html(text: str) -> str:
     )
 
 
-def cmd_result(result: dict[str, Any]) -> JSONResponse:
-    """Resposta HTML (fragmento) para o HTMX injetar no #*-result."""
+def cmd_result(result: dict[str, Any]) -> HTMLResponse:
+    """Fragmento HTML (para o HTMX injetar no alvo)."""
     body = _escape_html(_texto(result))
-    status = "ok" if result["success"] else "erro"
-    cls = "text-success" if result["success"] else "text-danger"
+    ok = result["success"]
     html = (
-        f'<div class="small {cls} mb-1"><strong>{status}</strong> '
-        f'(exit {result["exit_code"]})</div>'
-        f"<pre class=\"mb-0\">{body}</pre>"
+        f'<div class="saida-status {"ok" if ok else "erro"}">'
+        f'{"concluído" if ok else "falhou"} (exit {result["exit_code"]})</div>'
+        f'<pre class="saida">{body}</pre>'
     )
     return HTMLResponse(content=html)
+
+
+def _resumo() -> dict[str, Any]:
+    """Estado real consolidado pelo CLI `athenai resumo` (somente leitura)."""
+    result = run_cli(["resumo"])
+    if result["stdout"].strip():
+        try:
+            return json.loads(result["stdout"])
+        except json.JSONDecodeError:
+            pass
+    return {"erros": [_texto(result)]}
 
 
 # ===== Dashboard =====
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
-    revisoes = run_cli(["questoes", "revisao", "--listar"])
-    simulados = run_cli(["simulado", "listar"])
     return templates.TemplateResponse(
         request,
         "dashboard.html",
+        {"r": _resumo()},
+    )
+
+
+# ===== Professor (conversa real: Knowledge Engine + Model Gateway) =====
+
+_MAX_PERGUNTA = 4000
+_MAX_HISTORICO = 12
+
+
+def _pagina_professor(
+    request: Request,
+    mensagens: list[dict[str, Any]],
+    *,
+    r: dict[str, Any] | None = None,
+    pergunta: str = "",
+    disciplina: str = "",
+    edital: str = "",
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "professor.html",
         {
-            "revisoes": {"raw": _texto(revisoes) if revisoes["success"] else ""},
-            "simulados": {"raw": _texto(simulados) if simulados["success"] else ""},
+            "r": r if r is not None else _resumo(),
+            "mensagens": mensagens,
+            "pergunta": pergunta,
+            "disciplina": disciplina,
+            "edital": edital,
         },
+    )
+
+
+def _parse_historico(bruto: str) -> list[dict[str, str]]:
+    """Histórico enviado pela página: JSON [{papel, texto}], sempre truncado."""
+    if not bruto:
+        return []
+    try:
+        dados = json.loads(bruto)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(dados, list):
+        return []
+    limpo: list[dict[str, str]] = []
+    for item in dados[-_MAX_HISTORICO:]:
+        if not isinstance(item, dict):
+            continue
+        papel = item.get("papel")
+        texto = item.get("texto")
+        if papel in ("aluno", "professor") and isinstance(texto, str) and texto.strip():
+            limpo.append({"papel": papel, "texto": texto.strip()[:800]})
+    return limpo
+
+
+@app.get("/professor", response_class=HTMLResponse)
+async def professor_page(request: Request):
+    return _pagina_professor(request, [])
+
+
+@app.post("/professor/conversar")
+async def professor_conversar(
+    request: Request,
+    pergunta: str = Form(""),
+    sugestao: str = Form(""),
+    disciplina: str = Form(""),
+    edital: str = Form(""),
+    historico: str = Form(""),
+):
+    texto = (pergunta or "").strip() or (sugestao or "").strip()
+    texto = texto[:_MAX_PERGUNTA]
+    disciplina = (disciplina or "").strip()[:120]
+    edital = (edital or "").strip()[:80]
+    historico_limpo = _parse_historico(historico)
+
+    args = ["professor", "conversar", texto, "--json"]
+    if disciplina:
+        args += ["--disciplina", disciplina]
+    if edital:
+        args += ["--edital", edital]
+    if historico_limpo:
+        args += ["--historico", json.dumps(historico_limpo, ensure_ascii=False)]
+
+    result = run_cli(args)
+
+    dados: dict[str, Any] | None = None
+    if result["stdout"].strip():
+        try:
+            parsed = json.loads(result["stdout"])
+            if isinstance(parsed, dict):
+                dados = parsed
+        except json.JSONDecodeError:
+            dados = None
+    if dados is None:
+        # O CLI avisa falha por exit != 0; sem JSON utilizável mostramos o motivo.
+        dados = {
+            "pergunta": texto,
+            "resposta": _texto(result),
+            "status": "erro" if not result["success"] else "sem_documentos",
+            "fontes": [],
+            "consultou_documentos": False,
+            "provedor": None,
+            "modelo": None,
+            "tokens": 0,
+            "latencia_ms": 0,
+            "detalhe": None,
+        }
+
+    mensagens = historico_limpo + [
+        {"papel": "aluno", "texto": texto},
+        {"papel": "professor", "texto": dados.get("resposta", ""), "resp": dados},
+    ]
+
+    # Página com HTMX: fragmento para anexar na conversa.
+    if (request.headers.get("hx-request") or "").lower() == "true":
+        partes = [
+            templates.get_template("_mensagem.html").render({"m": m})
+            for m in mensagens[-2:]
+        ]
+        return HTMLResponse(content="".join(partes))
+
+    # Sem JavaScript: submissão nativa → página completa com a conversa.
+    return _pagina_professor(
+        request,
+        mensagens,
+        pergunta="",
+        disciplina=disciplina,
+        edital=edital,
     )
 
 
@@ -158,6 +324,11 @@ async def questoes_page(request: Request):
         "questoes.html",
         {"desempenho": {"raw": _texto(desempenho) if desempenho["success"] else ""}},
     )
+
+
+@app.post("/questoes/desempenho")
+async def questoes_desempenho():
+    return cmd_result(run_cli(["questoes", "desempenho"]))
 
 
 @app.post("/questoes/importar")
@@ -243,17 +414,16 @@ async def questoes_professor(
 
 @app.get("/plano", response_class=HTMLResponse)
 async def plano_page(request: Request):
-    return templates.TemplateResponse(request, "plano.html", {})
+    return templates.TemplateResponse(request, "plano.html", {"r": _resumo()})
 
 
 @app.post("/plano/gerar")
 async def plano_gerar(
     edital_chave: str = Form(...),
     versao: int | None = Form(None),
-    horas_semanais: float | None = Form(None),
     com_conhecimento: bool = Form(False),
 ):
-    # `plano` não tem --horas no CLI; horas são derivadas do perfil/entrevista.
+    # `plano` não tem --horas no CLI; horas vêm do perfil/entrevista.
     args = ["plano", edital_chave]
     if versao is not None:
         args += ["--versao", str(versao)]
@@ -266,7 +436,7 @@ async def plano_gerar(
 
 @app.get("/conhecimento", response_class=HTMLResponse)
 async def conhecimento_page(request: Request):
-    return templates.TemplateResponse(request, "conhecimento.html", {})
+    return templates.TemplateResponse(request, "conhecimento.html", {"r": _resumo()})
 
 
 @app.post("/conhecimento/importar")
@@ -311,7 +481,7 @@ async def conhecimento_perguntar(
 
 @app.get("/config", response_class=HTMLResponse)
 async def config_page(request: Request):
-    return templates.TemplateResponse(request, "config.html", {})
+    return templates.TemplateResponse(request, "config.html", {"r": _resumo()})
 
 
 @app.post("/config/testar")
@@ -332,7 +502,7 @@ async def config_testar(
     if not results:
         results["aviso"] = "nada para testar"
     body = "\n".join(f"{k}: {v}" for k, v in results.items())
-    return HTMLResponse(content=f'<pre class="mb-0">{_escape_html(body)}</pre>')
+    return HTMLResponse(content=f'<pre class="saida">{_escape_html(body)}</pre>')
 
 
 @app.get("/health")
