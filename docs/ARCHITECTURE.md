@@ -171,7 +171,7 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 ### **Ainda não existe:**
 
 - API REST separada (adiado até consumidor real — a GUI não é uma API pública).
-- Integração com proyecto ConcursoQuestões (React+Vite+Supabase) via ADR-003 (importação por arquivo já implementada na Fase 2).
+- Integração com o Concursando (React+Vite+Supabase): importação por arquivo existe; sincronização unidirecional do catálogo e consumo da futura biblioteca são roadmap, ainda não implementados ([especificação](INTEGRACAO_CONCURSANDO.md)). O ADR-003 continua vigente até revisão explícita.
 - AMI e demais módulos de longo prazo (ADR-004/ADR-005).
 
 ### **Existe (GUI local — 30/11/2026, ADR-005 §11):**
