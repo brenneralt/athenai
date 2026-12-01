@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23–30/11/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real — **358 testes totais passando**).
+- **Data da sessão:** 23/11 a 01/12/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real); **restauração do banco e busca do Professor corrigida** (01/12/2026 — **364 testes totais passando**).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -43,6 +43,8 @@
 | **Professor avançado (Fase 3b/4, GEMINI 10.4, 12)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/teaching/professor.py` expandido: `gerar_aula_estruturada` (teoria + exemplos + exercícios com fontes), `gerar_resolucao_guiada` (nível 4 - passo a passo), `propor_desafio_deliberado` (tentar_antes, variação, inversão, sem_pista — configuráveis, transparentes), `calcular_dependencia_ajuda` (taxa sem ajuda + tendência + recomendação por disciplina/assunto), `gerar_revisao_sm2` (integração SM-2 pendentes → nível "revisao"); novos tipos `AulaEstruturada`, `DesafioDeliberado`, `DependenciaAjuda`; CLI `athenai questoes professor {aula|guiada|desafio|dependencia}`; 11 novos testes unitários (23 total em `test_professor.py`); **Total 333 testes passando** (322 + 11 novos) |
 | **GUI local — FastAPI + HTMX (ADR-005 §11)** | ✅ **concluída em 30/11/2026** | `gui/main.py` (rotas + `run_cli` → CLI como única fonte de verdade), 7 templates com nova identidade visual, `app.css`/`app.js` vanilla (reveal, contadores, barras, anel, gaveta, autosize do thread — delegados e com guarda `prefers-reduced-motion`), assets 100% locais em `static/vendor/` (**zero CDN**, testado), navegação utilizável **sem JS**, responsiva validada em 1440/1366/768/390 px; **Professor chat real** (`POST /professor/conversar` → `questions/teaching/chat.py` → FTS5 + Model Gateway; fontes só quando consultadas; sem provedor → erro com `base_url`; histórico de 12 rodadas client-side; fallback POST de página inteira sem JS); **25 novos testes** (`test_gui.py` + `test_professor_chat.py`) → **Total 358 testes passando** |
 | **Correção de fixture que apagava o banco real** | ✅ **concluída em 30/11/2026** | `tests/unit/test_planejamento.py` (`db_session`) usava o banco real do projeto e rodava `Base.metadata.drop_all` ao final, reduzindo `storage/athenai.db` a 7 tabelas; agora usa `tmp_path` — banco real recriado com **36 tabelas** e dados zerados (estados vazios honestos na GUI) |
+| **Atalho gráfico da GUI** | ✅ **concluída em 01/12/2026** | `scripts/athenai-gui.sh` (resolve o `.venv`, fixa `ATHENAI_DB_PATH`, `gui --abrir`) + `docs/athenai.svg`; registrado em `~/.local/share/applications/athenai-gui.desktop` (validado com `desktop-file-validate`) e `~/Desktop/athenai.desktop`; testado com `gtk-launch` → 200 |
+| **Restauração do banco + busca do Professor** | ✅ **concluída em 01/12/2026** | 1) Banco restaurado de `storage/backups/athenai-20261129-211939.db` (íntegro, 34 tabelas) + `alembic upgrade head` (0007) — **edital IBGE com 775 chunks, extração e perfil de volta**; 2) 14 questões reimportadas da fixture; 3) **índice FTS órfão eliminado** (775 = 775); 4) defeito real: pergunta natural virava AND de todas as palavras (um "diz" fora da lista de stopwords zerava a busca) → `consulta_relaxada()` em `knowledge/search.py` com fallback em OR no `chat.py`; 4 testes novos → **362 testes passando**; 5) validação real: resposta do Professor **com fontes** (`edital_n_03_2026_1707078.pdf — Pág. 137–139`) |
 
 ## Em andamento
 
@@ -183,6 +185,15 @@
   - `tests/unit/test_gui.py`: páginas 200, ordem da navegação (Dashboard → Professor → Simulados → Questões → Planejamento → Conhecimento → Configuração), ausência de URLs externas/CDN, assets locais, estados vazios honestos, fragmento HTMX vs página inteira, erro sem provedor, passagem de `--historico`, escaping de HTML
   - `tests/unit/test_professor_chat.py`: 4 estados do chat (resposta, sem acervo, sem provedor, erro), fontes exibidas só quando consultadas, montagem do prompt com contexto/histórico, `llm_usage`, `resposta_para_json`, `cmd_resumo` com banco vazio, códigos de saída do CLI (0/3)
   - **Não cobertos:** chamada real ao LLM em teste unitário (validado manualmente na GUI: `freellmapi/auto`, 2 rodadas, 0 erros de console), execução do executável `dist/athenai` na GUI.
+- **Busca do Professor corrigida (01/12/2026): `uv run --extra dev pytest` → 362 passed in ~62 s**
+  - `tests/unit/test_knowledge_fase3.py` (+2): `consulta_relaxada` recupera o que o AND perde em pergunta natural; frase entre aspas e termo único não são relaxados
+  - `tests/unit/test_professor_chat.py` (+2): AND vazio repete a busca em OR antes de desistir; com aspas, uma única tentativa
+  - **Total: 362 testes passando** (358 + 4 novos)
+- **Executável congelado corrigido + atalho do terminal (01/12/2026): `uv run --extra dev pytest` → 364 passed in ~63 s**
+  - `tests/unit/test_config.py` (+2): no modo PyInstaller `repo_root()` usa `$XDG_DATA_HOME/athenai` (ou `~/.local/share/athenai`) — antes o banco era criado em `/tmp/storage/athenai.db` e sumia no reboot
+  - `scripts/athenai.sh`: shim do terminal (`~/.local/bin/athenai` → `.venv` do projeto) — o `athenai` da PATH passa a apontar para o mesmo banco da GUI
+  - `uv sync --all-extras` documentado (o `uv sync --extra build` é exato e remove as extras `gui`/`dev`)
+  - **Total: 364 testes passando** (362 + 2 novos)
 
 ## Medições de RAM, CPU e tempo
 
@@ -225,6 +236,10 @@
 | **30/11/2026** | **GUI: servidor local (porta 8018)** | **7 páginas + assets 200, 0 URLs externas, 0 erros de console** |
 | **30/11/2026** | **Professor — resposta real (freellmapi/auto)** | **791 tokens · 3538 ms (1ª rodada); 1001 tokens · 3839 ms (2ª rodada com histórico)** |
 | **30/11/2026** | **Banco real `storage/athenai.db`** | **36 tabelas recriadas (fixture `test_planejamento.py` corrigido); 0 linhas de dados — estados vazios honestos** |
+| **01/12/2026** | **Banco restaurado do backup íntegro (29/11)** | **34 tabelas + migração 0007 → 36 tabelas; 1 documento, 775 chunks = 775 no FTS5, 14 questões, 30 notice_version, 20 tópicos** |
+| **01/12/2026** | **`uv run --extra dev pytest` (362 testes)** | **~62 s** |
+| **01/12/2026** | **`uv run --extra dev pytest` (364 testes, + executável congelado)** | **~63 s** |
+| **01/12/2026** | **Professor com fontes reais (após correção da busca)** | **freellmapi/auto · 1986 tokens · 15502 ms · fonte `edital_n_03_2026_1707078.pdf — Pág. 137–139`** |
 
 ## Problemas conhecidos e riscos
 
@@ -253,11 +268,11 @@
 ## Próxima tarefa recomendada
 
 1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerraram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos). Sem inscrição, a prova-alvo muda e todo o planejamento depende disso.
-2. **GUI local — CONCLUÍDA (30/11/2026):** interface FastAPI + HTMX com 7 páginas, Professor chat real, assets locais, sem JS tudo funciona, 358 testes.
+2. **GUI local — CONCLUÍDA (30/11/2026):** interface FastAPI + HTMX com 7 páginas, Professor chat real, assets locais, sem JS tudo funciona, 364 testes.
    - ✅ `gui/main.py`, templates, `app.css`/`app.js`, `static/vendor/`
    - ✅ Testes novos (`test_gui.py`, `test_professor_chat.py`) + correção da fixture que apagava o banco
    - ✅ Capturas em 1440/1366/768/390 px (com e sem JS) e ADR-005 §11
-   - ⬜ **Commits + push pendentes**
+   - ✅ **Commits + push feitos** (`38c183d..fc31216` em 30/11; atalho e recuperação do banco em 01/12)
 
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
 4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).

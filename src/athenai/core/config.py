@@ -8,12 +8,25 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 
 def repo_root() -> Path:
-    """Raiz do repositório (src/athenai/core/config.py → sobe 3 níveis)."""
+    """Raiz do repositório (src/athenai/core/config.py → sobe 3 níveis).
+
+    No executável congelado (PyInstaller onefile) não há código-fonte ao redor:
+    `__file__` aponta para o diretório temporário de extração e os 3 níveis
+    acima davam `/tmp`, criando o banco em `/tmp/storage/athenai.db` — que
+    sumia no reboot e fazia todo comando falhar com "no such table". Sem
+    repositório, a raiz passa a ser o diretório de dados do usuário
+    (`$XDG_DATA_HOME/athenai` ou `~/.local/share/athenai`); `ATHENAI_HOME` e
+    `ATHENAI_DB_PATH` continuam podendo sobrescrever (Settings.from_env).
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+        return base / "athenai"
     return Path(__file__).resolve().parents[3]
 
 

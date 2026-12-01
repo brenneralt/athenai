@@ -30,7 +30,7 @@ Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disp
 
 ```bash
 uv sync                    # cria .venv e instala dependências
-uv run pytest              # testes: 358 passed
+uv run pytest              # testes: 364 passed
 uv run alembic upgrade head   # aplica as migrações (backup automático antes)
 uv run alembic current     # mostra a revisão aplicada (9fdf554d5554 head)
 
@@ -101,6 +101,13 @@ uv run athenai gui --host 0.0.0.0 --porta 9000
 # Atalho gráfico (menu e área de trabalho do Linux Mint)
 scripts/athenai-gui.sh          # sobe o servidor e abre o navegador
 # já instalado em ~/.local/share/applications/athenai-gui.desktop e ~/Desktop
+
+# Atalho do terminal (mesmo código e mesmo banco da GUI)
+ln -sf "$(pwd)/scripts/athenai.sh" ~/.local/bin/athenai   # athenai → .venv do projeto
+
+# Executável standalone (sem Python instalado) — dados em
+# ~/.local/share/athenai/storage/athenai.db, ou ATHENAI_DB_PATH=/caminho/existente
+./dist/athenai --help
 ```
 
 Páginas: **Dashboard** (resumo real via `athenai resumo`), **Professor** (chat real: pergunta → busca FTS5 no Knowledge Engine → resposta do Model Gateway, com fontes só quando o acervo foi consultado), **Simulados**, **Questões** (importar/responder/erro/revisão/desempenho/grafo/professor), **Planejamento**, **Conhecimento** (importar/buscar/perguntar) e **Configuração**.
@@ -143,7 +150,7 @@ gui/             # FastAPI + Jinja2 + HTMX local (main.py, templates/, static/ c
 scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
 migrations/      # Alembic — migrações 0001–0007 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
-tests/           # unit/ ✅ e integration/ ✅ (358 testes); fixtures/ (editais reais, questões IBGE 2026)
+tests/           # unit/ ✅ e integration/ ✅ (364 testes); fixtures/ (editais reais, questões IBGE 2026)
 storage/         # fora do Git: athenai.db + backups/ (rotação) + biblioteca_editais/
 docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões, 004 AMI, 005 UX visual)
 GEMINI.md        # especificação mestra congelada

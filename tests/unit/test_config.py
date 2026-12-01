@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from athenai.core.config import Settings, load_env_file
+from athenai.core.config import Settings, load_env_file, repo_root
 
 
 def test_load_env_file_completa_sem_sobrescrever_ambiente(tmp_path, monkeypatch):
@@ -49,3 +49,26 @@ def test_settings_respeita_variavesis_do_ambiente(tmp_path, monkeypatch):
 
     assert s.db_path == tmp_path / "outro" / "banco.db"
     assert s.vault_path == tmp_path / "vault"
+
+
+def test_repo_root_congelado_usa_diretorio_de_dados_do_usuario(tmp_path, monkeypatch):
+    """Executável PyInstaller: o banco nunca pode cair em /tmp (some no reboot)."""
+    import sys
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+
+    raiz = repo_root()
+
+    assert raiz == tmp_path / "athenai"
+    assert raiz == Settings.from_env().db_path.parent.parent
+
+
+def test_repo_root_congelado_sem_xdg_usa_home_padrao(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    assert repo_root() == tmp_path / ".local" / "share" / "athenai"

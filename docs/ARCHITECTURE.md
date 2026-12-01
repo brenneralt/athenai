@@ -179,7 +179,7 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - `gui/main.py`: aplicação FastAPI com rotas GET `/` (dashboard), `/professor`, `/simulado`, `/questoes`, `/plano`, `/conhecimento`, `/config` e as rotas de ação (importar, responder, gerar, buscar, perguntar, exportar etc.).
 - **`run_cli` — regra do mesmo código:** toda ação da GUI executa o subcomando correspondente da CLI (`athenai ...`) em subprocess, com o binário resolvido pelo próprio interpretador (`Path(sys.executable).with_name("athenai")`) e `ATHENAI_DB_PATH` fixado no ambiente — sem lógica de negócio duplicada.
 - **Professor (chat real):** `POST /professor/conversar` → `athenai professor conversar` → `questions/teaching/chat.py:conversar` (busca FTS5 no acervo + `ModelGateway`) → `_mensagem.html` (resposta, fontes só quando consultadas, metadados `provedor/modelo · tokens · ms`); sem provedor → erro explícito com `base_url`. Histórico das últimas 12 rodadas via campo JSON oculto (servidor sem estado); sem JS, POST de página inteira.
-- **Dashboard:** `athenai resumo --json` — números reais com estados vazios honestos.
+- **Dashboard:** `athenai resumo` (saída JSON por padrão) — números reais com estados vazios honestos.
 - **Front-end:** `static/app.css` (design system em tokens), `static/app.js` (vanilla, delegado, `prefers-reduced-motion`), assets locais em `static/vendor/` — **zero CDN**; navegação utilizável com JS desligado.
 - **Testes:** `tests/unit/test_gui.py` (páginas, ordem da navegação, ausência de URLs externas, fragmento HX vs página inteira, estados de erro, escaping) e `tests/unit/test_professor_chat.py` (4 estados do chat, fontes condicionais, prompt com contexto/histórico, códigos de saída do CLI) — **358 testes no total**.
 
