@@ -74,9 +74,28 @@ def modelo_padrao() -> str:
     return os.environ.get("ATHENAI_GEMINI_MODELO", "gemini-2.5-flash")
 
 
+def modelo_freellm() -> str:
+    """Modelo do Freellmapi (roteador local; `auto` deixa o próprio roteador escolher).
+
+    Autorizado em 29/11/2026. Nomes de modelo mudam com o tempo — use `auto`
+    para não depender de um id específico (validar antes de fixar — 6.2).
+    """
+    return os.environ.get("FREELLM_MODELO", "auto")
+
+
 def rotas_padrao() -> dict[str, list[Rota]]:
-    """Rotas padrão: qualquer tarefa → Gemini. Rotas por tarefa são adicionadas por módulo."""
-    return {"default": [Rota("gemini", modelo_padrao())]}
+    """Rotas padrão: qualquer tarefa → Gemini, com Freellmapi como fallback.
+
+    Ambos são provedores autorizados (24/11 e 29/11/2026). A ordem da lista é a
+    ordem do fallback (6.2): se o Gemini não tiver chave ou falhar, o gateway
+    tenta o Freellmapi. Rotas por tarefa são adicionadas por módulo.
+    """
+    return {
+        "default": [
+            Rota("gemini", modelo_padrao()),
+            Rota("freellmapi", modelo_freellm()),
+        ]
+    }
 
 
 def _limpar_json(texto: str) -> str:

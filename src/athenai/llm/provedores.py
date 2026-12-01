@@ -25,7 +25,11 @@ from typing import Protocol
 from athenai.llm.erros import ErroProvedor
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-FREELLM_API_BASE_URL = "https://api.freellmapi.com/v1"
+# FreeLLMAPI é um roteador LOCAL (chave unificada `freellmapi-...`): o endpoint
+# oficial fica em localhost:3001. O domínio antigo `api.freellmapi.com` não
+# responde mais (TLS falha), por isso o padrão mudou. Sobrescreva com
+# FREELLM_API_BASE_URL para apontar outro endpoint.
+FREELLM_API_BASE_URL = "http://localhost:3001/v1"
 
 
 @dataclass(frozen=True)
@@ -94,9 +98,9 @@ class GeminiProvedor:
                 corpo = json.loads(resposta.read().decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as erro:
             detalhe = erro.read().decode("utf-8", errors="replace")[:300]
-            raise ErroProvedor(f"HTTP {erro.code}: {detalhe}") from erro
+            raise ErroProvedor(f"gemini HTTP {erro.code}: {detalhe}") from erro
         except (urllib.error.URLError, TimeoutError, OSError) as erro:
-            raise ErroProvedor(f"falha de rede/timeout: {erro}") from erro
+            raise ErroProvedor(f"gemini falha de rede/timeout em {self._base_url}: {erro}") from erro
 
         latencia_ms = int((time.monotonic() - inicio) * 1000)
         return interpretar_payload(corpo, latencia_ms=latencia_ms)
@@ -133,10 +137,11 @@ class FreellmapiProvedor:
     nome = "freellmapi"
 
     def __init__(
-        self, api_key: str | None = None, base_url: str = FREELLM_API_BASE_URL
+        self, api_key: str | None = None, base_url: str | None = None
     ) -> None:
         self._api_key = api_key if api_key is not None else os.environ.get("FREELLM_API_KEY", "")
-        self._base_url = base_url.rstrip("/")
+        base = base_url or os.environ.get("FREELLM_API_BASE_URL", FREELLM_API_BASE_URL)
+        self._base_url = base.rstrip("/")
 
     def gerar(
         self,
@@ -177,9 +182,11 @@ class FreellmapiProvedor:
                 corpo = json.loads(resposta.read().decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as erro:
             detalhe = erro.read().decode("utf-8", errors="replace")[:300]
-            raise ErroProvedor(f"HTTP {erro.code}: {detalhe}") from erro
+            raise ErroProvedor(f"freellmapi HTTP {erro.code} em {self._base_url}: {detalhe}") from erro
         except (urllib.error.URLError, TimeoutError, OSError) as erro:
-            raise ErroProvedor(f"falha de rede/timeout: {erro}") from erro
+            raise ErroProvedor(
+                f"falha de rede/timeout em {self._base_url}: {erro}"
+            ) from erro
 
         latencia_ms = int((time.monotonic() - inicio) * 1000)
         return interpretar_payload_openai(corpo, latencia_ms=latencia_ms)
