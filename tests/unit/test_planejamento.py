@@ -435,17 +435,19 @@ class TestBuscarDominioPorDisciplina:
 
 # Fixture para sessão de banco real
 @pytest.fixture
-def db_session():
-    """Fixture que fornece sessão de banco real para testes de integração."""
-    from athenai.core.database import get_session, Base
-    from athenai.core.config import Settings
-    
-    settings = Settings.from_env()
-    from athenai.core.database import make_engine, make_session_factory
-    engine = make_engine(settings.db_path)
-    factory = make_session_factory(engine)
+def db_session(tmp_path):
+    """Fixture que fornece sessão de banco para testes de integração.
+
+    Banco temporário (nunca o `storage/athenai.db` do projeto): um `drop_all`
+    no final não pode apagar dados reais do usuário.
+    """
+    from athenai.core.database import Base, make_engine, make_session_factory
+
+    engine = make_engine(tmp_path / "plano_teste.db")
     Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
     session = factory()
     yield session
     session.close()
     Base.metadata.drop_all(engine)
+    engine.dispose()
