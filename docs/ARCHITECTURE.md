@@ -1,6 +1,6 @@
 # AthenAI — Arquitetura
 
-> Estado: **Fase 3 concluída (29/11/2026)** — Knowledge Engine: ingestão (PDF/TXT/MD), chunking por frases, busca FTS5 nativa do SQLite, Q&A com citações via Model Gateway. Fases 1 e 2 completas. Este documento descreve o que foi decidido e o que existe. O que não existe está marcado como "previsto". Fonte normativa: `GEMINI.md` (Especificação Mestra v4.0 congelada).
+> Estado: **GUI local concluída (30/11/2026)** — FastAPI + HTMX com 7 páginas, assets 100% locais, chat do Professor integrado ao Knowledge Engine + Model Gateway (ADR-005, seção 11). Fases 1–4 completas. Este documento descreve o que foi decidido e o que existe. O que não existe está marcado como "previsto". Fonte normativa: `GEMINI.md` (Especificação Mestra v4.0 congelada).
 
 ## 1. Visão
 
@@ -46,28 +46,33 @@ athenai/
 │   ├── planning/           # ✅ planejamento reverso (F1, tarefa 8)
 │   ├── questions/          # ✅ banco de questões (F2 — GEMINI 10.1–10.3): Question, Attempt,
 │   │                       #    ErrorAnalysis, SpacedRepetitionCard, DiagnosticSession, DiagnosticItem
-│   ├── teaching/           # ⬜ professor (F4)
+│   │   ├── teaching/       # ✅ professor adaptativo (F3b/4) + chat.py (Professor da GUI)
+│   │   └── grafo.py        # ✅ Knowledge Graph (F3b — GEMINI 5.8)
 │   ├── knowledge/          # ✅ Knowledge Engine (F3 — GEMINI 14.4): ingestão (PDF/TXT/MD),
 │   │                       #    chunking por frases, indexação FTS5, busca híbrida, Q&A com citações
 │   ├── vault/              # ✅ exportação Obsidian: notas idempotentes com
 │   │                       #    frontmatter estável + marcadores (F1, tarefa 9)
+│   ├── gui/                # ✅ interface web local (FastAPI + Jinja2 + HTMX local):
+│   │   │                       #    main.py (rotas + run_cli), templates/ (base + 7 páginas),
+│   │   │                       #    static/ (app.css, app.js vanilla, vendor/ sem CDN)
+│   │   └── static/vendor/  # ✅ htmx, bootstrap-icons, fontes — locais, zero CDN
 │   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
 │                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
-├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico|conhecimento`
+├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico|conhecimento|professor|simulado|gui`
 ├── scripts/                # ✅ monitor_concursos.py (cópia íntegra do original, sem alterações)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
-├── web/                    # ⬜ só com telas que justifiquem (ADR)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
 │   └── versions/           # ✅ 0001 audit_log/llm_usage; 0002 perfil + entrevista;
 │                           #    0003 opportunity + fontes + histórico; 0004 position/requirement;
 │                           #    0005 question/attempt/error/sr_card/diagnostic/exam/prep;
 │                           #    0006 document/document_chunk/knowledge_source + FTS5 virtual table
-├── tests/{unit,integration,fixtures}/  # ✅ 270 testes (config, backup, auditoria, migração,
+├── tests/{unit,integration,fixtures}/  # ✅ 358 testes (config, backup, auditoria, migração,
 │                                       #    gateway, catálogo, perfil, motor, oportunidades,
 │                                       #    monitor, Telegram, CLI ponta a ponta, revisão,
 │                                       #    elegibilidade, disciplinas, compatibilidade,
 │                                       #    planejamento, exportação Obsidian, questões F2,
-│                                       #    knowledge F3: ingestion, chunking, search, Q&A)
+│                                       #    knowledge F3: ingestion, chunking, search, Q&A,
+│                                       #    simulados, grafo, professor, gui, chat do Professor)
 ├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003, ADR-004, ADR-005
 ├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação + biblioteca_editais/
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
@@ -163,22 +168,26 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Elegibilidade** (código determinístico com base em profile + editais materializados).
 - **Exportação para Obsidian** (vault idempotente, frontmatter estável).
 
-### **Ainda não existe (Fase 3b–4):**
+### **Ainda não existe:**
 
-- API (adiado até consumidor real).
-- **Simulados** (GEMINI 10.4): geração, execução, correção, relatório.
-- **Professor/Knowledge Graph** (Fase 3b — GEMINI 11): grafo de conhecimento, relacionamentos entre chunks, ensino com assistência decrescente (nível 1–6).
-- **Planejamento reverso Fase 2**: integração com banco de questões e desempenho histórico.
+- API REST separada (adiado até consumidor real — a GUI não é uma API pública).
 - Integração com proyecto ConcursoQuestões (React+Vite+Supabase) via ADR-003 (importação por arquivo já implementada na Fase 2).
-- **Integração Knowledge Engine → Planejamento** (GEMINI 14.5): usar documentos importados para sugerir disciplinas/conteúdos no plano.
+- AMI e demais módulos de longo prazo (ADR-004/ADR-005).
 
-## 9. Experiência e interface futura
+### **Existe (GUI local — 30/11/2026, ADR-005 §11):**
 
-As diretrizes preliminares de experiência e linguagem visual estão registradas no [ADR-005](decisions/ADR-005-diretrizes-de-experiencia-visual.md). Elas orientam futuras decisões de UX, mas **não representam uma interface já existente nem autorizam implementar frontend**.
+- `gui/main.py`: aplicação FastAPI com rotas GET `/` (dashboard), `/professor`, `/simulado`, `/questoes`, `/plano`, `/conhecimento`, `/config` e as rotas de ação (importar, responder, gerar, buscar, perguntar, exportar etc.).
+- **`run_cli` — regra do mesmo código:** toda ação da GUI executa o subcomando correspondente da CLI (`athenai ...`) em subprocess, com o binário resolvido pelo próprio interpretador (`Path(sys.executable).with_name("athenai")`) e `ATHENAI_DB_PATH` fixado no ambiente — sem lógica de negócio duplicada.
+- **Professor (chat real):** `POST /professor/conversar` → `athenai professor conversar` → `questions/teaching/chat.py:conversar` (busca FTS5 no acervo + `ModelGateway`) → `_mensagem.html` (resposta, fontes só quando consultadas, metadados `provedor/modelo · tokens · ms`); sem provedor → erro explícito com `base_url`. Histórico das últimas 12 rodadas via campo JSON oculto (servidor sem estado); sem JS, POST de página inteira.
+- **Dashboard:** `athenai resumo --json` — números reais com estados vazios honestos.
+- **Front-end:** `static/app.css` (design system em tokens), `static/app.js` (vanilla, delegado, `prefers-reduced-motion`), assets locais em `static/vendor/` — **zero CDN**; navegação utilizável com JS desligado.
+- **Testes:** `tests/unit/test_gui.py` (páginas, ordem da navegação, ausência de URLs externas, fragmento HX vs página inteira, estados de erro, escaping) e `tests/unit/test_professor_chat.py` (4 estados do chat, fontes condicionais, prompt com contexto/histórico, códigos de saída do CLI) — **358 testes no total**.
 
-A proposta considera navegação por áreas, espaço central de trabalho, contexto opcional e acesso consistente ao assistente. A escolha entre um ambiente de trabalho pessoal, uma experiência conversacional ou uma composição híbrida permanece em aberto até prototipagem e validação. Tema, paleta e componentes também são hipóteses revisáveis.
+## 9. Experiência e interface
 
-A organização futura do AMI em Visão geral, Model Registry, Routing Intelligence, Performance & Evaluation e Policies & Governance é apenas referência de navegação; o subsistema continua no backlog conforme ADR-004. O Obsidian permanece camada complementar de exploração do grafo, sem substituir o banco estruturado.
+As diretrizes de experiência e linguagem visual estão registradas no [ADR-005](decisions/ADR-005-diretrizes-de-experiencia-visual.md) e **foram implementadas em 30/11/2026** (ver seção 11 do ADR).
 
-**Restrições:** não adicionar React/Vite/Tailwind, páginas, componentes, módulos vazios ou serviços residentes por causa deste ADR. A CLI e a Fase 1 permanecem inalteradas. A interface só entra no roadmap quando uma tarefa real justificar seu custo.
+A GUI escolheu a composição híbrida em aberto no ADR: navegação lateral fixa por áreas (Dashboard, Professor, Simulados, Questões, Planejamento, Conhecimento, Configuração) + área central de trabalho; em telas ≤992 px a navegação vira gaveta acessível por botão "Abrir menu". O tema é claro (superfícies neutras, acento índigo/azul), com estados sempre acompanhados de ícone/texto.
+
+**Restrições mantidas:** sem React/Vite/Tailwind, sem CDN ou fonte remota, sem serviços residentes novos, sem módulos vazios na navegação. A CLI permanece a fonte de verdade — a interface é uma camada fina sobre ela.
 

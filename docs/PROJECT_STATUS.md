@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23–29/11/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026 — **292 testes totais passando**).
+- **Data da sessão:** 23–30/11/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real — **358 testes totais passando**).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -41,6 +41,8 @@
 | **Professor adaptativo (Fase 3b/4, GEMINI 10.4)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/teaching/` criado: `ProfessorContext`, `RespostaProfessor`, `gerar_explicacao` (nível 1 - demonstração com fontes), `gerar_pista_progresiva` (níveis 2-3 - pistas progressivas), `corrigir_com_feedback` (nível 5-6 - independente/avaliação com análise de erro), `estimar_dominio_habilidade` (taxa de acerto + confiança por volume de tentativas); 12 testes unitários em `tests/unit/questions/test_professor.py` passando; **Total 304 testes passando** (292 + 12 novos) |
 | **Knowledge Graph (Fase 3b, GEMINI 5.8, seção 11)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/grafo.py` criado: `No`, `Aresta`, `KnowledgeGraph`, `construir_grafo` (disciplina/assunto/questão/erro_recorrente/conceito_fraco/material; arestas pertence_a, testa, tem_pre_requisito, similar_a, fraco_em, erro_em com origem/evidência/confiança/estado), `exportar_grafo_para_obsidian` (links `[[...]]`); CLI `athenai questoes grafo`; 18 testes unitários em `tests/unit/questions/test_grafo.py` passando; **Total 322 testes passando** (304 + 18 novos) |
 | **Professor avançado (Fase 3b/4, GEMINI 10.4, 12)** | ✅ **concluída em 29/11/2026** | Módulo `src/athenai/questions/teaching/professor.py` expandido: `gerar_aula_estruturada` (teoria + exemplos + exercícios com fontes), `gerar_resolucao_guiada` (nível 4 - passo a passo), `propor_desafio_deliberado` (tentar_antes, variação, inversão, sem_pista — configuráveis, transparentes), `calcular_dependencia_ajuda` (taxa sem ajuda + tendência + recomendação por disciplina/assunto), `gerar_revisao_sm2` (integração SM-2 pendentes → nível "revisao"); novos tipos `AulaEstruturada`, `DesafioDeliberado`, `DependenciaAjuda`; CLI `athenai questoes professor {aula|guiada|desafio|dependencia}`; 11 novos testes unitários (23 total em `test_professor.py`); **Total 333 testes passando** (322 + 11 novos) |
+| **GUI local — FastAPI + HTMX (ADR-005 §11)** | ✅ **concluída em 30/11/2026** | `gui/main.py` (rotas + `run_cli` → CLI como única fonte de verdade), 7 templates com nova identidade visual, `app.css`/`app.js` vanilla (reveal, contadores, barras, anel, gaveta, autosize do thread — delegados e com guarda `prefers-reduced-motion`), assets 100% locais em `static/vendor/` (**zero CDN**, testado), navegação utilizável **sem JS**, responsiva validada em 1440/1366/768/390 px; **Professor chat real** (`POST /professor/conversar` → `questions/teaching/chat.py` → FTS5 + Model Gateway; fontes só quando consultadas; sem provedor → erro com `base_url`; histórico de 12 rodadas client-side; fallback POST de página inteira sem JS); **25 novos testes** (`test_gui.py` + `test_professor_chat.py`) → **Total 358 testes passando** |
+| **Correção de fixture que apagava o banco real** | ✅ **concluída em 30/11/2026** | `tests/unit/test_planejamento.py` (`db_session`) usava o banco real do projeto e rodava `Base.metadata.drop_all` ao final, reduzindo `storage/athenai.db` a 7 tabelas; agora usa `tmp_path` — banco real recriado com **36 tabelas** e dados zerados (estados vazios honestos na GUI) |
 
 ## Em andamento
 
@@ -94,7 +96,7 @@
 
 - Pendências do usuário (não bloqueiam desenvolvimento, mas necessárias para uso real):
   1. Confirmação de **inscrição no IBGE 03/2026** (encerraram 25/11/2026; pagamento até 27/11)
-  2. `GEMINI_API_KEY` para validar Model Gateway com chamada real
+  2. ~~`GEMINI_API_KEY` para validar Model Gateway com chamada real~~ — **superado em 30/11/2026**: FreeLLMAPI local (`127.0.0.1:31415`, modelo `auto`) respondeu o chat do Professor de ponta a ponta; `GEMINI_API_KEY` segue opcional para o provedor Gemini
   3. `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para alertas reais
   4. ✅ **`ATHENAI_VAULT_PATH` configurado** — `/home/brenneralt/Documentos/ATHENAI_VAULT_PATH` testado e funcional (29/11/2026: 4 notas criadas na 1ª exportação)
 
@@ -177,6 +179,10 @@
   - `src/athenai/core/benchmark.py`: 7 benchmarks — db_init_memory, import_questions_14, fts5_search, planejamento_reverso, grafo_construcao, professor_dominio, simulado_completo
   - Resultados em `benchmark_results.json`: tempo total 0.15s, pico RAM 3.3 MB
   - **Total: 333 testes passando + 7 benchmarks validados**
+- **GUI local (30/11/2026): `uv run --extra dev pytest` → 358 passed in ~58 s**
+  - `tests/unit/test_gui.py`: páginas 200, ordem da navegação (Dashboard → Professor → Simulados → Questões → Planejamento → Conhecimento → Configuração), ausência de URLs externas/CDN, assets locais, estados vazios honestos, fragmento HTMX vs página inteira, erro sem provedor, passagem de `--historico`, escaping de HTML
+  - `tests/unit/test_professor_chat.py`: 4 estados do chat (resposta, sem acervo, sem provedor, erro), fontes exibidas só quando consultadas, montagem do prompt com contexto/histórico, `llm_usage`, `resposta_para_json`, `cmd_resumo` com banco vazio, códigos de saída do CLI (0/3)
+  - **Não cobertos:** chamada real ao LLM em teste unitário (validado manualmente na GUI: `freellmapi/auto`, 2 rodadas, 0 erros de console), execução do executável `dist/athenai` na GUI.
 
 ## Medições de RAM, CPU e tempo
 
@@ -215,6 +221,10 @@
 | **29/11/2026** | **grafo_construcao** | **0.014s, 0.1 MB, 143% CPU** |
 | **29/11/2026** | **professor_dominio** | **0.020s, 0.2 MB, 101% CPU** |
 | **29/11/2026** | **simulado_completo** | **0.031s, 0.4 MB, 98% CPU** |
+| **30/11/2026** | **`uv run --extra dev pytest` (358 testes, + GUI)** | **~58 s** |
+| **30/11/2026** | **GUI: servidor local (porta 8018)** | **7 páginas + assets 200, 0 URLs externas, 0 erros de console** |
+| **30/11/2026** | **Professor — resposta real (freellmapi/auto)** | **791 tokens · 3538 ms (1ª rodada); 1001 tokens · 3839 ms (2ª rodada com histórico)** |
+| **30/11/2026** | **Banco real `storage/athenai.db`** | **36 tabelas recriadas (fixture `test_planejamento.py` corrigido); 0 linhas de dados — estados vazios honestos** |
 
 ## Problemas conhecidos e riscos
 
@@ -230,6 +240,7 @@
 - [ADR-001](decisions/ADR-001-orquestracao-e-mcp.md) — orquestração: funções simples na Fase 1; PoC com limiares para LangGraph/Hermes/MCP.
 - [ADR-002](decisions/ADR-002-sqlite-vs-postgresql.md) — SQLite WAL+FTS5 via SQLAlchemy/Alembic; gatilhos de migração medidos.
 - [ADR-003](decisions/ADR-003-banco-de-questoes-concursando.md) — Concursando mantido separado; importação por arquivo na Fase 2.
+- [ADR-005](decisions/ADR-005-diretrizes-de-experiencia-visual.md) — diretrizes de UX/linguagem visual **autorizadas e implementadas em 30/11/2026** (GUI FastAPI + HTMX, sem CDN, JS vanilla, Professor chat real; seção 11 do ADR).
 - Decisão técnica reversível registrada: repositório de trabalho em `Documentos/Projeto Padrão/athenai` (clone novo do GitHub); clone antigo do scratch intocado. `.python-version` fixado em 3.12 para usar o Python do sistema (o `uv` havia baixado 3.14 gerenciado).
 
 ## Esforço restante e time-box
@@ -242,12 +253,11 @@
 ## Próxima tarefa recomendada
 
 1. ⚠️ **URGENTE:** confirmar se o usuário está **inscrito no IBGE 03/2026 — inscrições encerraram em 25/11/2026** (Anexo IV); taxa R$ 70,00 com pagamento até 27/11/2026 (não isentos). Sem inscrição, a prova-alvo muda e todo o planejamento depende disso.
-2. **Fase 4 — CONCLUÍDA (29/11/2026): Empacotamento, executável standalone, métricas finais, documentação**
-   - ✅ `pyproject.toml` (hatchling + entry point), `athenai.spec` (PyInstaller), `scripts/build_executable.py`
-   - ✅ Executável `dist/athenai` (~40 MB) — todos subcomandos funcionam
-   - ✅ Benchmarks `src/athenai/core/benchmark.py` (7 testes, 7/7 sucessos, 0.15s total, 3.3 MB RAM)
-   - ✅ `docs/PROJECT_STATUS.md` e `README.md` atualizados com Fase 4
-   - ✅ **Single commit + push** pendente
+2. **GUI local — CONCLUÍDA (30/11/2026):** interface FastAPI + HTMX com 7 páginas, Professor chat real, assets locais, sem JS tudo funciona, 358 testes.
+   - ✅ `gui/main.py`, templates, `app.css`/`app.js`, `static/vendor/`
+   - ✅ Testes novos (`test_gui.py`, `test_professor_chat.py`) + correção da fixture que apagava o banco
+   - ✅ Capturas em 1440/1366/768/390 px (com e sem JS) e ADR-005 §11
+   - ⬜ **Commits + push pendentes**
 
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
 4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).

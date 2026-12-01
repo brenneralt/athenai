@@ -18,6 +18,10 @@ dist/
 build/
 .next/
 
+# Pacotes compilados (dpkg-buildpackage / dh)
+*.deb
+debian/
+
 # Environment and Secrets
 .env
 .env.local

@@ -1,15 +1,15 @@
 # ADR-005: Diretrizes de experiência e linguagem visual
 
-- **Data:** 26 de novembro de 2026
-- **Status:** Diretrizes preliminares registradas; implementação visual não autorizada nesta etapa.
-- **Escopo:** orientar futuras decisões de interface do AthenAI sem antecipar a criação do frontend ou alterar o roadmap vigente.
+- **Data:** 26 de novembro de 2026 (diretrizes) — **30 de novembro de 2026** (autorização e implementação)
+- **Status:** **Diretrizes autorizadas e implementadas** em 30/11/2026 (GUI FastAPI + HTMX entregue; ver seção 11).
+- **Escopo:** diretrizes de experiência e linguagem visual do AthenAI, agora materializadas na GUI local.
 - **Referências:** `GEMINI.md` (especialmente seções 3, 3.5, 3.6, 5, 6 e 14), `docs/ARCHITECTURE.md` e ADR-004 (AMI).
 
 ## 1. Contexto
 
 O AthenAI deverá evoluir de uma CLI de estudos para uma experiência integrada, mantendo a missão inicial de mentor para concursos e a visão de longo prazo de Personal AI Operating System.
 
-Ainda não existe frontend. A especificação mestra permite CLI/TUI na Fase 1 e condiciona qualquer frontend a telas que justifiquem o custo. Portanto, este ADR registra princípios e uma proposta de organização futura; não autoriza implementar telas, adicionar dependências ou antecipar módulos.
+A especificação mestra permite CLI/TUI na Fase 1 e condiciona qualquer frontend a telas que justifiquem o custo. Este ADR registrou os princípios antes da implementação; a GUI foi autorizada e construída em 30/11/2026 conforme a seção 11.
 
 ## 2. Princípios de experiência
 
@@ -57,7 +57,7 @@ Direção visual sugerida, sujeita a prototipagem:
 - gráficos simples, com unidades, período, origem e tamanho de amostra explícitos;
 - espaçamento consistente, poucos elementos simultâneos e ausência de efeitos decorativos que prejudiquem leitura ou desempenho.
 
-Paleta, tipografia, ícones, densidade e comportamento responsivo ainda não são decisões finais. Devem ser validados em protótipo e em uso real.
+Paleta, tipografia, ícones, densidade e comportamento responsivo **foram fixados na implementação de 30/11/2026** (ver seção 11): tema claro, acento índigo/azul, Bootstrap Icons local, espaçamento em tokens `--s-*` e comportamento responsivo validado em 1440/1366/768/390 px.
 
 ## 6. AthenAI Model Intelligence
 
@@ -79,20 +79,20 @@ Futuras visualizações de grafo devem priorizar relações úteis e navegáveis
 
 ## 8. Limites e não objetivos
 
-Este ADR não autoriza:
+Este ADR **não autoriza** (mantido como guardas, mesmo após a implementação da GUI em 30/11/2026):
 
-- criar frontend, páginas, componentes ou protótipos funcionais;
-- introduzir React, Vite, Tailwind ou outra dependência;
+- ~~criar frontend, páginas, componentes ou protótipos funcionais~~ — **superado**: autorizado pelo usuário em 30/11/2026 e entregue (seção 11);
+- ~~introduzir React, Vite, Tailwind ou outra dependência~~ — **mantido**: a GUI usa apenas FastAPI, HTMX local e CSS/JS próprios;
 - criar módulos ou navegação para funcionalidades ainda não implementadas;
-- alterar a ordem, o prazo ou o escopo da Fase 1;
+- alterar a ordem, o prazo ou o escopo das fases concluídas;
 - implementar o AMI ou outros módulos de longo prazo;
 - alterar a especificação mestra congelada.
 
-A interface só deverá entrar no roadmap ativo quando uma tarefa real demonstrar benefício claro, alternativa mais simples tiver sido considerada e o custo couber no time-box do projeto.
+A interface entrou no roadmap ativo por **decisão direta do usuário em 30/11/2026**, com benefício claro (dashboard, Professor, simulados, questões, planejamento, conhecimento e configuração já existiam como CLI) e custo contido: nenhum serviço residente novo, nenhuma dependência externa.
 
 ## 9. Próximo passo quando houver autorização
 
-Antes de escolher stack ou escrever frontend, produzir um protótipo de baixa fidelidade dos fluxos reais já existentes (começando pela entrevista e pela consulta de oportunidades quando esta existir). Comparar pelo menos duas organizações de navegação, testar a compreensão e só então registrar a decisão de implementação.
+Concluído: a autorização foi recebida em 30/11/2026 e a GUI foi implementada sem protótipo separado — a validação foi feita sobre os fluxos reais já existentes (capturas de tela em 1440/1366/768/390 px, com e sem JavaScript).
 
 ## 10. Consequências
 
@@ -100,3 +100,23 @@ Antes de escolher stack ou escrever frontend, produzir um protótipo de baixa fi
 - A direção visual e a arquitetura de navegação permanecem revisáveis.
 - Nenhum custo de runtime, dependência ou manutenção é introduzido agora.
 - A CLI atual e a prioridade da Fase 1 permanecem inalteradas.
+
+## 11. Implementação (30 de novembro de 2026)
+
+A GUI local entregue nesta sessão concretiza as seções 2, 4 e 5 deste ADR:
+
+**Stack (restrições do usuário):**
+- FastAPI + Jinja2 + HTMX (navegação e swap de fragmentos) — **sem React/Vue/Angular, sem reescrita do backend, sem Redis/Docker/microserviços**.
+- **Zero CDN:** todos os assets são locais em `gui/static/vendor/` (HTMX, Bootstrap Icons, fontes). Nenhuma URL externa nas páginas (verificado por teste).
+- JavaScript **vanilla**, sem framework; microinterações e animações delegadas (eventos globais + `htmx:afterSwap`), respeitando `prefers-reduced-motion`.
+
+**Navegação (seção 3):** ordem Dashboard, Professor, Simulados, Questões, Planejamento, Conhecimento, Configuração — apenas módulos que existem de fato. Layout lateral fixo no desktop; em telas ≤992 px vira gaveta com botão "Abrir menu" (no-JS: navegação vira barra horizontal rolável, nunca escondida).
+
+**Linguagem visual (seção 5):** tema claro com superfícies neutras, acento índigo/azul, verde/âmbar/vermelho para estados **sempre acompanhados de ícone ou texto**; gráficos e contadores mostram origem e período; espaçamento consistente (`--s-*`) e tipografia local.
+
+**Estado real, nunca simulado (princípio 6):**
+- Dashboard lê `athenai resumo` (JSON) — cada número vem de uma contagem; sem dados mostra estado vazio honesto ("nenhuma revisão agendada"), nunca zero fabricado.
+- Professor é conversa real: `POST /professor/conversar` → CLI `athenai professor conversar` → busca FTS5 no Knowledge Engine → Model Gateway. Fontes exibidas **somente** quando houve consulta ao acervo; sem provedor disponível, erro explícito com o `base_url` tentado.
+- Histórico do chat é client-side (JSON oculto, últimas 12 rodadas) — servidor sem estado; sem JS, o formulário faz POST de página inteira.
+
+**Regra de implementação (seção 4 do ADR-001 aplicada à GUI):** a GUI executa **o mesmo código** da CLI via `run_cli` (binário `athenai` do ambiente, `ATHENAI_DB_PATH` fixado no subprocesso) — nenhuma lógica de negócio duplicada no servidor web.

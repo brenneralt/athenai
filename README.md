@@ -14,6 +14,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase 3 — Knowledge Engine: ingestão, chunking, busca FTS5, Q&A com citações (GEMINI 14.4) | ✅ **concluída (29/11/2026)** — modelos, migração 0006, ingestão, busca, Q&A, CLI, 270 testes totais (parte dos 304) |
 | Fase 3b — Simulados, Knowledge Graph, Professor (GEMINI 10.4, 11, 12) | ✅ **concluída (29/11/2026)** — ✅ Simulados concluídos (migração 0007, 9 testes); ✅ Planejamento reverso Fase 2 (6 testes); ✅ Professor adaptativo (12 testes); ✅ Knowledge Graph (18 testes, CLI `athenai questoes grafo`); ✅ Professor avançado (11 testes, aula/guiada/desafio/dependência/SM-2, CLI `athenai questoes professor`); **333 testes totais** |
 | Fase 4 — Empacotamento, executável standalone, métricas finais, documentação (GEMINI 13, 14.5, 14.6) | ✅ **concluída (29/11/2026)** — executável `dist/athenai` (~40 MB), 7 benchmarks (0.15s total, 3.3 MB RAM), 333 testes + 7 benchmarks |
+| GUI local (FastAPI + HTMX, ADR-005) | ✅ **concluída (30/11/2026)** — 7 páginas, assets 100% locais (sem CDN), JS vanilla acessível, chat do Professor integrado ao Knowledge Engine + Model Gateway, **358 testes totais** |
 
 Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.
 
@@ -29,9 +30,9 @@ Requisitos: Python 3.12 e [`uv`](https://docs.astral.sh/uv/) (ambientes já disp
 
 ```bash
 uv sync                    # cria .venv e instala dependências
-uv run pytest              # testes: 333 passed
+uv run pytest              # testes: 358 passed
 uv run alembic upgrade head   # aplica as migrações (backup automático antes)
-uv run alembic current     # mostra a revisão aplicada (596a2416cc87 head)
+uv run alembic current     # mostra a revisão aplicada (9fdf554d5554 head)
 
 # Fase 1
 uv run athenai entrevista  # entrevista de entrada (blocos A–G, retomável)
@@ -85,7 +86,7 @@ uv run pyinstaller athenai.spec
 ./dist/athenai plano ibge-03-2026 --versao 11 --com-conhecimento
 ```
 
-# Fase 4 — Interface web local (GUI, FastAPI + HTMX)
+# Interface web local (GUI, FastAPI + HTMX — ADR-005)
 
 ```bash
 # Instalar dependências da GUI
@@ -98,7 +99,14 @@ uv run athenai gui --abrir
 uv run athenai gui --host 0.0.0.0 --porta 9000
 ```
 
-Páginas: Dashboard, Simulados, Questões (importar/responder/erro/revisão/desempenho/grafo/professor), Planejamento, Conhecimento (importar/buscar/perguntar), Configuração. Cada ação executa o subcomando `athenai` correspondente via subprocess — o CLI é a única fonte de verdade.
+Páginas: **Dashboard** (resumo real via `athenai resumo`), **Professor** (chat real: pergunta → busca FTS5 no Knowledge Engine → resposta do Model Gateway, com fontes só quando o acervo foi consultado), **Simulados**, **Questões** (importar/responder/erro/revisão/desempenho/grafo/professor), **Planejamento**, **Conhecimento** (importar/buscar/perguntar) e **Configuração**.
+
+Características:
+
+- **Sem CDN:** todos os assets (HTMX, ícones, fontes) ficam em `src/athenai/gui/static/vendor/` — nenhuma requisição externa.
+- **JS vanilla** com microinterações que respeitam `prefers-reduced-motion` e **navegação plenamente utilizável com JavaScript desligado** (sidebar vira barra horizontal; formulários fazem POST de página inteira).
+- **Sem lógica duplicada:** a GUI executa o mesmo código da CLI (`run_cli` → binário `athenai` do ambiente, com `ATHENAI_DB_PATH` fixado).
+- Responsiva validada em 1440/1366/768/390 px.
 
 **Métricas de performance (Fase 4 — `uv run python -m athenai.core.benchmark`):**
 
@@ -115,23 +123,23 @@ Páginas: Dashboard, Simulados, Questões (importar/responder/erro/revisão/dese
 
 Resultados completos em `benchmark_results.json`.
 
-```
-
 Banco: `storage/athenai.db` (SQLite WAL, fora do Git) — ver `docs/decisions/ADR-002-sqlite-vs-postgresql.md`.
 Aplicações executáveis atuais (Fase 1): `athenai entrevista` (tarefa 2), `athenai oportunidade` e `athenai monitor` (tarefa 3 — alertas Telegram só com `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` no `.env`), `athenai edital` (tarefa 4 — importação, revisão humana), `athenai elegibilidade|disciplinas|compatibilidade|plano` (tarefas 5–8) e `athenai vault exportar` (tarefa 9 — notas idempotentes no cofre, requer `ATHENAI_VAULT_PATH` no `.env` ou `--vault`).
 Aplicações executáveis Fase 2: `athenai questoes importar|responder|erro|revisao|desempenho|grafo|professor`, `athenai diagnostico` e `athenai simulado gerar|iniciar|responder|concluir|relatorio|listar`.
 Aplicações executáveis Fase 3: `athenai conhecimento importar|listar|mostrar|remover|buscar|perguntar|reindexar`. O Model Gateway básico já existe; o AMI é uma evolução futura documentada no ADR-004 e não integra o escopo de implementação atual.
 Aplicação executável Fase 4: `dist/athenai` — binário standalone (~40 MB), todos subcomandos funcionam sem `.venv` ou Python instalado.
+Aplicação executável — GUI: `athenai gui` — interface web local (Dashboard, Professor, Simulados, Questões, Planejamento, Conhecimento, Configuração); ações executam os subcomandos `athenai` correspondentes via subprocess.
 
 ## Estrutura
 
 ```text
-src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅, contests ✅, vault ✅, questions ✅, knowledge ✅; planning, teacher por fase)
-cli.py           # CLI: `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico|conhecimento`
+src/athenai/     # pacote único (core ✅, llm ✅, interview ✅, profile ✅, contests ✅, vault ✅, questions ✅, knowledge ✅, gui ✅)
+cli.py           # CLI: `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico|conhecimento|professor|simulado|gui`
+gui/             # FastAPI + Jinja2 + HTMX local (main.py, templates/, static/ com vendor/ sem CDN)
 scripts/         # monitor_concursos.py — cópia íntegra do script original (não modificado)
 migrations/      # Alembic — migrações 0001–0007 aplicadas (backup automático antes)
 api/             # FastAPI — adiado até haver consumidor
-tests/           # unit/ ✅ e integration/ ✅ (333 testes); fixtures/ (editais reais, questões IBGE 2026)
+tests/           # unit/ ✅ e integration/ ✅ (358 testes); fixtures/ (editais reais, questões IBGE 2026)
 storage/         # fora do Git: athenai.db + backups/ (rotação) + biblioteca_editais/
 docs/decisions/  # ADRs (001 orquestração, 002 SQLite, 003 questões, 004 AMI, 005 UX visual)
 GEMINI.md        # especificação mestra congelada
