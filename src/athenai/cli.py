@@ -809,6 +809,32 @@ def main(argv: list[str] | None = None) -> int:
     gui.add_argument("--porta", "-p", type=int, default=8000, help="porta (padrão: 8000)")
     gui.add_argument("--abrir", action="store_true", help="abrir o navegador automaticamente")
 
+    resumo = sub.add_parser(
+        "resumo",
+        help="estado resumido em JSON para a interface (somente leitura)",
+    )
+    resumo.set_defaults(func=cmd_resumo)
+
+    prof = sub.add_parser("professor", help="Professor: conversa tutorada com fontes")
+    sub_prof = prof.add_subparsers(dest="subcomando", required=True)
+    conv = sub_prof.add_parser(
+        "conversar",
+        help="tira uma dúvida: busca no Knowledge Engine e responde via Model Gateway",
+    )
+    conv.add_argument("pergunta", help="pergunta do aluno")
+    conv.add_argument("--disciplina", default=None, help="disciplina em foco (contexto)")
+    conv.add_argument("--assunto", default=None, help="assunto em foco (contexto)")
+    conv.add_argument("--edital", default=None, help="chave do concurso/edital ativo")
+    conv.add_argument("--questao", type=int, default=None, help="ID da questão em resolução")
+    conv.add_argument("--top-k", type=int, default=5, help="trechos do acervo a recuperar")
+    conv.add_argument(
+        "--historico",
+        default=None,
+        help='JSON [{"papel": "aluno"|"professor", "texto": "..."}] das rodadas anteriores',
+    )
+    conv.add_argument("--json", action="store_true", help="saída estruturada (para a GUI)")
+    conv.set_defaults(func=cmd_professor_conversar)
+
     opp = sub.add_parser("oportunidade", help="cadastro e acompanhamento (9.1)")
     sub_opp = opp.add_subparsers(dest="subcomando", required=True)
     add = sub_opp.add_parser("add", help="cadastrar oportunidade manualmente")
@@ -1029,6 +1055,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.comando == "gui":
         return cmd_gui(args)
+
+    if args.comando == "resumo":
+        return cmd_resumo(args)
+
+    if args.comando == "professor":
+        if args.subcomando == "conversar":
+            return cmd_professor_conversar(args)
 
     if args.comando == "entrevista":
         return cmd_entrevista()
@@ -1417,6 +1450,323 @@ def cmd_questoes_professor(
             escrever(f"  Recomendação: {dep.recomendacao}")
             return 0
 
+    return 0
+
+
+# --- Professor: conversa tutorada (GEMINI 10.4, 12) ---
+
+
+def cmd_professor_conversar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Conversa com o Professor: busca no acervo e responde via Model Gateway.
+
+    Sai com código 0 em qualquer resposta gerada; 3 quando não foi possível
+    gerar (provedor ausente ou falha), para a interface distinguir estados.
+    """
+    from athenai.questions.teaching.chat import conversar, resposta_para_json
+
+    historico = None
+    if getattr(args, "historico", None):
+        try:
+            bruto = json.loads(args.historico)
+            if isinstance(bruto, list):
+                historico = [
+                    {"papel": i.get("papel"), "texto": str(i.get("texto", ""))}
+                    for i in bruto[-12:]
+                    if isinstance(i, dict)
+                ]
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            historico = None  # histórico ilegível não pode derrubar a pergunta
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        resposta = conversar(
+            db,
+            args.pergunta,
+            disciplina=args.disciplina,
+            assunto=args.assunto,
+            edital_chave=args.edital,
+            questao_id=args.questao,
+            top_k=args.top_k,
+            historico=historico,
+        )
+        db.commit()
+
+    if args.json:
+        escrever(json.dumps(resposta_para_json(resposta), ensure_ascii=False))
+    else:
+        escrever(resposta.resposta)
+        if resposta.fontes:
+            escrever("")
+            escrever(f"Fontes consultadas ({len(resposta.fontes)}):")
+            for i, fonte in enumerate(resposta.fontes, 1):
+                escrever(
+                    f"  [{i}] {fonte.documento} — Pág. {fonte.pagina_inicio}-{fonte.pagina_fim}"
+                )
+        if resposta.status == "sem_provedor":
+            escrever("")
+            escrever(resposta.detalhe or "")
+
+    return 0 if resposta.status in ("ok", "sem_documentos") else 3
+
+
+# --- Resumo para a interface (somente leitura) ---
+
+
+def _leitura(fn, padrao, erros: list[str], rotulo: str):
+    """Executa uma leitura isolada: falha vira aviso, não derruba o resumo."""
+    try:
+        return fn()
+    except Exception as erro:  # tabela ausente, consulta inválida
+        erros.append(f"{rotulo}: {erro}")
+        return padrao
+
+
+def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> int:
+    """Consolida o estado real em JSON para o Dashboard (GEMINI 4.7, 3.6).
+
+    Somente leitura. Cada valor vem de uma contagem ou de uma função de
+    desempenho já existente — nada é estimado, simulado ou inventado.
+    Ausência de dado vira `null`/lista vazia para a interface exibir estado vazio.
+    """
+    from datetime import date
+
+    from sqlalchemy import func
+
+    from athenai.contests.models import NoticeVersion, Position
+    from athenai.knowledge.models import Document, DocumentChunk
+    from athenai.profile.models import Goal
+    from athenai.questions.models import (
+        Attempt,
+        PlanBlock,
+        PreparationPlan,
+        Question,
+        SpacedRepetitionCard,
+    )
+    from athenai.questions.simulados import Simulado
+    from athenai.questions.tentativas import (
+        calcular_desempenho_por_disciplina,
+        obter_revisoes_pendentes,
+    )
+
+    Sessao = Sessao or _abrir_db()
+    erros: list[str] = []
+    hoje = date.today()
+
+    with Sessao() as db:
+
+        def _concurso():
+            plano = (
+                db.query(PreparationPlan)
+                .filter(PreparationPlan.estado == "ativo")
+                .order_by(PreparationPlan.atualizado_em.desc())
+                .first()
+            )
+            if plano is not None:
+                pos = db.get(Position, plano.position_id)
+                edital = (
+                    db.get(NoticeVersion, pos.notice_version_id) if pos is not None else None
+                )
+                return {
+                    "chave": edital.chave if edital is not None else None,
+                    "cargo": pos.nome if pos is not None else None,
+                    "data_prova": plano.data_prova.isoformat(),
+                    "dias_restantes": plano.dias_restantes,
+                    "origem": "plano",
+                }
+            ultimo = db.query(NoticeVersion).order_by(NoticeVersion.criado_em.desc()).first()
+            if ultimo is None:
+                return None
+            return {
+                "chave": ultimo.chave,
+                "cargo": None,
+                "data_prova": None,
+                "dias_restantes": None,
+                "origem": "edital",
+            }
+
+        def _desempenho():
+            total_questoes = db.query(func.count(Question.id)).scalar() or 0
+            avaliadas = (
+                db.query(func.count(Attempt.id))
+                .filter(Attempt.acerto.is_not(None))
+                .scalar()
+                or 0
+            )
+            acertos = (
+                db.query(func.count(Attempt.id))
+                .filter(Attempt.acerto.is_(True))
+                .scalar()
+                or 0
+            )
+            tentativas = db.query(func.count(Attempt.id)).scalar() or 0
+            tempo = (
+                db.query(func.coalesce(func.sum(Attempt.tempo_segundos), 0)).scalar() or 0
+            )
+            por_disciplina = calcular_desempenho_por_disciplina(db)
+            return {
+                "questoes_no_banco": total_questoes,
+                "tentativas": tentativas,
+                "avaliadas": avaliadas,
+                "acertos": acertos,
+                "taxa_acerto": round(acertos / avaliadas * 100, 1) if avaliadas else None,
+                "tempo_registrado_segundos": int(tempo),
+                "por_disciplina": por_disciplina,
+            }
+
+        def _revisoes():
+            pendentes = obter_revisoes_pendentes(db)
+            proxima = pendentes[0].proxima_revisao if pendentes else None
+            return {
+                "pendentes": len(pendentes),
+                "proxima": proxima.isoformat() if proxima else None,
+            }
+
+        def _simulados():
+            total = db.query(func.count(Simulado.id)).scalar() or 0
+            concluidos = (
+                db.query(func.count(Simulado.id))
+                .filter(Simulado.estado == "concluido")
+                .scalar()
+                or 0
+            )
+            em_andamento = (
+                db.query(func.count(Simulado.id))
+                .filter(Simulado.estado.in_(["iniciado", "em_andamento"]))
+                .scalar()
+                or 0
+            )
+            ultimo = db.query(Simulado).order_by(Simulado.criado_em.desc()).first()
+            return {
+                "total": total,
+                "concluidos": concluidos,
+                "em_andamento": em_andamento,
+                "ultimo": (
+                    {
+                        "id": ultimo.id,
+                        "nome": ultimo.nome,
+                        "estado": ultimo.estado,
+                        "taxa_acerto": ultimo.taxa_acerto,
+                        "total_questoes": ultimo.total_questoes,
+                    }
+                    if ultimo is not None
+                    else None
+                ),
+            }
+
+        def _conhecimento():
+            documentos = db.query(func.count(Document.id)).scalar() or 0
+            trechos = db.query(func.count(DocumentChunk.id)).scalar() or 0
+            return {"documentos": documentos, "trechos": trechos}
+
+        def _plano():
+            plano = (
+                db.query(PreparationPlan)
+                .filter(PreparationPlan.estado.in_(["ativo", "rascunho"]))
+                .order_by(PreparationPlan.atualizado_em.desc())
+                .first()
+            )
+            if plano is None:
+                return None
+            blocos_hoje = (
+                db.query(PlanBlock)
+                .filter(PlanBlock.data_inicio <= hoje, PlanBlock.data_fim >= hoje)
+                .all()
+            )
+            return {
+                "estado": plano.estado,
+                "data_inicio": plano.data_inicio.isoformat(),
+                "data_prova": plano.data_prova.isoformat(),
+                "dias_restantes": plano.dias_restantes,
+                "horas_liquidas_total": plano.horas_liquidas_total,
+                "deficit_horas": plano.deficit_horas,
+                "aviso_deficit": plano.aviso_deficit,
+                "blocos_hoje": [
+                    {
+                        "semana": b.semana,
+                        "horas_por_disciplina": b.horas_por_disciplina,
+                        "horas_revisao": b.horas_revisao,
+                        "horas_simulados": b.horas_simulados,
+                    }
+                    for b in blocos_hoje
+                ],
+            }
+
+        def _metas():
+            ativas = (
+                db.query(Goal)
+                .filter(Goal.estado == "ativa")
+                .order_by(Goal.prioridade.asc())
+                .all()
+            )
+            return {
+                "ativas": len(ativas),
+                "lista": [
+                    {
+                        "descricao": g.descricao,
+                        "prazo": g.prazo.isoformat() if g.prazo else None,
+                        "prioridade": g.prioridade,
+                    }
+                    for g in ativas[:5]
+                ],
+            }
+
+        def _evolucao():
+            """Acerto por dia — só dias com tentativa avaliada registrada."""
+            from sqlalchemy import Integer
+
+            linhas = (
+                db.query(
+                    func.date(Attempt.data),
+                    func.count(Attempt.id),
+                    func.coalesce(func.sum(func.cast(Attempt.acerto, Integer)), 0),
+                )
+                .filter(Attempt.acerto.is_not(None))
+                .group_by(func.date(Attempt.data))
+                .order_by(func.date(Attempt.data))
+                .all()
+            )
+            return [
+                {
+                    "data": str(dia),
+                    "avaliadas": int(total),
+                    "acertos": int(acertos),
+                    "taxa": round(acertos / total * 100, 1) if total else 0.0,
+                }
+                for dia, total, acertos in linhas
+            ]
+
+        def _sistema():
+            import os as _os
+
+            # Settings.from_env() carrega o `.env`; precisa rodar antes da leitura.
+            settings = Settings.from_env()
+            return {
+                "gemini_configurado": bool(_os.environ.get("GEMINI_API_KEY", "").strip()),
+                "freellm_configurado": bool(_os.environ.get("FREELLM_API_KEY", "").strip()),
+                "modelos": {
+                    "gemini": _os.environ.get("ATHENAI_GEMINI_MODELO", "gemini-2.5-flash"),
+                    "freellmapi": _os.environ.get("FREELLM_MODELO", ""),
+                },
+                "banco": str(settings.db_path),
+            }
+
+        payload = {
+            "data": hoje.isoformat(),
+            "concurso": _leitura(_concurso, None, erros, "concurso"),
+            "desempenho": _leitura(_desempenho, None, erros, "desempenho"),
+            "revisoes": _leitura(_revisoes, None, erros, "revisões"),
+            "simulados": _leitura(_simulados, None, erros, "simulados"),
+            "conhecimento": _leitura(_conhecimento, None, erros, "conhecimento"),
+            "plano": _leitura(_plano, None, erros, "plano"),
+            "metas": _leitura(_metas, None, erros, "metas"),
+            "evolucao": _leitura(_evolucao, [], erros, "evolução"),
+            "sistema": _leitura(_sistema, None, erros, "sistema"),
+            "erros": erros,
+        }
+
+    escrever(json.dumps(payload, ensure_ascii=False, default=str))
     return 0
 
 

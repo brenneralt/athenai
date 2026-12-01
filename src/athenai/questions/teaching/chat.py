@@ -1,0 +1,317 @@
+"""Conversa com o Professor — tutor conversacional (GEMINI 10.4, 12).
+
+Conecta a interface ao Model Gateway e ao Knowledge Engine que já existem.
+Não cria gateway, busca ou mecanismo de chat paralelo:
+
+- a busca usa `athenai.knowledge.search.search_chunks` (FTS5);
+- a geração usa `athenai.llm.gateway.ModelGateway` (4.2);
+- o consumo é gravado em `llm_usage` (GEMINI 8).
+
+Honestidade epistêmica (4.7):
+- havendo documentos, responde com base neles e cita só o que consultou;
+- não havendo, responde como tutor geral e avisa que nenhum documento
+  foi consultado — nunca inventa citação;
+- provedor ausente ou indisponível vira mensagem compreensível.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Literal
+
+from sqlalchemy.orm import Session
+
+from athenai.knowledge.qa import build_context
+from athenai.knowledge.search import search_chunks
+from athenai.llm.erros import ErroGateway, ErroIndisponibilidade, ErroProvedor
+from athenai.llm.gateway import ModelGateway
+from athenai.llm.provedores import criar_provedores_padrao
+from athenai.llm.registro import gravar_llm_usage
+
+StatusConversa = Literal["ok", "sem_documentos", "sem_provedor", "erro"]
+
+# Prompt do tutor: pedagogia primeiro, fontes quando existirem.
+PROMPT_TUTOR = """Você é o Professor do AthenAI, tutor de estudos para concursos públicos.
+
+COMO ENSINAR (comportamento pedagógico):
+1. Explique de forma didática e progressiva, do conceito básico ao detalhe.
+2. Use exemplos concretos relacionados ao conteúdo.
+3. Identifique a dúvida por trás da pergunta e responda a ela também.
+4. Termine com uma pergunta curta de verificação da compreensão, quando fizer sentido.
+5. Em exercícios, dê pistas graduais antes da resposta e incentive a tentativa
+   independente; só explique a solução por completo quando for solicitado ou
+   quando o aluno já tentou.
+6. Seja direto e objetivo. Não use markdown pesado; listas curtas são bem-vindas.
+
+CONTEXTO DO ALUNO (pode estar vazio — não invente dados que não estejam aqui):
+{contexto}
+
+REGRAS:
+- Responda sempre em português do Brasil.
+- Se houver trechos de documentos abaixo, use-os como base e cite cada fonte
+  no formato [Doc: nome, Pág: X-Y] depois da afirmação correspondente.
+- Se os trechos não responderem à pergunta, diga claramente que a informação
+  não está nos documentos fornecidos e só então complemente com conhecimento
+  geral, marcando essa parte como "fora dos documentos".
+- Se NÃO houver trechos, responda como tutor geral e comece avisando que
+  nenhum documento do seu acervo foi consultado.
+- Nunca invente citação, página, documento ou número de questão.
+- Nunca peça nem sugira o envio de dados pessoais, de saúde, diário ou
+  financeiros: apenas conteúdo público de estudo.
+
+{trechos}"""
+
+
+@dataclass(frozen=True)
+class FonteConsulta:
+    """Fonte realmente consultada numa resposta (não é estimativa)."""
+
+    documento: str
+    pagina_inicio: int
+    pagina_fim: int
+    trecho: str
+
+
+@dataclass
+class RespostaConversa:
+    """Resultado de uma interação com o Professor."""
+
+    pergunta: str
+    resposta: str
+    status: StatusConversa = "ok"
+    fontes: list[FonteConsulta] = field(default_factory=list)
+    consultou_documentos: bool = False
+    detalhe: str | None = None
+    provedor: str | None = None
+    modelo: str | None = None
+    tokens: int = 0
+    latencia_ms: int = 0
+
+
+def _montar_contexto(
+    *,
+    disciplina: str | None,
+    assunto: str | None,
+    edital_chave: str | None,
+    questao_texto: str | None,
+) -> str:
+    """Linha única com o contexto declarado; omitido o que estiver vazio."""
+    partes = []
+    if edital_chave:
+        partes.append(f"Concurso/edital: {edital_chave}")
+    if disciplina:
+        partes.append(f"Disciplina: {disciplina}")
+    if assunto:
+        partes.append(f"Assunto: {assunto}")
+    if questao_texto:
+        partes.append(f"Questão em foco: {questao_texto}")
+    return "; ".join(partes) if partes else "(nenhum contexto informado)"
+
+
+def _montar_trechos(chunks, max_chars: int = 8000) -> tuple[str, list[FonteConsulta]]:
+    """Formata os chunks para o prompt e devolve as fontes correspondentes."""
+    if not chunks:
+        return (
+            "TRECHOS DO ACERVO:\n(nenhum documento recuperado para esta pergunta)",
+            [],
+        )
+
+    contexto, citations = build_context(chunks, max_chars=max_chars)
+    fontes = [
+        FonteConsulta(
+            documento=c.document_filename,
+            pagina_inicio=c.page_start,
+            pagina_fim=c.page_end,
+            trecho=c.text_excerpt,
+        )
+        for c in citations
+    ]
+    return f"TRECHOS DO ACERVO:\n{contexto}\n--- FIM DOS TRECHOS ---", fontes
+
+
+def _montar_historico(historico: list[dict] | None) -> str:
+    """Transcrição das rodadas anteriores, só como contexto da conversa.
+
+    Entra no prompt do modelo, nunca na busca: a recuperação usa somente a
+    pergunta atual (FTS5), para não poluir a consulta com a conversa.
+    """
+    if not historico:
+        return ""
+    linhas: list[str] = []
+    for item in historico[-12:]:
+        if not isinstance(item, dict):
+            continue
+        papel = "Aluno" if item.get("papel") == "aluno" else "Professor"
+        texto = str(item.get("texto", "")).strip()[:600]
+        if texto:
+            linhas.append(f"{papel}: {texto}")
+    if not linhas:
+        return ""
+    return (
+        "CONVERSA ANTERIOR (apenas contexto da fala; não repita, não cite como fonte):\n"
+        + "\n".join(linhas)
+        + "\n\n"
+    )
+
+
+def _classificar_falha(erro: Exception) -> tuple[StatusConversa, str]:
+    """Distingue "nenhum provedor configurado" de falha de execução."""
+    texto = str(erro)
+    falhas = [f.strip() for f in texto.split(" | ") if f.strip()] or [texto]
+    sem_chave = [
+        f
+        for f in falhas
+        if "não configurada" in f or "não configurado" in f
+    ]
+
+    if len(sem_chave) == len(falhas):
+        return (
+            "sem_provedor",
+            "Nenhum provedor de IA está configurado. Adicione a chave em "
+            "`GEMINI_API_KEY` ou `FREELLM_API_KEY` no arquivo `.env` do projeto "
+            "e reinicie a interface.",
+        )
+    return (
+        "erro",
+        f"Não foi possível gerar a resposta agora: {texto}",
+    )
+
+
+def conversar(
+    db: Session,
+    pergunta: str,
+    *,
+    disciplina: str | None = None,
+    assunto: str | None = None,
+    edital_chave: str | None = None,
+    questao_id: int | None = None,
+    top_k: int = 5,
+    historico: list[dict] | None = None,
+    gateway_factory: Callable[[], ModelGateway] | None = None,
+) -> RespostaConversa:
+    """Tira uma dúvida com o Professor.
+
+    Consulta o Knowledge Engine, gera a resposta pelo Model Gateway e grava
+    o consumo em `llm_usage`. A sessão **não** é commitada aqui.
+    """
+    pergunta = (pergunta or "").strip()
+    if not pergunta:
+        return RespostaConversa(
+            pergunta="",
+            resposta="Escreva uma pergunta para começar.",
+            status="sem_documentos",
+            detalhe="pergunta vazia",
+        )
+
+    questao_texto = None
+    if questao_id is not None:
+        from athenai.questions.models import Question
+
+        questao = db.get(Question, questao_id)
+        if questao is not None:
+            questao_texto = (
+                f"[{questao.id}] {questao.disciplina} — {questao.assunto}: "
+                f"{questao.enunciado[:400]}"
+            )
+
+    try:
+        chunks = search_chunks(db, pergunta, limit=max(1, top_k))
+    except Exception as erro:  # banco sem tabela de FTS, consulta inválida
+        chunks = []
+        busca_falhou = f"A busca no acervo falhou: {erro}"
+    else:
+        busca_falhou = None
+
+    trechos, fontes = _montar_trechos(chunks)
+    if busca_falhou and not chunks:
+        trechos = f"{trechos}\n({busca_falhou})"
+    contexto = _montar_contexto(
+        disciplina=disciplina,
+        assunto=assunto,
+        edital_chave=edital_chave,
+        questao_texto=questao_texto,
+    )
+    sistema = PROMPT_TUTOR.format(
+        contexto=contexto + _montar_historico(historico),
+        trechos=trechos,
+    )
+
+    if gateway_factory is not None:
+        gateway = gateway_factory()
+    else:
+        gateway = ModelGateway(
+            provedores=criar_provedores_padrao(),
+            registrar_uso=lambda uso: gravar_llm_usage(db, uso),
+        )
+
+    try:
+        resposta = gateway.gerar(tarefa="professor", prompt=pergunta, sistema=sistema)
+    except (ErroIndisponibilidade, ErroProvedor, ErroGateway) as erro:
+        status, detalhe = _classificar_falha(erro)
+        return RespostaConversa(
+            pergunta=pergunta,
+            resposta=_mensagem_de_falha(status, detalhe),
+            status=status,
+            fontes=fontes,
+            consultou_documentos=bool(fontes),
+            detalhe=detalhe,
+        )
+
+    consultou = bool(fontes)
+    if not consultou:
+        # Aviso explícito: nenhuma fonte do acervo entrou na resposta.
+        texto = (
+            "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
+            "a resposta abaixo vem do modelo, sem citação de fonte.\n\n"
+            f"{resposta.texto}"
+        )
+        status: StatusConversa = "sem_documentos"
+    else:
+        texto = resposta.texto
+        status = "ok"
+
+    return RespostaConversa(
+        pergunta=pergunta,
+        resposta=texto,
+        status=status,
+        fontes=fontes,
+        consultou_documentos=consultou,
+        provedor=resposta.provedor,
+        modelo=resposta.modelo,
+        tokens=(resposta.tokens_entrada or 0) + (resposta.tokens_saida or 0),
+        latencia_ms=resposta.latencia_ms,
+    )
+
+
+def _mensagem_de_falha(status: StatusConversa, detalhe: str) -> str:
+    """Texto exibido ao aluno quando a geração não aconteceu."""
+    if status == "sem_provedor":
+        return (
+            "O Professor está sem provedor de IA configurado, então não posso "
+            "gerar uma resposta agora.\n\n"
+            f"{detalhe}"
+        )
+    return f"Não consegui responder agora.\n\n{detalhe}"
+
+
+def resposta_para_json(resposta: RespostaConversa) -> dict:
+    """Serialização usada pelo CLI (`--json`) e pela interface."""
+    return {
+        "pergunta": resposta.pergunta,
+        "resposta": resposta.resposta,
+        "status": resposta.status,
+        "consultou_documentos": resposta.consultou_documentos,
+        "detalhe": resposta.detalhe,
+        "provedor": resposta.provedor,
+        "modelo": resposta.modelo,
+        "tokens": resposta.tokens,
+        "latencia_ms": resposta.latencia_ms,
+        "fontes": [
+            {
+                "documento": f.documento,
+                "pagina_inicio": f.pagina_inicio,
+                "pagina_fim": f.pagina_fim,
+                "trecho": f.trecho,
+            }
+            for f in resposta.fontes
+        ],
+    }

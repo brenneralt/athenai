@@ -1,0 +1,307 @@
+"""Testes do serviço do Professor (`questions.teaching.chat`) — GEMINI 10.4, 12.
+
+Sem rede: provedores falsos e busca falsa. Cobre os quatro estados honestos
+(`ok`, `sem_documentos`, `sem_provedor`, `erro`), a citação de fontes só
+quando houve consulta, o histórico da conversa no prompt e o registro de uso
+em `llm_usage` (GEMINI 8).
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from athenai.core.database import Base, make_engine, make_session_factory
+from athenai.knowledge.search import SearchResult
+from athenai.llm.erros import ErroProvedor
+from athenai.llm.gateway import ModelGateway, Rota
+from athenai.llm.provedores import RespostaProvedor
+from athenai.questions.teaching import chat
+
+import athenai.core.models  # noqa: F401
+import athenai.profile.models  # noqa: F401
+import athenai.interview.models  # noqa: F401
+import athenai.contests.models  # noqa: F401
+import athenai.questions.models  # noqa: F401
+import athenai.questions.simulados  # noqa: F401
+import athenai.knowledge.models  # noqa: F401
+
+
+@pytest.fixture()
+def sessao(tmp_path):
+    engine = make_engine(tmp_path / "chat.db")
+    Base.metadata.create_all(engine)
+    yield make_session_factory(engine)
+    engine.dispose()
+
+
+class ProvedorOk:
+    """Devolve uma resposta fixa e grava o prompt/sistema recebidos."""
+
+    nome = "ok"
+
+    def __init__(self, texto: str = "Resposta do tutor.") -> None:
+        self.texto = texto
+        self.sistemas: list[str] = []
+
+    def gerar(self, *, modelo, prompt, sistema, timeout_s):
+        self.sistemas.append(sistema or "")
+        return RespostaProvedor(
+            texto=self.texto,
+            tokens_entrada=10,
+            tokens_saida=5,
+            latencia_ms=42,
+        )
+
+
+class ProvedorSemChave:
+    """Simula chave ausente — o gateway junta as falhas e levanta indisponibilidade."""
+
+    nome = "gemini"
+
+    def gerar(self, *, modelo, prompt, sistema, timeout_s):
+        raise ErroProvedor("GEMINI_API_KEY não configurada")
+
+
+class ProvedorQuebrado:
+    """Simula rede/endpoint morto."""
+
+    nome = "freellmapi"
+
+    def gerar(self, *, modelo, prompt, sistema, timeout_s):
+        raise ErroProvedor("falha de rede/timeout: connection refused")
+
+
+def _gateway(provedores, registrar_uso=None) -> ModelGateway:
+    return ModelGateway(
+        provedores=provedores,
+        rotas={"default": [Rota(p, "modelo-teste") for p in provedores]},
+        registrar_uso=registrar_uso,
+    )
+
+
+def _sem_documentos(monkeypatch):
+    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5: [])
+
+
+def _com_documentos(monkeypatch):
+    chunk = SearchResult(
+        chunk_id=1,
+        document_id=1,
+        document_filename="edital-ibge.pdf",
+        chunk_index=0,
+        page_start=3,
+        page_end=5,
+        snippet="O cargo de Recenseador...",
+        rank=1.0,
+        text_clean="O cargo de Recenseador requer ensino médio completo.",
+    )
+    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5: [chunk])
+
+
+# ===== Estados =====
+
+
+def test_pergunta_vazia_nao_chama_gateway(sessao):
+    with sessao() as db:
+        r = chat.conversar(
+            db, "   ", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+    assert r.status == "sem_documentos"
+    assert r.detalhe == "pergunta vazia"
+    assert r.consultou_documentos is False
+
+
+def test_sem_documentos_avisa_que_nada_foi_consultado(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db, "o que é concordância?", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+    assert r.status == "sem_documentos"
+    assert r.consultou_documentos is False
+    assert r.fontes == []
+    assert r.resposta.startswith("Nenhum documento do seu acervo foi recuperado")
+    assert r.provedor == "ok"
+    assert r.tokens == 15
+
+
+def test_com_documentos_responde_com_status_ok_e_fontes(sessao, monkeypatch):
+    _com_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db, "recenseador", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+    assert r.status == "ok"
+    assert r.consultou_documentos is True
+    assert len(r.fontes) == 1
+    assert r.fontes[0].documento == "edital-ibge.pdf"
+    assert r.fontes[0].pagina_inicio == 3
+    assert r.fontes[0].pagina_fim == 5
+    assert "Nenhum documento do seu acervo" not in r.resposta
+
+
+def test_sem_provedor_configurado_vira_estado_claro(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db,
+            "dúvida",
+            gateway_factory=lambda: _gateway({"gemini": ProvedorSemChave()}),
+        )
+    assert r.status == "sem_provedor"
+    assert ".env" in (r.detalhe or "")
+    assert "GEMINI_API_KEY" in r.resposta
+
+
+def test_falha_de_execucao_vira_estado_erro(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db,
+            "dúvida",
+            gateway_factory=lambda: _gateway({"freellmapi": ProvedorQuebrado()}),
+        )
+    assert r.status == "erro"
+    assert "Não foi possível gerar a resposta agora" in r.resposta
+    assert "connection refused" in r.detalhe
+
+
+# ===== Contexto, histórico e uso =====
+
+
+def test_contexto_de_disciplina_entra_no_prompt(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    provedor = ProvedorOk()
+    with sessao() as db:
+        chat.conversar(
+            db,
+            "dúvida",
+            disciplina="Português",
+            edital_chave="ibge-03-2026",
+            gateway_factory=lambda: _gateway({"ok": provedor}),
+        )
+    sistema = provedor.sistemas[0]
+    assert "Disciplina: Português" in sistema
+    assert "Concurso/edital: ibge-03-2026" in sistema
+    assert "nenhum documento recuperado" in sistema
+
+
+def test_historico_da_conversa_entra_no_prompt(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    provedor = ProvedorOk()
+    historico = [
+        {"papel": "aluno", "texto": "oi, professor"},
+        {"papel": "professor", "texto": "olá! como posso ajudar?"},
+    ]
+    with sessao() as db:
+        chat.conversar(
+            db,
+            "me explica concordância",
+            historico=historico,
+            gateway_factory=lambda: _gateway({"ok": provedor}),
+        )
+    sistema = provedor.sistemas[0]
+    assert "CONVERSA ANTERIOR" in sistema
+    assert "Aluno: oi, professor" in sistema
+    assert "Professor: olá! como posso ajudar?" in sistema
+
+
+def test_consumo_e_gravado_em_llm_usage(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    from athenai.llm.registro import gravar_llm_usage
+
+    from sqlalchemy import func
+
+    from athenai.core.models import LlmUsage
+
+    with sessao() as db:
+        chat.conversar(
+            db,
+            "dúvida",
+            gateway_factory=lambda: _gateway(
+                {"ok": ProvedorOk()}, registrar_uso=lambda uso: gravar_llm_usage(db, uso)
+            ),
+        )
+        db.commit()
+        total = db.query(func.count(LlmUsage.id)).scalar()
+    assert total == 1
+
+
+def test_resposta_para_json_serializa_para_a_gui(sessao, monkeypatch):
+    _com_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db, "recenseador", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+    dados = chat.resposta_para_json(r)
+    assert dados["status"] == "ok"
+    assert dados["consultou_documentos"] is True
+    assert dados["fontes"][0]["documento"] == "edital-ibge.pdf"
+    # serializável sem perda
+    assert json.loads(json.dumps(dados, ensure_ascii=False))["tokens"] == 15
+
+
+# ===== CLI: resumo e conversar =====
+
+
+def test_cmd_resumo_em_banco_vazio_devolve_json_honesto(tmp_path):
+    from athenai.cli import cmd_resumo
+
+    engine = make_engine(tmp_path / "resumo.db")
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
+
+    saida: list[str] = []
+    codigo = cmd_resumo(None, escrever=saida.append, Sessao=factory)
+    engine.dispose()
+
+    assert codigo == 0
+    dados = json.loads(saida[0])
+    assert dados["erros"] == []
+    assert dados["desempenho"]["taxa_acerto"] is None
+    assert dados["desempenho"]["avaliadas"] == 0
+    assert dados["simulados"]["total"] == 0
+    assert dados["conhecimento"]["documentos"] == 0
+    assert dados["revisoes"]["pendentes"] == 0
+    assert dados["evolucao"] == []
+    assert isinstance(dados["sistema"]["gemini_configurado"], bool)
+
+
+def test_cmd_professor_conversar_saida_json_e_exit_code(sessao, monkeypatch, capsys):
+    from athenai.cli import cmd_professor_conversar
+
+    _sem_documentos(monkeypatch)
+    args = SimpleNamespace(
+        pergunta="dúvida",
+        disciplina=None,
+        assunto=None,
+        edital=None,
+        questao=None,
+        top_k=5,
+        historico=None,
+        json=True,
+    )
+
+    # provedor ok → exit 0
+    original = chat.conversar
+
+    def com_gateway(db, pergunta, **kw):
+        kw["gateway_factory"] = lambda: _gateway({"ok": ProvedorOk()})
+        return original(db, pergunta, **kw)
+
+    monkeypatch.setattr(chat, "conversar", com_gateway)
+    codigo = cmd_professor_conversar(args, Sessao=sessao)
+    dados = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert codigo == 0
+    assert dados["status"] == "sem_documentos"
+    assert dados["consultou_documentos"] is False
+
+    # sem provedor → exit 3
+    def sem_provedor(db, pergunta, **kw):
+        kw["gateway_factory"] = lambda: _gateway({"gemini": ProvedorSemChave()})
+        return original(db, pergunta, **kw)
+
+    monkeypatch.setattr(chat, "conversar", sem_provedor)
+    codigo = cmd_professor_conversar(args, Sessao=sessao)
+    assert codigo == 3
