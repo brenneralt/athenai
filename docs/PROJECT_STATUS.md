@@ -276,3 +276,17 @@
 
 3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
 4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).
+
+## Roadmap complementar — Concursando e biblioteca de recursos (01/12/2026)
+
+**Estado:** documentação registrada; nenhuma integração nova foi implementada nesta atualização.
+
+1. **Adaptador Concursando:** corrigir a perda de campos no importador atual e preservar ID externo, alternativas, anulação, materiais e proveniência.
+2. **Sincronização unidirecional:** planejar leitura incremental do catálogo público Concursando → AthenAI, com versão/hash, validação, idempotência, transação e proteção dos registros de estudo locais.
+3. **Biblioteca compartilhada:** acompanhar a Etapa 2 do roadmap do Concursando (cadastro manual primeiro, depois relações muitos-para-muitos entre recursos, assuntos e questões).
+4. **Conhecimento local:** permitir que o AthenAI sincronize metadados e indexe somente documentos selecionados e autorizados no Knowledge Engine.
+5. **Agentes:** avaliar classificação assistida somente depois de existir fila manual de revisão e qualidade mensurável.
+6. **Telegram:** MTProto/full-history scan e ingestão de conversas para IA não estão aprovados; cumprir as condições oficiais de consentimento/contexto e direitos antes de qualquer avaliação futura.
+
+Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decisão vigente do ADR-003 (projetos separados e importação por arquivo) não foi alterada; a sincronização por URL exige revisão explícita do ADR antes de implementação.
+
