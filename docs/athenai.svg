@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="AthenAI">
+  <defs>
+    <linearGradient id="fundo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#fundo)"/>
+  <!-- capelo (mortarboard) -->
+  <path d="M64 34 20 56l44 22 44-22z" fill="#ffffff"/>
+  <path d="M36 66v16c0 6 13 12 28 12s28-6 28-12V66L64 80z" fill="#dbeafe"/>
+  <path d="M104 58v22" stroke="#ffffff" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <circle cx="104" cy="86" r="6" fill="#ffffff"/>
+</svg>

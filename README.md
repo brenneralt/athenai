@@ -97,6 +97,10 @@ uv run athenai gui --abrir
 
 # Porta/host customizados
 uv run athenai gui --host 0.0.0.0 --porta 9000
+
+# Atalho gráfico (menu e área de trabalho do Linux Mint)
+scripts/athenai-gui.sh          # sobe o servidor e abre o navegador
+# já instalado em ~/.local/share/applications/athenai-gui.desktop e ~/Desktop
 ```
 
 Páginas: **Dashboard** (resumo real via `athenai resumo`), **Professor** (chat real: pergunta → busca FTS5 no Knowledge Engine → resposta do Model Gateway, com fontes só quando o acervo foi consultado), **Simulados**, **Questões** (importar/responder/erro/revisão/desempenho/grafo/professor), **Planejamento**, **Conhecimento** (importar/buscar/perguntar) e **Configuração**.
