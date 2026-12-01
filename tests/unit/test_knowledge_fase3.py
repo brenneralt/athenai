@@ -18,6 +18,7 @@ from athenai.knowledge import (
     reindexar_fts,
     ErroDocumento,
 )
+from athenai.knowledge.search import consulta_relaxada
 from athenai.knowledge.models import Document, DocumentChunk, DocumentType, DocumentStatus, KnowledgeSource
 from athenai.knowledge.ingestion import extract_text_from_pdf, extract_text_from_txt, extract_text, chunk_text, clean_text
 from athenai.knowledge.models import DocumentType
@@ -322,6 +323,32 @@ def test_buscar_chunks_fts5(db_session_with_fts, temp_dir):
     # Busca por termo inexistente
     resultados = buscar_chunks(db_session_with_fts, "termo_inexistente_xyz")
     assert len(resultados) == 0
+
+
+def test_consulta_relaxada_recupera_o_que_o_and_perdeu(db_session_with_fts, temp_dir):
+    """Pergunta natural: AND implícito acha nada, a versão em OR acha."""
+    arquivo = temp_dir / "anexo.txt"
+    arquivo.write_text(
+        "Língua Portuguesa: interpretação de textos e concordância verbal.",
+        encoding="utf-8",
+    )
+    importar_documento(db_session_with_fts, arquivo)
+
+    pergunta = "O que diz sobre Língua Portuguesa e concordância?"
+    # AND exige todas as palavras ("diz" está entre elas) no mesmo chunk
+    assert buscar_chunks(db_session_with_fts, pergunta) == []
+
+    alternativa = consulta_relaxada(pergunta)
+    assert " OR " in alternativa
+    assert len(buscar_chunks(db_session_with_fts, alternativa)) > 0
+
+
+def test_consulta_relaxada_preserva_frase_e_termo_unico():
+    """Aspas e termo único não devem ser relaxados (o AND original já serve)."""
+    assert consulta_relaxada('"anexo iii"') == ""
+    assert consulta_relaxada("recenseador") == ""
+    assert consulta_relaxada("") == ""
+    assert consulta_relaxada("   ") == ""
 
 
 def test_buscar_chunks_com_filtros(db_session_with_fts, temp_dir):

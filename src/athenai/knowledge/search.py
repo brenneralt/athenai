@@ -198,6 +198,27 @@ def search_chunks_simple(
     return search_chunks(db, query, limit=limit)
 
 
+def consulta_relaxada(query: str, max_termos: int = 10) -> str:
+    """Consulta alternativa em OR para quando o AND implícito não achou nada.
+
+    `build_fts5_query` remove stopwords e pontuação e devolve os termos com
+    AND implícito — preciso para busca dirigida, mas frágil para pergunta
+    natural ("O que diz o conteúdo programático...?" exige que **todas** as
+    palavras estejam no mesmo chunk, e um verbo comum como "diz" zera o
+    resultado). Devolve os mesmos termos unidos por `OR`; string vazia quando
+    não há o que relaxar (frase entre aspas, operador explícito ou um único
+    termo), casos em que o AND original é a escolha correta.
+    """
+    natural = (query or "").strip()
+    if not natural or '"' in natural:
+        return ""
+
+    termos = build_fts5_query(natural).split()
+    if len(termos) < 2:
+        return ""
+    return " OR ".join(termos[:max_termos])
+
+
 def get_chunk_context(
     db: Session,
     chunk_id: int,

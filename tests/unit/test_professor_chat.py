@@ -141,6 +141,54 @@ def test_com_documentos_responde_com_status_ok_e_fontes(sessao, monkeypatch):
     assert "Nenhum documento do seu acervo" not in r.resposta
 
 
+def test_and_vazio_repete_a_busca_em_antes_de_desistir(sessao, monkeypatch):
+    """Pergunta natural: AND implícito não acha nada → segunda tentativa em OR."""
+    chunk = SearchResult(
+        chunk_id=7,
+        document_id=1,
+        document_filename="edital-ibge.pdf",
+        chunk_index=12,
+        page_start=137,
+        page_end=139,
+        snippet="Anexo III — Conteúdo programático...",
+        rank=2.0,
+        text_clean="Língua Portuguesa: interpretação e concordância.",
+    )
+    consultas: list[str] = []
+
+    def busca(db, q, limit=5):
+        consultas.append(q)
+        return [] if " OR " not in q else [chunk]
+
+    monkeypatch.setattr(chat, "search_chunks", busca)
+    with sessao() as db:
+        r = chat.conversar(
+            db,
+            "O que diz o conteúdo programático do edital?",
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+
+    assert len(consultas) == 2, "deve tentar a consulta relaxada depois do AND vazio"
+    assert " OR " in consultas[1]
+    assert r.status == "ok"
+    assert r.consultou_documentos is True
+    assert len(r.fontes) == 1
+    assert r.fontes[0].pagina_inicio == 137
+
+
+def test_frase_entre_aspas_nao_sofre_relaxamento(sessao, monkeypatch):
+    """Aspas pedem busca literal: uma única tentativa, sem fallback em OR."""
+    consultas: list[str] = []
+    monkeypatch.setattr(
+        chat, "search_chunks", lambda db, q, limit=5: consultas.append(q) or []
+    )
+    with sessao() as db:
+        chat.conversar(
+            db, '"anexo iii"', gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+    assert len(consultas) == 1
+
+
 def test_sem_provedor_configurado_vira_estado_claro(sessao, monkeypatch):
     _sem_documentos(monkeypatch)
     with sessao() as db:

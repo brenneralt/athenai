@@ -21,7 +21,7 @@ from typing import Callable, Literal
 from sqlalchemy.orm import Session
 
 from athenai.knowledge.qa import build_context
-from athenai.knowledge.search import search_chunks
+from athenai.knowledge.search import consulta_relaxada, search_chunks
 from athenai.llm.erros import ErroGateway, ErroIndisponibilidade, ErroProvedor
 from athenai.llm.gateway import ModelGateway
 from athenai.llm.provedores import criar_provedores_padrao
@@ -215,6 +215,12 @@ def conversar(
 
     try:
         chunks = search_chunks(db, pergunta, limit=max(1, top_k))
+        if not chunks:
+            # Pergunta natural raramente casa com AND implícito de todas as
+            # palavras — repete a busca em OR antes de desistir do acervo.
+            alternativa = consulta_relaxada(pergunta)
+            if alternativa:
+                chunks = search_chunks(db, alternativa, limit=max(1, top_k))
     except Exception as erro:  # banco sem tabela de FTS, consulta inválida
         chunks = []
         busca_falhou = f"A busca no acervo falhou: {erro}"
