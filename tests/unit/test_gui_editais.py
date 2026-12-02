@@ -52,7 +52,8 @@ def gui(tmp_path, monkeypatch):
     importlib.reload(m)
 
 
-def _falso_cli(monkeypatch, m, *, lista=None, detalhe=None, exit_code=0, saida=""):
+def _falso_cli(monkeypatch, m, *, lista=None, detalhe=None, revisao=None,
+               exit_code=0, saida=""):
     """Substitui o subprocesso do CLI por respostas fixas por subcomando."""
     chamadas: list[dict] = []
 
@@ -62,6 +63,15 @@ def _falso_cli(monkeypatch, m, *, lista=None, detalhe=None, exit_code=0, saida="
             corpo = json.dumps(lista or [], ensure_ascii=False)
         elif args[:2] == ["edital", "mostrar"]:
             corpo = json.dumps(detalhe, ensure_ascii=False) if detalhe else ""
+        elif args[:2] == ["edital", "revisar"]:
+            if "--listar" in args and "--json" in args:
+                corpo = json.dumps(revisao or {}, ensure_ascii=False)
+            elif "--confirmar" in args:
+                corpo = saida or f"Campo confirmado: {args}"
+            elif "--correcoes" in args:
+                corpo = saida or f"Correção aplicada: {args}"
+            else:
+                corpo = saida or "Revisão salva"
         elif args[:2] == ["edital", "importar"]:
             corpo = saida or "Importado: ibge-03-2026 v1"
         else:
@@ -304,3 +314,146 @@ def test_detalhe_inexistente_mostra_erro_honesto(gui, monkeypatch):
     resposta = cliente.get("/editais/nao-existe")
     assert resposta.status_code == 200
     assert "não foi possível ler este edital" in resposta.text
+
+
+# ===== Revisão (Fase C) =====
+
+REVISAO_FIXTURE = {
+    "chave": "ibge-03-2026",
+    "versao": 1,
+    "estado": "extraido",
+    "resolvidos": 0,
+    "total": 2,
+    "campos": [
+        {
+            "caminho": "edital.orgao",
+            "valor_modelo": "Instituto Brasileiro de Geografia e Estatística",
+            "valor_final": "Instituto Brasileiro de Geografia e Estatística",
+            "pagina": 1,
+            "trecho_original": "EDITAL N.º 03/2026",
+            "confianca": 0.95,
+            "estado": "pendente",
+        },
+        {
+            "caminho": "cargo[0].nome",
+            "valor_modelo": "Recenseador",
+            "valor_final": "Recenseador",
+            "pagina": 5,
+            "trecho_original": "CARGO 1: Recenseador",
+            "confianca": 0.97,
+            "estado": "pendente",
+        },
+    ],
+}
+
+
+def test_revisao_pagina_mostra_campos_e_progresso(gui, monkeypatch):
+    m, cliente, _ = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        revisao=REVISAO_FIXTURE,
+        detalhe={
+            "chave": "ibge-03-2026",
+            "versao": 1,
+            "identificacao": "IBGE — Recenseador 2026",
+            "extracao_estado": "extraido",
+            "escaneado": False,
+        },
+    )
+
+    html = cliente.get("/editais/ibge-03-2026/revisar").text
+    assert "Revisão dos campos críticos" in html
+    assert "IBGE — Recenseador 2026" in html
+    assert "edital.orgao" in html
+    assert "cargo[0].nome" in html
+    # o template exibe "{{ d.resolvidos }}/{{ d.total }}&nbsp;campo(s) revisado(s)"
+    import re as _re
+    m_progress = _re.search(r"<strong>.*?</strong>&nbsp;campo\(s\)", html, _re.S)
+    assert m_progress, f"linha de progresso não renderizada: {html[:2000]}"
+    assert "campo(s)" in m_progress.group(0)
+    assert "Recenseador" in html
+    assert "confirmar" in html and "Corrigir" in html
+
+
+def test_revisao_campo_confirmar_chama_cli_com_flag(gui, monkeypatch):
+    m, cliente, _ = gui
+    chamadas = _falso_cli(
+        monkeypatch,
+        m,
+        revisao=REVISAO_FIXTURE,
+        saida="Campo confirmado",
+    )
+
+    resposta = cliente.post(
+        "/editais/ibge-03-2026/revisar/campo",
+        data={"caminho": "edital.orgao", "acao": "confirmar"},
+    )
+    assert resposta.status_code == 200
+
+    revisar = [c for c in chamadas if c["args"][:2] == ["edital", "revisar"]]
+    assert len(revisar) == 2  # --confirmar + --listar --json para refrescar fragmento
+    assert "--confirmar" in revisar[0]["args"]
+    assert "edital.orgao" in revisar[0]["args"]
+    assert "--nao-interativo" in revisar[0]["args"]
+    assert "Campo confirmado" in resposta.text
+
+
+def test_revisao_campo_corrigir_chama_cli_com_json(gui, monkeypatch):
+    m, cliente, _ = gui
+    chamadas = _falso_cli(
+        monkeypatch,
+        m,
+        revisao=REVISAO_FIXTURE,
+        saida="Correção aplicada",
+    )
+
+    resposta = cliente.post(
+        "/editais/ibge-03-2026/revisar/campo",
+        data={"caminho": "edital.orgao", "acao": "corrigir", "valor": "IBGE Corrigido"},
+    )
+    assert resposta.status_code == 200
+
+    revisar = [c for c in chamadas if c["args"][:2] == ["edital", "revisar"]]
+    assert "--correcoes" in revisar[0]["args"]
+    assert "--nao-interativo" in revisar[0]["args"]
+    assert "\"edital.orgao\"" in revisar[0]["args"][revisar[0]["args"].index("--correcoes") + 1]
+    assert "Correção aplicada" in resposta.text
+
+
+def test_revisao_finalizar_chama_cli_com_finalizar(gui, monkeypatch):
+    m, cliente, _ = gui
+    chamadas = _falso_cli(
+        monkeypatch,
+        m,
+        revisao={**REVISAO_FIXTURE, "estado": "conferido"},
+        saida="Estado: conferido — 2/2 campo(s) revisado(s)",
+    )
+
+    resposta = cliente.post(
+        "/editais/ibge-03-2026/revisar/finalizar",
+    )
+    assert resposta.status_code == 200
+
+    revisar = [c for c in chamadas if c["args"][:2] == ["edital", "revisar"]]
+    assert "--finalizar" in revisar[0]["args"]
+    assert "--nao-interativo" in revisar[0]["args"]
+    assert "Estado: conferido" in resposta.text
+
+
+def test_revisao_erro_do_cli_aparece_como_erro(gui, monkeypatch):
+    m, cliente, _ = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        revisao=REVISAO_FIXTURE,
+        saida="Erro: campo crítico desconhecido",
+        exit_code=2,
+    )
+
+    resposta = cliente.post(
+        "/editais/ibge-03-2026/revisar/campo",
+        data={"caminho": "edital.inexistente", "acao": "confirmar"},
+    )
+    assert resposta.status_code == 200
+    assert "Erro" in resposta.text

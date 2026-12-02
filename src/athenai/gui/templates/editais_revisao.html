@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% set pagina = 'editais' %}
+{% block title %}Revisão — {{ rotulo|default(chave) }} - AthenAI{% endblock %}
+
+{% block topo %}
+<span class="chip"><i class="bi bi-clipboard-check"></i> Revisão — {{ rotulo|default(chave) }}</span>
+{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Revisão dos campos críticos</h1>
+        <p class="subtitulo">
+            {{ rotulo|default(chave) }} · chave <code>{{ chave }}</code> ·
+            evidência bruta do modelo preservada, correções ficam em overlay (GEMINI 9.2).
+        </p>
+    </div>
+    <div class="page-head-acoes">
+        <a class="btn btn-outline-secondary btn-sm" href="/editais/{{ chave }}">
+            <i class="bi bi-arrow-left"></i> Voltar ao edital
+        </a>
+    </div>
+</div>
+
+<section class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-list-check"></i> Campos críticos</h2>
+    {% include "_revisao_campos.html" %}
+</section>
+{% endblock %}

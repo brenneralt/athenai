@@ -1,0 +1,16 @@
+{
+  "historico": [
+    {
+      "data": "2026-11-29T00:13:42.600608",
+      "hash_sha256": "sem-pdf-ibge_03_2026_test",
+      "observacao": "Teste com extração v18",
+      "pdf": null
+    }
+  ],
+  "ultima": {
+    "data": "2026-11-29T00:13:42.600608",
+    "hash_sha256": "sem-pdf-ibge_03_2026_test",
+    "observacao": "Teste com extração v18",
+    "pdf": null
+  }
+}

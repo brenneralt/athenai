@@ -86,6 +86,18 @@
         </p>
         {% endif %}
 
+        {% if d.extracao_estado in ('extraido', 'conferido') %}
+        <a class="btn btn-outline-primary w-100" style="margin-top:var(--s-3)"
+           href="/editais/{{ d.chave }}/revisar">
+            <i class="bi bi-clipboard-check"></i>
+            {% if d.extracao_estado == 'extraido' %}
+            Revisar campos críticos
+            {% else %}
+            Ver revisão conferida
+            {% endif %}
+        </a>
+        {% endif %}
+
         {% if d.nome_original %}
         <p class="panel-sub" style="margin-top:var(--s-3);margin-bottom:0">
             Arquivo enviado: <strong>{{ d.nome_original }}</strong>

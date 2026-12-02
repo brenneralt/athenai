@@ -1,0 +1,248 @@
+{
+  "edital": {
+    "orgao": {
+      "valor": "Instituto Brasileiro de Geografia e Estatística (IBGE)",
+      "pagina": 1,
+      "trecho_original": "EDITAL N.º 03/2026",
+      "confianca": 0.95
+    },
+    "numero": {
+      "valor": "03",
+      "pagina": 1,
+      "trecho_original": "EDITAL N.º 03/2026",
+      "confianca": 0.95
+    },
+    "ano": {
+      "valor": 2026,
+      "pagina": 1,
+      "trecho_original": "03/2026",
+      "confianca": 0.95
+    },
+    "banca": {
+      "valor": null,
+      "pagina": null,
+      "trecho_original": null,
+      "confianca": null
+    },
+    "url_origem": {
+      "valor": null,
+      "pagina": null,
+      "trecho_original": null,
+      "confianca": null
+    },
+    "data_publicacao": {
+      "valor": "2026-03-06",
+      "pagina": 1,
+      "trecho_original": "Publicado no Diário Oficial da União",
+      "confianca": 0.8
+    },
+    "hash_do_arquivo": "7725f84437eae067e0f8b023656c08b47a79ed3b9a2eaba6e3d2a1bcc1c8a008",
+    "versao": 18
+  },
+  "cargo": [
+    {
+      "nome": {
+        "valor": "Recenseador",
+        "pagina": 5,
+        "trecho_original": "CARGO 1: Recenseador",
+        "confianca": 0.97
+      },
+      "escolaridade_exigida": {
+        "valor": "Ensino Médio",
+        "pagina": 7,
+        "trecho_original": "escolaridade exigida: Ensino Médio completo",
+        "confianca": 0.95
+      },
+      "formacao_especifica": {
+        "valor": null,
+        "pagina": null,
+        "trecho_original": null,
+        "confianca": null
+      },
+      "requisitos_adicionais": [
+        {
+          "valor": "Ser maior de 18 anos na data de inscrição",
+          "pagina": 7,
+          "trecho_original": "ter idade mínima de 18 anos completos",
+          "confianca": 0.9
+        },
+        {
+          "valor": "Registro profissional ativo no conselho quando exigido",
+          "pagina": 8,
+          "trecho_original": "possuir registro profissional ativo no conselho de classe",
+          "confianca": 0.85
+        }
+      ],
+      "remuneracao": {
+        "valor": "R$ 4.166,27",
+        "pagina": 6,
+        "trecho_original": "Remuneração: R$ 4.166,27",
+        "confianca": 0.93
+      },
+      "jornada": {
+        "valor": "40 horas semanais",
+        "pagina": 6,
+        "trecho_original": "jornada de trabalho de 40 horas semanais",
+        "confianca": 0.9
+      },
+      "localidade": {
+        "valor": "Ceará e Paraíba",
+        "pagina": 5,
+        "trecho_original": "áreas de atuação: CE e PB",
+        "confianca": 0.88
+      },
+      "vagas_ampla": {
+        "valor": 40,
+        "pagina": 4,
+        "trecho_original": "40 (quarenta) vagas na ampla concorrência",
+        "confianca": 0.96
+      },
+      "vagas_pcd": {
+        "valor": 4,
+        "pagina": 4,
+        "trecho_original": "4 (quatro) vagas para candidatos com deficiência",
+        "confianca": 0.96
+      },
+      "vagas_outras_reservas": {
+        "valor": null,
+        "pagina": null,
+        "trecho_original": null,
+        "confianca": null
+      },
+      "cadastro_reserva": {
+        "valor": "Sim, até 200% das vagas",
+        "pagina": 4,
+        "trecho_original": "formação de cadastro de reserva de até 200%",
+        "confianca": 0.9
+      },
+      "disciplinas": [
+        {
+          "nome": {
+            "valor": "Língua Portuguesa",
+            "pagina": 12,
+            "trecho_original": "LÍNGUA PORTUGUESA",
+            "confianca": 0.94
+          },
+          "quantidade_questoes": {
+            "valor": 8,
+            "pagina": 12,
+            "trecho_original": "8 questões",
+            "confianca": 0.9
+          },
+          "peso": {
+            "valor": 1.0,
+            "pagina": 12,
+            "trecho_original": "peso 1",
+            "confianca": 0.9
+          },
+          "conteudo_programatico": [
+            {
+              "valor": "Concordância verbal e nominal",
+              "pagina": 13,
+              "trecho_original": "concordância verbal e nominal",
+              "confianca": 0.87
+            }
+          ]
+        },
+        {
+          "nome": {
+            "valor": "Raciocínio Lógico",
+            "pagina": 12,
+            "trecho_original": "RACIOCÍNIO LÓGICO",
+            "confianca": 0.94
+          },
+          "quantidade_questoes": {
+            "valor": 8,
+            "pagina": 12,
+            "trecho_original": "8 questões",
+            "confianca": 0.9
+          },
+          "peso": {
+            "valor": 1.5,
+            "pagina": 12,
+            "trecho_original": "peso 1,5",
+            "confianca": 0.88
+          },
+          "conteudo_programatico": []
+        }
+      ]
+    }
+  ],
+  "datas": {
+    "inscricao_inicio": {
+      "valor": "2026-11-05",
+      "pagina": 3,
+      "trecho_original": "inscrições de 05 a 25 de novembro de 2026",
+      "confianca": 0.92
+    },
+    "inscricao_fim": {
+      "valor": "2026-11-25",
+      "pagina": 3,
+      "trecho_original": "inscrições de 05 a 25 de novembro de 2026",
+      "confianca": 0.92
+    },
+    "taxa": {
+      "valor": 90.0,
+      "pagina": 3,
+      "trecho_original": "taxa de inscrição de R$ 90,00",
+      "confianca": 0.9
+    },
+    "prova_objetiva": {
+      "valor": "2027-01-31",
+      "pagina": 3,
+      "trecho_original": "prova objetiva em 31 de janeiro de 2027",
+      "confianca": 0.95
+    },
+    "outras_etapas": [
+      {
+        "valor": "Prova discursiva em data a divulgar",
+        "pagina": 4,
+        "trecho_original": "prova discursiva em data a ser divulgada",
+        "confianca": 0.7
+      }
+    ]
+  },
+  "etapas": [
+    {
+      "tipo": {
+        "valor": "objetiva",
+        "pagina": 4,
+        "trecho_original": "prova objetiva",
+        "confianca": 0.95
+      },
+      "carater": {
+        "valor": "eliminatoria",
+        "pagina": 4,
+        "trecho_original": "prova objetiva eliminatoria",
+        "confianca": 0.9
+      },
+      "criterio_de_aprovacao": {
+        "valor": "Nota mínima de 70% da pontuação possível",
+        "pagina": 4,
+        "trecho_original": "nota mínima de 70%",
+        "confianca": 0.85
+      },
+      "pontuacao_minima": {
+        "valor": 70.0,
+        "pagina": 4,
+        "trecho_original": "70%",
+        "confianca": 0.85
+      }
+    }
+  ],
+  "criterios": {
+    "classificacao": {
+      "valor": "Ordem decrescente de nota na prova objetiva",
+      "pagina": 9,
+      "trecho_original": "classificação por ordem decrescente de nota",
+      "confianca": 0.9
+    },
+    "desempate": {
+      "valor": "Maior nota na prova objetiva, depois idade menor",
+      "pagina": 9,
+      "trecho_original": "critérios de desempate: nota da prova objetiva, depois idade",
+      "confianca": 0.88
+    }
+  },
+  "alertas": []
+}

@@ -42,6 +42,7 @@ storage/editais/*
 *.sqlite
 *.sqlite3
 *.db
+*.db2
 .cache/
 .pytest_cache/
 

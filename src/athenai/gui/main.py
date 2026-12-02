@@ -601,6 +601,78 @@ def editais_extrair(request: Request, chave: str):
     return HTMLResponse(content=corpo)
 
 
+def _campos_revisao(chave: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Campos críticos com estado (`athenai edital revisar --listar --json`)."""
+    result = run_cli(["edital", "revisar", chave, "--listar", "--json"])
+    saida = result["stdout"].strip()
+    if not saida:
+        return None, _texto(result)
+    try:
+        dados = json.loads(saida)
+    except json.JSONDecodeError:
+        return None, f"saída ilegível do CLI: {saida[:200]}"
+    return (dados if isinstance(dados, dict) else None), None
+
+
+def _contexto_revisao(
+    chave: str, aviso: tuple[str, str] | None = None
+) -> dict[str, Any]:
+    """Contexto do fragmento de revisão: dados reais + aviso opcional."""
+    dados, erro = _campos_revisao(chave)
+    contexto: dict[str, Any] = {"chave": chave, "dados": dados, "aviso": aviso}
+    if erro:
+        contexto["erro"] = erro
+    return contexto
+
+
+@app.get("/editais/{chave}/revisar", response_class=HTMLResponse)
+async def editais_revisao_page(request: Request, chave: str):
+    """Revisão humana lado a lado — a interface só apresenta; o CLI decide."""
+    detalhe, _ = _detalhe_editais(chave)
+    contexto = _contexto_revisao(chave)
+    contexto["rotulo"] = _rotulo_edital(detalhe) if detalhe else chave
+    return templates.TemplateResponse(request, "editais_revisao.html", contexto)
+
+
+@app.post("/editais/{chave}/revisar/campo")
+def editais_revisao_campo(
+    request: Request,
+    chave: str,
+    caminho: str = Form(...),
+    acao: str = Form(...),
+    valor: str = Form(""),
+):
+    """Confirma ou corrige um campo crítico (CLI é a fonte de verdade)."""
+    if acao == "confirmar":
+        args = ["edital", "revisar", chave, "--confirmar", caminho, "--nao-interativo"]
+    elif acao == "corrigir":
+        correcao = json.dumps({caminho: valor}, ensure_ascii=False)
+        args = ["edital", "revisar", chave, "--correcoes", correcao, "--nao-interativo"]
+    else:
+        return templates.TemplateResponse(
+            request,
+            "_revisao_campos.html",
+            _contexto_revisao(chave, ("erro", f"Ação desconhecida: {acao}")),
+        )
+    result = run_cli(args)
+    texto = _texto(result)
+    aviso = ("ok", texto) if result["success"] else ("erro", texto)
+    return templates.TemplateResponse(
+        request, "_revisao_campos.html", _contexto_revisao(chave, aviso)
+    )
+
+
+@app.post("/editais/{chave}/revisar/finalizar")
+def editais_revisao_finalizar(request: Request, chave: str):
+    """Materializa Position/Requirement só com revisão completa (GEMINI 9.2)."""
+    result = run_cli(["edital", "revisar", chave, "--finalizar", "--nao-interativo"])
+    texto = _texto(result)
+    aviso = ("ok", texto) if result["success"] else ("erro", texto)
+    return templates.TemplateResponse(
+        request, "_revisao_campos.html", _contexto_revisao(chave, aviso)
+    )
+
+
 # ===== Config =====
 
 @app.get("/config", response_class=HTMLResponse)

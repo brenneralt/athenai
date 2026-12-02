@@ -1,0 +1,28 @@
+{
+  "historico": [
+    {
+      "data": "2026-11-28T08:31:36.671140",
+      "hash_sha256": "sem-pdf-ibge_03_2026",
+      "observacao": "Edital base para comparação",
+      "pdf": null
+    },
+    {
+      "data": "2026-11-28T08:31:44.205951",
+      "hash_sha256": "sem-pdf-ibge_03_2026",
+      "observacao": "Edital base para comparação",
+      "pdf": null
+    },
+    {
+      "data": "2026-11-29T00:13:06.537079",
+      "hash_sha256": "sem-pdf-ibge_03_2026",
+      "observacao": "Edital IBGE Recenseador 2026",
+      "pdf": null
+    }
+  ],
+  "ultima": {
+    "data": "2026-11-29T00:13:06.537079",
+    "hash_sha256": "sem-pdf-ibge_03_2026",
+    "observacao": "Edital IBGE Recenseador 2026",
+    "pdf": null
+  }
+}

@@ -1,0 +1,128 @@
+{# Fragmento da revisão humana campo a campo (Fase C — ADR-006).
+   Raiz com id fixo: o HTMX troca #revisao-campos por outerHTML após cada ação. #}
+<div id="revisao-campos">
+    {% if aviso %}
+    <div class="saida-status {{ aviso[0] }}">{{ aviso[1] }}</div>
+    {% endif %}
+
+    {% if erro %}
+    <div class="saida-status erro">não foi possível ler a revisão</div>
+    <pre class="saida">{{ erro }}</pre>
+    {% elif dados %}
+    {% set d = dados %}
+
+    <div style="display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center;
+                margin-bottom:var(--s-3)">
+        <span class="chip chip-acc"><i class="bi bi-clipboard-check"></i>
+            <strong>{{ d.resolvidos }}/{{ d.total }}</strong>&nbsp;campo(s) revisado(s)
+        </span>
+        {% if d.estado == 'conferido' %}
+        <span class="chip chip-ok"><i class="bi bi-check2-circle"></i> extração conferida</span>
+        {% elif d.estado == 'extraido' %}
+        <span class="chip chip-warn"><i class="bi bi-eye"></i> revisão em andamento</span>
+        {% else %}
+        <span class="chip chip-warn"><i class="bi bi-hourglass-split"></i> extração {{ d.estado }}</span>
+        {% endif %}
+    </div>
+
+    {% if d.estado == 'conferido' %}
+    <p class="panel-sub">Revisão concluída — os campos abaixo já foram materializados
+        em Position/Requirement. Evidência bruta do modelo preservada.</p>
+    {% elif d.estado == 'extraido' %}
+    <p class="panel-sub">
+        Confirme o valor do modelo ou corrija com o texto do edital.
+        Até a finalização, <strong>nada</strong> alimenta elegibilidade, trilhas nem comparações.
+    </p>
+    {% else %}
+    <p class="panel-sub">
+        Extração ainda em estado <code>{{ d.estado }}</code>: extraia o PDF antes de revisar.
+        <a href="/editais/{{ chave }}">Voltar ao edital</a>
+    </p>
+    {% endif %}
+
+    {% for c in d.campos %}
+    <article class="panel" style="padding:var(--s-3);margin-bottom:var(--s-3)">
+        <div style="display:flex;justify-content:space-between;gap:var(--s-2);
+                    align-items:flex-start;flex-wrap:wrap">
+            <code style="font-weight:600">{{ c.caminho }}</code>
+            <span class="chip {{ 'chip-ok' if c.estado == 'confirmado' else ('chip-acc' if c.estado == 'corrigido' else 'chip-warn') }}">
+                {% if c.estado == 'confirmado' %}<i class="bi bi-check2"></i>
+                {% elif c.estado == 'corrigido' %}<i class="bi bi-pencil"></i>
+                {% else %}<i class="bi bi-hourglass-split"></i>{% endif %}
+                {{ c.estado }}
+            </span>
+        </div>
+
+        <div style="margin-top:var(--s-2)">
+            {% if c.valor_final is not none %}
+            <strong>{{ c.valor_final }}</strong>
+            {% else %}
+            <span class="panel-sub">(ausente no edital)</span>
+            {% endif %}
+            {% if c.estado == 'corrigido' %}
+            <span class="panel-sub"> · modelo: <s>{{ c.valor_modelo }}</s></span>
+            {% endif %}
+        </div>
+
+        <div class="panel-sub" style="margin-top:var(--s-1)">
+            {% if c.pagina %}página {{ c.pagina }} · {% endif %}
+            confiança {{ ((c.confianca or 0) * 100)|round|int }}%
+        </div>
+
+        {% if c.trecho_original %}
+        <blockquote class="panel-sub" style="margin:var(--s-2) 0 0;
+                      border-left:3px solid var(--borda);padding-left:var(--s-2)">
+            “{{ c.trecho_original }}”
+        </blockquote>
+        {% endif %}
+
+        {% if c.estado == 'pendente' and d.estado == 'extraido' %}
+        <div style="display:flex;gap:var(--s-2);flex-wrap:wrap;margin-top:var(--s-3)">
+            <form hx-post="/editais/{{ chave }}/revisar/campo"
+                  hx-target="#revisao-campos" hx-swap="outerHTML"
+                  style="display:flex;gap:var(--s-2);align-items:center;margin:0">
+                <input type="hidden" name="caminho" value="{{ c.caminho }}">
+                <input type="hidden" name="acao" value="confirmar">
+                <button class="btn btn-sm btn-outline-primary" type="submit">
+                    <i class="bi bi-check2"></i> Confirmar
+                </button>
+            </form>
+            <form hx-post="/editais/{{ chave }}/revisar/campo"
+                  hx-target="#revisao-campos" hx-swap="outerHTML"
+                  style="display:flex;gap:var(--s-2);align-items:center;margin:0;flex:1;min-width:16rem">
+                <input type="hidden" name="caminho" value="{{ c.caminho }}">
+                <input type="hidden" name="acao" value="corrigir">
+                <input type="text" name="valor" class="w-100"
+                       placeholder="novo valor conforme o edital"
+                       value="{{ c.valor_final if c.valor_final is not none else '' }}">
+                <button class="btn btn-sm btn-primary" type="submit">
+                    <i class="bi bi-pencil"></i> Corrigir
+                </button>
+            </form>
+        </div>
+        {% endif %}
+    </article>
+    {% else %}
+    <p class="panel-sub">nenhum campo crítico retornado pela extração</p>
+    {% endfor %}
+
+    {% if d.estado == 'extraido' %}
+    {% if d.total > 0 and d.resolvidos == d.total %}
+    <form hx-post="/editais/{{ chave }}/revisar/finalizar"
+          hx-target="#revisao-campos" hx-swap="outerHTML">
+        <button class="btn btn-primary w-100" type="submit">
+            <i class="bi bi-rocket-takeoff"></i> Finalizar revisão e materializar
+        </button>
+    </form>
+    {% else %}
+    <p class="panel-sub" style="margin-bottom:0">
+        {{ d.total - d.resolvidos }} campo(s) ainda pendente(s) — a finalização só
+        aparece quando todos forem revisados (nada é materializado pela metade).
+    </p>
+    {% endif %}
+    {% endif %}
+
+    {% else %}
+    <p class="panel-sub" style="margin-bottom:0">sem dados de revisão</p>
+    {% endif %}
+</div>

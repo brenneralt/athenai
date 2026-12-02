@@ -475,8 +475,9 @@ def cmd_edital_extrair(
             # via gateway (precisa de configuração/provedor)
             from athenai.contests.analisador import extrair_edital
             from athenai.llm.gateway import ModelGateway
+            from athenai.llm.provedores import criar_provedores_padrao
             try:
-                gateway = ModelGateway()  # usa rotas/provedores do .env
+                gateway = ModelGateway(provedores=criar_provedores_padrao())
                 extracao, resposta = extrair_edital(gateway, ev)
             except Exception as erro:  # noqa: BLE001 - provedor ausente/queda é estado
                 escrever(f"Erro na extração: {erro}")
