@@ -218,6 +218,10 @@ class NoticeVersion(Base):
     texto_por_pagina: Mapped[list] = mapped_column(JSON)  # [{pagina, texto}]
     extracao: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Apêndice B
     correcoes: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # overlay 9.2
+    # Estado da revisão humana por campo crítico: {caminho: "confirmado" |
+    # "corrigido"} (ADR-006). Sem ele a interface não mostra progresso nem a
+    # materialização sabe se a revisão aconteceu; `extracao` continua intacta.
+    revisoes: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
     extracao_estado: Mapped[str] = mapped_column(String(20), default="pendente")
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(

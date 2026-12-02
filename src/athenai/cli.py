@@ -498,6 +498,142 @@ def cmd_edital_extrair(
     return 0
 
 
+def _dados_campos(ev, campos: list[dict]) -> list[dict]:
+    """Campos críticos com estado de revisão e valor final (modelo + overlay)."""
+    return [
+        {
+            "caminho": campo["caminho"],
+            "valor_modelo": campo["valor_modelo"],
+            "valor_final": mod_revisao.obter_valor_final(
+                ev.extracao or {}, ev.correcoes, campo["caminho"]
+            ),
+            "pagina": campo["pagina"],
+            "trecho_original": campo["trecho_original"],
+            "confianca": campo["confianca"],
+            "estado": mod_revisao.estado_campo(ev, campo["caminho"]),
+        }
+        for campo in campos
+    ]
+
+
+def _revisar_automatico(
+    db,
+    ev,
+    *,
+    listar: bool,
+    como_json: bool,
+    confirmar: list[str],
+    correcoes_txt: str | None,
+    confirmar_todos: bool,
+    finalizar: bool,
+    escrever: Callable[[str], None],
+) -> int:
+    """Modo não-interativo da revisão (interface e automação — ADR-006)."""
+    from athenai.contests.analisador import ExtracaoEdital
+
+    if ev.extracao:
+        extracao = ExtracaoEdital.model_validate(ev.extracao)
+        campos = mod_revisao.mostrar_lado_a_lado(extracao)
+    else:
+        campos = []
+    resolvidos = sum(
+        1
+        for campo in campos
+        if mod_revisao.estado_campo(ev, campo["caminho"]) != mod_revisao.ESTADO_PENDENTE
+    )
+    total = len(campos)
+
+    if listar:
+        if como_json:
+            escrever(
+                json.dumps(
+                    {
+                        "chave": ev.chave,
+                        "versao": ev.versao,
+                        "estado": ev.extracao_estado,
+                        "resolvidos": resolvidos,
+                        "total": total,
+                        "campos": _dados_campos(ev, campos),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        escrever(f"Revisão de {ev.chave} v{ev.versao} — estado: {ev.extracao_estado}")
+        escrever(f"Progresso: {resolvidos}/{total} campo(s) conferido(s)")
+        for i, campo in enumerate(_dados_campos(ev, campos), 1):
+            escrever(f"[{i}/{total}] {campo['caminho']} — {campo['estado']}")
+        return 0
+
+    if ev.extracao_estado != "extraido":
+        escrever(
+            f"Erro: edital deve estar em estado 'extraido' (atual: {ev.extracao_estado})"
+        )
+        return 2
+    if not campos:
+        escrever("Erro: sem campos críticos para revisar (extração ausente)")
+        return 2
+
+    conhecidos = {campo["caminho"] for campo in campos}
+
+    for caminho in confirmar:
+        if caminho not in conhecidos:
+            escrever(f"Erro: campo crítico desconhecido: {caminho}")
+            return 2
+        mod_revisao.confirmar_campo(ev, caminho)
+
+    if correcoes_txt:
+        try:
+            mapa = json.loads(correcoes_txt)
+        except ValueError as erro:
+            escrever(f"Erro: --correcoes precisa ser JSON válido: {erro}")
+            return 2
+        if not isinstance(mapa, dict):
+            escrever("Erro: --correcoes deve ser um objeto {caminho: valor}")
+            return 2
+        originais = {campo["caminho"]: campo["valor_modelo"] for campo in campos}
+        for caminho, valor in mapa.items():
+            if caminho not in originais:
+                escrever(f"Erro: campo crítico desconhecido: {caminho}")
+                return 2
+            try:
+                valor_final = mod_revisao.normalizar_correcao(originais[caminho], valor)
+            except mod_revisao.ErroCorrecao as erro:
+                escrever(f"Erro em {caminho}: {erro}")
+                return 2
+            mod_revisao.aplicar_correcao(ev, caminho, valor_final)
+
+    if confirmar_todos:
+        for campo in campos:
+            if (
+                mod_revisao.estado_campo(ev, campo["caminho"])
+                == mod_revisao.ESTADO_PENDENTE
+            ):
+                mod_revisao.confirmar_campo(ev, campo["caminho"])
+
+    if finalizar:
+        try:
+            mod_revisao.finalizar_revisao(db, ev)
+        except mod_revisao.RevisaoIncompleta as erro:
+            db.commit()  # preserva o que já foi revisado nesta rodada
+            escrever(f"Erro: {erro}")
+            escrever("Nada foi materializado; revise os campos pendentes antes.")
+            return 2
+        db.commit()
+        resolvidos, total = mod_revisao.progresso_revisao(ev)
+        escrever(f"✓ Estado: conferido — {resolvidos}/{total} campo(s) revisado(s).")
+        escrever("Position/Requirement materializados.")
+        return 0
+
+    db.commit()
+    resolvidos, total = mod_revisao.progresso_revisao(ev)
+    escrever(
+        f"Revisão salva — progresso: {resolvidos}/{total} campo(s) conferido(s) "
+        f"(estado ainda '{ev.extracao_estado}')."
+    )
+    return 0
+
+
 def cmd_edital_revisar(
     args,
     ler: Callable[[str], str] = input,
@@ -505,13 +641,44 @@ def cmd_edital_revisar(
     *,
     Sessao=None,
 ) -> int:
-    """Revisão humana lado a lado dos campos críticos."""
+    """Revisão humana lado a lado dos campos críticos (GEMINI 9.2).
+
+    Sem flags: modo interativo no terminal (inalterado). Com qualquer flag
+    (`--listar`, `--confirmar`, `--correcoes`, `--confirmar-todos`,
+    `--finalizar`): modo não-interativo, usado pela interface (ADR-006).
+    """
     Sessao = Sessao or _abrir_db()
+    listar = bool(getattr(args, "listar", False) or getattr(args, "json", False))
+    confirmar = list(getattr(args, "confirmar", None) or [])
+    correcoes_txt = getattr(args, "correcoes", None)
+    confirmar_todos = bool(getattr(args, "confirmar_todos", False))
+    finalizar = bool(getattr(args, "finalizar", False))
+    # `--finalizar` sozinho continua pedindo confirmação no terminal; a
+    # interface manda `--nao-interativo` junto (ADR-006).
+    nao_interativo = bool(getattr(args, "nao_interativo", False))
+    automatico = any(
+        [listar, confirmar, correcoes_txt, confirmar_todos, nao_interativo]
+    )
+
     with Sessao() as db:
-        ev = mod_edital.buscar_edital(db, args.chave, versao=args.versao)
+        ev = mod_edital.buscar_edital(db, args.chave, versao=getattr(args, "versao", None))
         if ev is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
+
+        if automatico:
+            return _revisar_automatico(
+                db,
+                ev,
+                listar=listar,
+                como_json=bool(getattr(args, "json", False)),
+                confirmar=confirmar,
+                correcoes_txt=correcoes_txt,
+                confirmar_todos=confirmar_todos,
+                finalizar=finalizar,
+                escrever=escrever,
+            )
+
         if ev.extracao_estado != "extraido":
             escrever(f"Erro: edital deve estar em estado 'extraido' (atual: {ev.extracao_estado})")
             return 2
@@ -553,8 +720,13 @@ def cmd_edital_revisar(
                 # confirmar
                 mod_revisao.confirmar_campo(ev, caminho)
             else:
-                # corrigir
-                mod_revisao.aplicar_correcao(ev, caminho, resp)
+                # corrigir — converte para o tipo original quando dá (4.3)
+                try:
+                    valor_final = mod_revisao.normalizar_correcao(valor, resp)
+                except mod_revisao.ErroCorrecao as erro:
+                    escrever(f"  ✗ {erro}")
+                    continue
+                mod_revisao.aplicar_correcao(ev, caminho, valor_final)
                 corrigidos += 1
                 escrever(f"  ✓ corrigido para: {resp}")
 
@@ -563,7 +735,13 @@ def cmd_edital_revisar(
         if args.finalizar or corrigidos > 0:
             escrever("Finalizar e materializar Position/Requirement? (sim/não)")
             if ler("> ").strip().lower() in {"sim", "s"}:
-                mod_revisao.finalizar_revisao(db, ev)
+                try:
+                    mod_revisao.finalizar_revisao(db, ev)
+                except mod_revisao.RevisaoIncompleta as erro:
+                    db.commit()  # preserva o que já foi revisado
+                    escrever(f"Erro: {erro}")
+                    escrever("Nada foi materializado; revise os campos pendentes.")
+                    return 2
                 db.commit()
                 escrever("✓ Estado: conferido — Position/Requirement materializados.")
         else:
@@ -965,7 +1143,16 @@ def main(argv: list[str] | None = None) -> int:
     rev = sub_ed.add_parser("revisar", help="revisão humana lado a lado dos campos críticos")
     rev.add_argument("chave")
     rev.add_argument("--versao", type=int, default=None)
-    rev.add_argument("--finalizar", action="store_true", help="materializar Position/Requirement ao final")
+    rev.add_argument("--finalizar", action="store_true", help="materializar Position/Requirement ao final (exige revisão completa)")
+    rev.add_argument("--listar", action="store_true", help="lista os campos críticos com estado e progresso")
+    rev.add_argument("--json", action="store_true", help="saída estruturada (use com --listar)")
+    rev.add_argument("--confirmar", nargs="+", metavar="CAMPO", default=None,
+                     help="confirma campo(s) pelo caminho JSON (ex.: edital.orgao)")
+    rev.add_argument("--correcoes", default=None, metavar="JSON",
+                     help='aplica correções: {"edital.orgao": "IBGE"}')
+    rev.add_argument("--confirmar-todos", action="store_true", help="confirma todos os campos pendentes")
+    rev.add_argument("--nao-interativo", action="store_true",
+                     help="não faça perguntas (modo interface/automação)")
 
     # Elegibilidade (GEMINI 9.4)
     eleg = sub.add_parser("elegibilidade", help="avaliar elegibilidade para um edital (9.4)")

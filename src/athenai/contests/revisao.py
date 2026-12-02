@@ -17,6 +17,7 @@ Regras (9.2):
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -68,6 +69,23 @@ CAMPOS_CRITICOS = [
     "criterios.classificacao",
     "criterios.desempate",
 ]
+
+# Estados de um campo crítico na revisão humana (overlay `revisoes`, ADR-006)
+ESTADO_PENDENTE = "pendente"
+ESTADO_CONFIRMADO = "confirmado"
+ESTADO_CORRIGIDO = "corrigido"
+
+
+class RevisaoIncompleta(Exception):
+    """Finalização bloqueada: ainda há campo crítico pendente de revisão."""
+
+    def __init__(self, pendentes: int, total: int):
+        super().__init__(
+            f"revisão incompleta: {pendentes} de {total} campo(s) crítico(s) "
+            "pendente(s) — confirme ou corrija antes de finalizar"
+        )
+        self.pendentes = pendentes
+        self.total = total
 
 
 def _get_valor(extracao: dict, caminho: str, *, indice: int | None = None) -> Any:
@@ -217,22 +235,106 @@ def _info_campo(dados: dict, caminho: str) -> dict:
 def aplicar_correcao(
     edital: NoticeVersion, caminho: str, valor_corrigido: Any
 ) -> NoticeVersion:
-    """Registra uma correção no overlay `correcoes` (não altera `extracao`)."""
-    if edital.correcoes is None:
-        edital.correcoes = {}
-    edital.correcoes[caminho] = valor_corrigido
+    """Registra uma correção no overlay `correcoes` (não altera `extracao`).
+
+    A revisão do campo passa a contar como `corrigido` em `revisoes`.
+    """
+    # Reatribui os overlays em vez de mutar o dict antigo: o SQLAlchemy só
+    # detecta mudança de JSON quando o atributo é trocado — mutação no lugar
+    # ficaria visível na sessão mas nunca seria gravada.
+    correcoes = dict(edital.correcoes or {})
+    correcoes[caminho] = valor_corrigido
+    edital.correcoes = correcoes
+
+    revisoes = dict(edital.revisoes or {})
+    revisoes[caminho] = ESTADO_CORRIGIDO
+    edital.revisoes = revisoes
     return edital
 
 
 def confirmar_campo(edital: NoticeVersion, caminho: str) -> NoticeVersion:
     """Marca campo como confirmado (valor do modelo vira 'declarado e conferido').
-    
-    Na prática, só registra a ausência de correção; a origem é inferida na materialização.
+
+    A confirmação fica em `revisoes` para a interface mostrar o progresso e a
+    materialização exigir a revisão completa (ADR-006). Correção anterior
+    permanece: `corrigido` vence `confirmado`.
     """
-    # Nada a fazer no overlay — confirmar significa "não corrigir"
-    # A materialização vê: se há correção -> "declarado e conferido (corrigido)",
-    # senão -> "declarado e conferido (modelo)"
+    revisoes = dict(edital.revisoes or {})
+    if revisoes.get(caminho) != ESTADO_CORRIGIDO:
+        revisoes[caminho] = ESTADO_CONFIRMADO
+        edital.revisoes = revisoes  # reatribuição: SQLAlchemy grava o JSON
     return edital
+
+
+def estado_campo(edital: NoticeVersion, caminho: str) -> str:
+    """Estado de um campo crítico: 'corrigido' | 'confirmado' | 'pendente'."""
+    revisoes = edital.revisoes or {}
+    estado = revisoes.get(caminho)
+    return estado if estado in (ESTADO_CONFIRMADO, ESTADO_CORRIGIDO) else ESTADO_PENDENTE
+
+
+class ErroCorrecao(Exception):
+    """Correção recusada (valor incompatível com o tipo original)."""
+
+
+def normalizar_correcao(valor_modelo: Any, valor_novo: Any) -> Any:
+    """Converte a correção para o tipo do valor original — só quando dá para converter.
+
+    Regra em código (4.3), nunca no modelo:
+    - original numérico: texto numérico vira número; texto que não converte
+      é recusado (não vira "40" string dentro de um campo inteiro);
+    - original lista: JSON entre `[` `]` é interpretado; texto com quebras de
+      linha vira lista de itens (é como a interface mostra);
+    - original texto ou ausente: mantém o texto digitado, sem adivinhar tipo.
+    """
+    if not isinstance(valor_novo, str):
+        return valor_novo
+
+    texto = valor_novo.strip()
+    if isinstance(valor_modelo, bool):
+        baixo = texto.lower()
+        if baixo in ("true", "false"):
+            return baixo == "true"
+        return texto
+    if isinstance(valor_modelo, (int, float)):
+        try:
+            return float(texto) if isinstance(valor_modelo, float) else int(texto)
+        except ValueError as erro:
+            raise ErroCorrecao(
+                f"valor numérico esperado para este campo, recebido: {texto!r}"
+            ) from erro
+    if isinstance(valor_modelo, list):
+        if texto[:1] in "[{":
+            try:
+                carregado = json.loads(texto)
+            except ValueError as erro:
+                raise ErroCorrecao(
+                    f"lista inválida em JSON: {texto[:60]!r}"
+                ) from erro
+            if not isinstance(carregado, list):
+                raise ErroCorrecao("esperava uma lista JSON")
+            return carregado
+        return [linha.strip() for linha in texto.splitlines() if linha.strip()]
+    return valor_novo.strip() if valor_novo.strip() else valor_novo
+
+
+def progresso_revisao(
+    edital: NoticeVersion, extracao: ExtracaoEdital | dict | None = None
+) -> tuple[int, int]:
+    """(resolvidos, total) dos campos críticos — contagem real, nunca estimativa."""
+    if extracao is None:
+        bruto = edital.extracao
+        if not bruto:
+            return 0, 0
+        extracao = ExtracaoEdital.model_validate(bruto)
+    elif not isinstance(extracao, ExtracaoEdital):
+        extracao = ExtracaoEdital.model_validate(extracao)
+
+    campos = iterar_campos_criticos(extracao)
+    resolvidos = sum(
+        1 for campo in campos if estado_campo(edital, campo["caminho"]) != ESTADO_PENDENTE
+    )
+    return resolvidos, len(campos)
 
 
 def obter_valor_final(extracao: dict, correcoes: dict | None, caminho: str) -> Any:
@@ -249,7 +351,10 @@ def obter_valor_final(extracao: dict, correcoes: dict | None, caminho: str) -> A
     obj = _get_valor(extracao, caminho)
     if obj is None:
         return None
-    return obj.get("valor")
+    if isinstance(obj, dict):
+        return obj.get("valor")
+    # Lista (ex.: itens já expandidos) ou escalar: o valor É o objeto.
+    return obj
 
 
 def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]:
@@ -443,9 +548,18 @@ def _materializar_requirements_cargo(
 
 
 def finalizar_revisao(db: Session, edital: NoticeVersion) -> NoticeVersion:
-    """Finaliza a revisão: estado -> 'conferido', materializa Position/Requirement."""
+    """Finaliza a revisão: estado -> 'conferido', materializa Position/Requirement.
+
+    Só finaliza com TODOS os campos críticos revisados (GEMINI 9.2: revisão
+    humana obrigatória antes de alimentar elegibilidade e ranking). O estado
+    bruto do modelo nunca é alterado.
+    """
     if edital.extracao_estado != "extraido":
         raise ValueError(f"finalizar_revisao: estado atual '{edital.extracao_estado}' não é 'extraido'")
+
+    resolvidos, total = progresso_revisao(edital)
+    if resolvidos < total:
+        raise RevisaoIncompleta(total - resolvidos, total)
 
     edital.extracao_estado = "conferido"
     materializar_positions(db, edital)
