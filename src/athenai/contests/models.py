@@ -39,6 +39,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -97,6 +98,25 @@ ORIGEM_CONFERIDO = "declarado e conferido"
 # estados de revisão por linha materializada
 ESTADOS_REVISAO: tuple[str, ...] = ("confirmado", "corrigido")
 EstadoRevisao = Literal["confirmado", "corrigido"]
+
+# --- Trilhas de Cargo (ADR-006) ---
+# Papel de uma posição dentro da trilha: principal = edital-alvo, historico =
+# edital anterior do mesmo cargo, semelhante = cargo parecido de outro órgão.
+PAPIS_TRILHA: tuple[str, ...] = ("principal", "historico", "semelhante")
+PapelTrilha = Literal["principal", "historico", "semelhante"]
+
+# Estado da associação: a IA pode sugerir, mas a confirmação é humana.
+ESTADOS_TRILHA: tuple[str, ...] = ("pendente", "confirmado")
+EstadoTrilha = Literal["pendente", "confirmado"]
+
+# Origem da associação: criada pelo usuário ou sugerida pela classificação.
+ORIGEM_TRILHA_USUARIO = "usuario"
+ORIGEM_TRILHA_IA = "ia"
+
+# Estados de uma equivalência de tópico na comparação histórica (ADR-006):
+# nunca é certeza — é sugestão até o usuário confirmar.
+ESTADOS_EQUIVALENCIA: tuple[str, ...] = ("sugerida", "confirmada", "rejeitada")
+EstadoEquivalencia = Literal["sugerida", "confirmada", "rejeitada"]
 
 
 def _utcnow() -> datetime:
@@ -184,6 +204,13 @@ class NoticeVersion(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     chave: Mapped[str] = mapped_column(String(120), index=True)
     arquivo: Mapped[str] = mapped_column(String(255))
+    # Nome do arquivo como o usuário o enviou (exibição). O PDF fica em
+    # storage/editais/<sha256>.pdf; `arquivo` é o nome interno, nunca caminho.
+    nome_original: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Identificação legível dada pelo usuário na interface (ex.: "IBGE —
+    # Recenseador — 2026"). Herdada da versão anterior quando omitida numa
+    # retificação; é o nome exibido — nunca um ID numérico (ADR-006).
+    identificacao: Mapped[str | None] = mapped_column(String(200), nullable=True)
     hash_sha256: Mapped[str] = mapped_column(String(64), unique=True)
     versao: Mapped[int] = mapped_column(Integer)
     data_publicacao: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -307,3 +334,100 @@ class Topic(Base):
     )
 
     disciplina: Mapped[Discipline] = relationship(back_populates="topicos")
+
+
+class CargoTrack(Base):
+    """Trilha de Cargo: o cargo que o usuário pretende estudar (ADR-006).
+
+    Uma trilha reúne `Position`s de editais diferentes (órgãos, bancas e anos)
+    mantendo cada cargo associado ao seu edital de origem. Apagar/arquivar a
+    trilha não remove `Position`, `Document`, `DocumentChunk` nem tentativas.
+    """
+
+    __tablename__ = "cargo_track"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    nome: Mapped[str] = mapped_column(String(200), index=True)
+    escolaridade: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    arquivada: Mapped[bool] = mapped_column(Boolean, default=False)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    posicoes: Mapped[list["CargoTrackPosition"]] = relationship(
+        back_populates="trilha", cascade="all, delete-orphan"
+    )
+    equivalencias: Mapped[list["TopicEquivalence"]] = relationship(
+        back_populates="trilha", cascade="all, delete-orphan"
+    )
+
+
+class CargoTrackPosition(Base):
+    """Associação trilha ↔ cargo (association object — ADR-006).
+
+    `papel` diz o que a posição representa na trilha; `estado` separa a
+    sugestão (IA) da confirmação humana. Não há associação automática
+    definitiva só porque os nomes parecem iguais.
+    """
+
+    __tablename__ = "cargo_track_position"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    track_id: Mapped[int] = mapped_column(
+        ForeignKey("cargo_track.id", ondelete="CASCADE"), index=True
+    )
+    position_id: Mapped[int] = mapped_column(
+        ForeignKey("position.id", ondelete="CASCADE"), index=True
+    )
+    papel: Mapped[str] = mapped_column(String(20))                 # PapelTrilha
+    estado: Mapped[str] = mapped_column(String(20))                # EstadoTrilha
+    observacao: Mapped[str | None] = mapped_column(Text, nullable=True)
+    origem: Mapped[str] = mapped_column(String(40))                # usuario | ia
+    data_associacao: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow
+    )
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    trilha: Mapped[CargoTrack] = relationship(back_populates="posicoes")
+    posicao: Mapped[Position] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("track_id", "position_id", name="uq_cargo_track_position"),
+    )
+
+
+class TopicEquivalence(Base):
+    """Equivalência de tópico entre dois editais, sugerida na comparação (ADR-006).
+
+    Normalização textual aproximada gera **sugestões**; só o usuário
+    confirma. Nunca é usada como certeza nem como previsão de prova.
+    """
+
+    __tablename__ = "topic_equivalence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    track_id: Mapped[int] = mapped_column(
+        ForeignKey("cargo_track.id", ondelete="CASCADE"), index=True
+    )
+    topico_a_id: Mapped[int] = mapped_column(
+        ForeignKey("topic.id", ondelete="CASCADE")
+    )
+    topico_b_id: Mapped[int] = mapped_column(
+        ForeignKey("topic.id", ondelete="CASCADE")
+    )
+    estado: Mapped[str] = mapped_column(String(20))                # EstadoEquivalencia
+    origem: Mapped[str] = mapped_column(String(40))                # comparacao
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    trilha: Mapped[CargoTrack] = relationship(back_populates="equivalencias")
+
+    __table_args__ = (
+        UniqueConstraint("track_id", "topico_a_id", "topico_b_id", name="uq_topic_equivalence"),
+    )

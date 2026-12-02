@@ -35,6 +35,7 @@ storage/processed/*
 storage/transcripts/*
 storage/backups/*
 storage/biblioteca_editais/*
+storage/editais/*
 !storage/**/.gitkeep
 
 # Databases & local caches
