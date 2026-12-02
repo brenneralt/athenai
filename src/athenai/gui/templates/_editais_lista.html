@@ -1,0 +1,60 @@
+{# Fragmento dos editais: aviso da última ação + lista real (CLI --json).
+   Usado na página e devolvido pelo HTMX após upload/extração. #}
+{% set aviso = aviso|default(none) %}
+{% set erro = erro|default(none) %}
+{% set lista = lista|default([]) %}
+
+{% if aviso %}
+<div class="saida-status {{ 'ok' if aviso[0] == 'ok' else 'erro' }}">
+    {{ 'concluído' if aviso[0] == 'ok' else 'não concluído' }}
+</div>
+<pre class="saida">{{ aviso[1] }}</pre>
+{% endif %}
+
+{% if erro %}
+<div class="saida-status erro">não foi possível ler a lista</div>
+<pre class="saida">{{ erro }}</pre>
+{% elif not lista %}
+<p class="panel-sub" style="margin-bottom:0">
+    Nenhum edital importado ainda. Envie um PDF para começar.
+</p>
+{% else %}
+<ul class="fontes-lista">
+    {% for e in lista %}
+    {% set acervo = e.acervo|default({}) %}
+    <li>
+        <div style="display:flex;justify-content:space-between;gap:var(--s-3);
+                    align-items:flex-start;flex-wrap:wrap">
+            <div style="min-width:0">
+                <a href="/editais/{{ e.chave }}"><strong>{{ e.identificacao or e.chave }}</strong></a>
+                <div class="panel-sub" style="margin:0">
+                    v{{ e.versao }} · {{ e.paginas }} página(s) · hash {{ e.hash }}…
+                    {% if e.nome_original %} · {{ e.nome_original }}{% endif %}
+                </div>
+            </div>
+            <div style="display:flex;gap:var(--s-2);flex-wrap:wrap">
+                {% if e.escaneado %}
+                <span class="chip chip-warn"><i class="bi bi-upc-scan"></i> escaneado</span>
+                {% endif %}
+                {% if e.extracao_estado == 'conferido' %}
+                <span class="chip chip-ok"><i class="bi bi-check2-circle"></i> conferido</span>
+                {% elif e.extracao_estado == 'extraido' %}
+                <span class="chip chip-acc"><i class="bi bi-eye"></i> extraído · falta revisar</span>
+                {% else %}
+                <span class="chip chip-warn"><i class="bi bi-hourglass-split"></i> extração pendente</span>
+                {% endif %}
+                {% if acervo.estado == 'indexado' %}
+                <span class="chip chip-ok"><i class="bi bi-database"></i> {{ acervo.trechos }} trecho(s)</span>
+                {% elif acervo.estado == 'pendente' %}
+                <span class="chip chip-warn"><i class="bi bi-database"></i> acervo pendente</span>
+                {% elif acervo.estado == 'falhou' %}
+                <span class="chip chip-danger"><i class="bi bi-database"></i> acervo falhou</span>
+                {% else %}
+                <span class="chip"><i class="bi bi-database"></i> sem acervo</span>
+                {% endif %}
+            </div>
+        </div>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}

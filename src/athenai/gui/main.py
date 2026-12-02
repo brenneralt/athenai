@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -55,8 +55,12 @@ def _comando_athenai() -> list[str]:
     return ["athenai"]
 
 
-def run_cli(args: list[str]) -> dict[str, Any]:
-    """Executa o comando `athenai` e devolve exit_code/stdout/stderr."""
+def run_cli(args: list[str], timeout: int = 120) -> dict[str, Any]:
+    """Executa o comando `athenai` e devolve exit_code/stdout/stderr.
+
+    `timeout` sobe para importações com extração (PDF grande + LLM), onde
+    120 s não bastam; o estado continua honesto: estourou = erro claro.
+    """
     env = os.environ.copy()
     if _DB_PATH:
         env.setdefault("ATHENAI_DB_PATH", _DB_PATH)
@@ -65,7 +69,7 @@ def run_cli(args: list[str]) -> dict[str, Any]:
             [*_comando_athenai(), *args],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=timeout,
             env=env,
         )
         return {
@@ -75,7 +79,7 @@ def run_cli(args: list[str]) -> dict[str, Any]:
             "success": result.returncode == 0,
         }
     except subprocess.TimeoutExpired:
-        return {"exit_code": -1, "stdout": "", "stderr": "Timeout (120s)", "success": False}
+        return {"exit_code": -1, "stdout": "", "stderr": f"Timeout ({timeout}s)", "success": False}
     except FileNotFoundError:
         return {"exit_code": -1, "stdout": "", "stderr": "Comando 'athenai' não encontrado no PATH", "success": False}
     except Exception as exc:  # pragma: no cover - defesa
@@ -475,6 +479,126 @@ async def conhecimento_perguntar(
     if oportunidade is not None:
         args += ["--oportunidade", str(oportunidade)]
     return cmd_result(run_cli(args))
+
+
+# ===== Editais e Trilhas (ADR-006) =====
+
+def _lista_editais() -> tuple[list[dict[str, Any]], str | None]:
+    """Lista real de editais (`athenai edital listar --json`)."""
+    result = run_cli(["edital", "listar", "--json"])
+    saida = result["stdout"].strip()
+    if not saida:
+        return [], None if result["success"] else _texto(result)
+    try:
+        dados = json.loads(saida)
+    except json.JSONDecodeError:
+        return [], f"saída ilegível do CLI: {saida[:200]}"
+    return (dados if isinstance(dados, list) else []), None
+
+
+def _detalhe_editais(chave: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Detalhe de um edital (`athenai edital mostrar <chave> --json`)."""
+    result = run_cli(["edital", "mostrar", chave, "--json"])
+    saida = result["stdout"].strip()
+    if not saida:
+        return None, _texto(result)
+    try:
+        dados = json.loads(saida)
+    except json.JSONDecodeError:
+        return None, f"saída ilegível do CLI: {saida[:200]}"
+    return (dados if isinstance(dados, dict) else None), None
+
+
+def _contexto_editais(aviso: tuple[str, str] | None = None) -> dict[str, Any]:
+    """Contexto do fragmento/lista: dados reais + aviso opcional (linha a linha)."""
+    lista, erro = _lista_editais()
+    contexto: dict[str, Any] = {"lista": lista, "aviso": aviso}
+    if erro:
+        contexto["erro"] = erro
+    return contexto
+
+
+def _rotulo_edital(dados: dict[str, Any]) -> str:
+    """Rótulo exibido: a identificação dada pelo usuário, nunca um ID numérico."""
+    return dados.get("identificacao") or dados.get("chave") or "(sem identificação)"
+
+
+@app.get("/editais", response_class=HTMLResponse)
+async def editais_page(request: Request):
+    return templates.TemplateResponse(request, "editais.html", _contexto_editais())
+
+
+@app.post("/editais/upload")
+def editais_upload(
+    request: Request,
+    arquivo: UploadFile = File(...),
+    identificacao: str = Form(""),
+):
+    """Envia o PDF: validação + gravação + importação + acervo + extração.
+
+    A interface só orquestra: as regras ficam em `editais.storage` e no CLI
+    `athenai edital importar` (única fonte de verdade).
+    """
+    rotulo = (identificacao or "").strip()
+    if not rotulo:
+        aviso = (
+            "erro",
+            "Informe uma identificação para o edital (ex.: IBGE — Recenseador 2026).",
+        )
+        return templates.TemplateResponse(
+            request, "_editais_lista.html", _contexto_editais(aviso)
+        )
+
+    from athenai.editais import storage as storage_editais
+
+    try:
+        salvo = storage_editais.salvar_pdf(
+            arquivo.file,
+            arquivo.filename or "",
+            content_type=arquivo.content_type,
+        )
+    except storage_editais.ErroUpload as erro:
+        return templates.TemplateResponse(
+            request, "_editais_lista.html", _contexto_editais(("erro", str(erro)))
+        )
+
+    result = run_cli(
+        [
+            "edital", "importar", str(salvo.caminho),
+            "--identificacao", rotulo,
+            "--nome-original", salvo.nome_original,
+            "--conhecimento",
+            "--extrair",
+        ],
+        timeout=300,
+    )
+    texto = _texto(result)
+    aviso = ("ok", texto) if result["success"] else ("erro", texto)
+    return templates.TemplateResponse(
+        request, "_editais_lista.html", _contexto_editais(aviso)
+    )
+
+
+@app.get("/editais/{chave}", response_class=HTMLResponse)
+async def editais_detalhe(request: Request, chave: str):
+    dados, erro = _detalhe_editais(chave)
+    return templates.TemplateResponse(
+        request,
+        "editais_detalhe.html",
+        {"chave": chave, "dados": dados, "erro": erro},
+    )
+
+
+@app.post("/editais/{chave}/extrair")
+def editais_extrair(request: Request, chave: str):
+    """Tenta de novo a extração estruturada (falha de provedor, PDF novo)."""
+    result = run_cli(["edital", "extrair", chave], timeout=300)
+    corpo = cmd_result(result).body.decode("utf-8")
+    corpo += (
+        '<p style="margin-top:var(--s-3)"><a class="btn btn-sm btn-outline-primary" '
+        f'href="/editais/{_escape_html(chave)}">Atualizar estado</a></p>'
+    )
+    return HTMLResponse(content=corpo)
 
 
 # ===== Config =====

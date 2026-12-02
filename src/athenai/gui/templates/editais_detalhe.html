@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% set pagina = 'editais' %}
+{% set d = dados|default(none) %}
+{% block title %}{{ (d.identificacao or chave) if d else chave }} - AthenAI{% endblock %}
+
+{% block topo %}
+<span class="chip"><i class="bi bi-journal-text"></i> {{ d.identificacao or chave if d else chave }}</span>
+{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">{{ d.identificacao or chave if d else chave }}</h1>
+        <p class="subtitulo">
+            {% if d %}
+            Chave <code>{{ d.chave }}</code> · versão {{ d.versao }} ·
+            {{ d.paginas }} página(s) · hash {{ d.hash }}…
+            {% else %}
+            Chave <code>{{ chave }}</code>
+            {% endif %}
+        </p>
+    </div>
+    <div class="page-head-acoes">
+        <a class="btn btn-outline-secondary btn-sm" href="/editais">
+            <i class="bi bi-arrow-left"></i> Voltar
+        </a>
+    </div>
+</div>
+
+{% if erro %}
+<div class="saida-status erro">não foi possível ler este edital</div>
+<pre class="saida">{{ erro }}</pre>
+{% else %}
+
+<div class="grid grid-2">
+    <section class="panel revelar">
+        <h2 class="panel-titulo"><i class="bi bi-clipboard-check"></i> Estado</h2>
+        <div style="display:flex;gap:var(--s-2);flex-wrap:wrap;margin-bottom:var(--s-3)">
+            {% if d.escaneado %}
+            <span class="chip chip-warn"><i class="bi bi-upc-scan"></i> PDF escaneado — OCR pendente</span>
+            {% endif %}
+            {% if d.extracao_estado == 'conferido' %}
+            <span class="chip chip-ok"><i class="bi bi-check2-circle"></i> extração conferida</span>
+            {% elif d.extracao_estado == 'extraido' %}
+            <span class="chip chip-acc"><i class="bi bi-eye"></i> extraído · revisão pendente</span>
+            {% else %}
+            <span class="chip chip-warn"><i class="bi bi-hourglass-split"></i> extração pendente</span>
+            {% endif %}
+            {% set acervo = d.acervo|default({}) %}
+            {% if acervo.estado == 'indexado' %}
+            <span class="chip chip-ok"><i class="bi bi-database"></i> acervo: {{ acervo.trechos }} trecho(s)</span>
+            {% elif acervo.estado == 'pendente' %}
+            <span class="chip chip-warn"><i class="bi bi-database"></i> acervo pendente</span>
+            {% elif acervo.estado == 'falhou' %}
+            <span class="chip chip-danger"><i class="bi bi-database"></i> acervo falhou</span>
+            {% else %}
+            <span class="chip"><i class="bi bi-database"></i> sem acervo</span>
+            {% endif %}
+            {% if d.correcoes %}
+            <span class="chip chip-acc"><i class="bi bi-pencil"></i> {{ d.correcoes }} correção(ões)</span>
+            {% endif %}
+        </div>
+
+        <p class="panel-sub" style="margin-bottom:var(--s-3)">
+            {% if d.extracao_estado == 'pendente' %}
+            Sem extração revisada este edital não alimenta elegibilidade, trilhas nem comparações.
+            {% elif d.extracao_estado == 'extraido' %}
+            Os campos críticos ainda não foram revisados: nada disso alimenta elegibilidade,
+            trilhas nem comparações até a conferência humana.
+            {% else %}
+            Extração conferida — os campos críticos passaram pela revisão humana.
+            {% endif %}
+        </p>
+
+        <div id="detalhe-status"></div>
+
+        {% if d.extracao_estado == 'pendente' and not d.escaneado %}
+        <form hx-post="/editais/{{ d.chave }}/extrair" hx-target="#detalhe-status" hx-swap="innerHTML">
+            <button class="btn btn-outline-primary w-100" type="submit">
+                <i class="bi bi-stars"></i> Extrair estrutura agora
+            </button>
+        </form>
+        {% elif d.escaneado %}
+        <p class="panel-sub" style="margin-bottom:0">
+            PDF escaneado: a extração automática fica suspensa até houver texto (OCR).
+        </p>
+        {% endif %}
+
+        {% if d.nome_original %}
+        <p class="panel-sub" style="margin-top:var(--s-3);margin-bottom:0">
+            Arquivo enviado: <strong>{{ d.nome_original }}</strong>
+            {% if d.arquivo %} · guardado como <code>{{ d.arquivo }}</code>{% endif %}
+        </p>
+        {% endif %}
+    </section>
+
+    <section class="panel revelar">
+        <h2 class="panel-titulo"><i class="bi bi-clock-history"></i> Versões (retificações)</h2>
+        <ul class="fontes-lista">
+            {% for v in d.versoes|default([]) %}
+            <li>
+                <div style="display:flex;justify-content:space-between;gap:var(--s-3);
+                            align-items:center;flex-wrap:wrap">
+                    <div>
+                        <strong>v{{ v.versao }}</strong>
+                        {% if v.versao == d.versao %}<span class="chip chip-acc">atual</span>{% endif %}
+                        <div class="panel-sub" style="margin:0">hash {{ v.hash }}…</div>
+                    </div>
+                    <div style="display:flex;gap:var(--s-2);flex-wrap:wrap">
+                        {% if v.escaneado %}
+                        <span class="chip chip-warn"><i class="bi bi-upc-scan"></i> escaneado</span>
+                        {% endif %}
+                        <span class="chip {{ 'chip-ok' if v.extracao_estado == 'conferido' else ('chip-acc' if v.extracao_estado == 'extraido' else 'chip-warn') }}">
+                            {{ v.extracao_estado }}
+                        </span>
+                    </div>
+                </div>
+            </li>
+            {% else %}
+            <li><span class="panel-sub">nenhuma versão registrada</span></li>
+            {% endfor %}
+        </ul>
+    </section>
+</div>
+
+{% if d.alertas %}
+<section class="panel revelar" style="margin-top:var(--s-4)">
+    <h2 class="panel-titulo"><i class="bi bi-exclamation-triangle"></i> Alertas da extração</h2>
+    <p class="panel-sub">Divergências apontadas entre trechos do próprio edital (dado não confiável, 12.1).</p>
+    <ul class="mb-0">
+        {% for a in d.alertas %}<li>{{ a }}</li>{% endfor %}
+    </ul>
+</section>
+{% endif %}
+
+{% endif %}
+{% endblock %}

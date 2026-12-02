@@ -32,6 +32,7 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from athenai.contests import edital as mod_edital
 from athenai.contests import monitor as mod_monitor
@@ -315,38 +316,93 @@ def _abrir_db():
 def cmd_edital_importar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
+    """Importa o PDF do edital (regras em `editais.servico`, 9.2 + ADR-006).
+
+    - idempotente por SHA-256: o mesmo PDF nunca duplica versão;
+    - `--conhecimento` envia também para o Knowledge Engine (chunking/FTS5);
+    - `--extrair` roda o Edital Analyzer em seguida; falha de provedor é
+      estado reportado, nunca desfaz a importação.
+    """
+    from athenai.editais.servico import ErroEnvio, chave_de_identificacao, enviar_edital
+
     Sessao = Sessao or _abrir_db()
+    identificacao = getattr(args, "identificacao", None)
+    chave = getattr(args, "chave", None) or chave_de_identificacao(
+        identificacao or Path(args.arquivo).name
+    )
     with Sessao() as db:
         try:
-            resultado = mod_edital.importar_edital(
+            enviar_edital(
                 db,
                 args.arquivo,
-                chave=args.chave,
+                chave=chave,
+                identificacao=identificacao,
+                nome_original=getattr(args, "nome_original", None),
+                conhecimento=bool(getattr(args, "conhecimento", False)),
+                extrair=bool(getattr(args, "extrair", False)),
+                escrever=escrever,
             )
-            db.commit()
-        except mod_edital.ErroEdital as erro:
+        except (mod_edital.ErroEdital, ErroEnvio) as erro:
             escrever(f"Erro: {erro}")
             return 2
-        if resultado.ja_conhecido:
-            escrever(f"Edital já importado (hash idêntico): {resultado.versao.chave} v{resultado.versao.versao}")
-        else:
-            esc = " (escaneado — OCR necessário)" if resultado.versao.escaneado else ""
-            escrever(f"Importado: {resultado.versao.chave} v{resultado.versao.versao}{esc}")
-            escrever(f"  arquivo: {resultado.versao.arquivo}")
-            escrever(f"  hash: {resultado.versao.hash_sha256[:16]}...")
-            escrever(f"  páginas: {len(resultado.versao.texto_por_pagina)}")
-            escrever(f"  estado: {resultado.versao.extracao_estado}")
     return 0
+
+
+def _dados_acervo(db, versao_id: int) -> dict[str, Any]:
+    """Estado REAL do documento no acervo para esta versão (nenhuma suposição)."""
+    from sqlalchemy import select
+
+    from athenai.knowledge.models import Document, DocumentStatus
+
+    doc = db.scalars(
+        select(Document).where(Document.notice_version_id == versao_id)
+    ).first()
+    if doc is None:
+        return {"estado": "ausente", "trechos": 0}
+    if doc.status == DocumentStatus.READY:
+        estado = "indexado"
+    elif doc.status == DocumentStatus.ERROR:
+        estado = "falhou"
+    else:
+        estado = "pendente"
+    return {"estado": estado, "trechos": int(doc.total_chunks or 0)}
+
+
+def _dados_edital(ev) -> dict[str, Any]:
+    """Linha de edital para a interface: rótulo, estado e acervo (sem IDs)."""
+    extracao = ev.extracao or {}
+    return {
+        "chave": ev.chave,
+        "versao": ev.versao,
+        "identificacao": ev.identificacao,
+        "nome_original": ev.nome_original,
+        "escaneado": bool(ev.escaneado),
+        "extracao_estado": ev.extracao_estado,
+        "paginas": len(ev.texto_por_pagina or []),
+        "correcoes": len(ev.correcoes or {}),
+        "hash": ev.hash_sha256[:12],
+        "alertas": list(extracao.get("alertas") or []),
+    }
 
 
 def cmd_edital_listar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
+    """Lista os editais importados (texto, ou `--json` para a interface)."""
     Sessao = Sessao or _abrir_db()
+    como_json = bool(getattr(args, "json", False))
     with Sessao() as db:
         editais = mod_edital.listar_editais(db)
         if not editais:
-            escrever("Nenhum edital importado.")
+            escrever("[]" if como_json else "Nenhum edital importado.")
+            return 0
+        if como_json:
+            linhas = []
+            for ev in editais:
+                dados = _dados_edital(ev)
+                dados["acervo"] = _dados_acervo(db, ev.id)
+                linhas.append(dados)
+            escrever(json.dumps(linhas, ensure_ascii=False))
             return 0
         for ev in editais:
             esc = " [escaneado]" if ev.escaneado else ""
@@ -363,6 +419,23 @@ def cmd_edital_mostrar(
         if ev is None:
             escrever(f"Edital não encontrado: {args.chave}" + (f" v{args.versao}" if args.versao else ""))
             return 2
+        if bool(getattr(args, "json", False)):
+            dados = _dados_edital(ev)
+            dados["acervo"] = _dados_acervo(db, ev.id)
+            dados["arquivo"] = ev.arquivo
+            dados["versoes"] = [
+                {
+                    "versao": outra.versao,
+                    "escaneado": bool(outra.escaneado),
+                    "extracao_estado": outra.extracao_estado,
+                    "hash": outra.hash_sha256[:12],
+                    "identificacao": outra.identificacao,
+                }
+                for outra in mod_edital.listar_editais(db)
+                if outra.chave == ev.chave
+            ]
+            escrever(json.dumps(dados, ensure_ascii=False))
+            return 0
         escrever(f"{ev.chave} v{ev.versao}")
         escrever(f"  arquivo: {ev.arquivo}")
         escrever(f"  hash: {ev.hash_sha256}")
@@ -402,8 +475,16 @@ def cmd_edital_extrair(
             # via gateway (precisa de configuração/provedor)
             from athenai.contests.analisador import extrair_edital
             from athenai.llm.gateway import ModelGateway
-            gateway = ModelGateway()  # usa rotas/provedores do .env
-            extracao, resposta = extrair_edital(gateway, ev)
+            try:
+                gateway = ModelGateway()  # usa rotas/provedores do .env
+                extracao, resposta = extrair_edital(gateway, ev)
+            except Exception as erro:  # noqa: BLE001 - provedor ausente/queda é estado
+                escrever(f"Erro na extração: {erro}")
+                escrever(
+                    "O edital continua importado e a extração segue 'pendente'; "
+                    "configure um provedor (GEMINI_API_KEY ou FreeLLMAPI) e tente de novo."
+                )
+                return 3
             origem = "gateway"
             escrever(f"Tokens: {resposta.tokens_entrada} in / {resposta.tokens_saida} out")
 
@@ -866,11 +947,17 @@ def main(argv: list[str] | None = None) -> int:
     sub_ed = ed.add_subparsers(dest="subcomando", required=True)
     imp = sub_ed.add_parser("importar", help="importar PDF do edital (PyMuPDF)")
     imp.add_argument("arquivo", type=Path, help="caminho do PDF")
-    imp.add_argument("--chave", required=True, help="chave única (ex.: ibge-03-2026)")
+    imp.add_argument("--chave", default=None, help="chave única (ex.: ibge-03-2026); deriva da identificação quando omitida")
+    imp.add_argument("--identificacao", default=None, help="rótulo exibido (ex.: IBGE — Recenseador 2026)")
+    imp.add_argument("--nome-original", default=None, help="nome do arquivo como foi enviado (exibição)")
+    imp.add_argument("--conhecimento", action="store_true", help="indexar também no Knowledge Engine (FTS5)")
+    imp.add_argument("--extrair", action="store_true", help="rodar o Edital Analyzer logo após importar")
     lst = sub_ed.add_parser("listar", help="listar editais importados")
+    lst.add_argument("--json", action="store_true", help="saída estruturada para a interface")
     sho = sub_ed.add_parser("mostrar", help="mostrar detalhes de um edital")
     sho.add_argument("chave")
     sho.add_argument("--versao", type=int, default=None, help="versão específica (padrão: mais recente)")
+    sho.add_argument("--json", action="store_true", help="saída estruturada para a interface")
     ext = sub_ed.add_parser("extrair", help="extrair estrutura via LLM (ou --json)")
     ext.add_argument("chave")
     ext.add_argument("--versao", type=int, default=None)

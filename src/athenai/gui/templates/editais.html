@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% set pagina = 'editais' %}
+{% block title %}Editais e Trilhas - AthenAI{% endblock %}
+
+{% block topo %}
+<span class="chip"><i class="bi bi-journal-text"></i> {{ lista|length }} edital(is)</span>
+{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Editais e Trilhas</h1>
+        <p class="subtitulo">
+            Envie o PDF: o arquivo é validado e guardado, a estrutura é extraída,
+            você confere os campos críticos e só então o edital alimenta
+            elegibilidade, trilhas de cargo e comparações entre versões.
+        </p>
+    </div>
+</div>
+
+<div class="grid grid-2">
+    <section class="panel revelar">
+        <h2 class="panel-titulo"><i class="bi bi-cloud-upload"></i> Enviar PDF do edital</h2>
+        <form hx-post="/editais/upload"
+              hx-encoding="multipart/form-data"
+              hx-target="#editais-lista"
+              hx-swap="innerHTML">
+            <div class="mb-3">
+                <label class="form-label" for="identificacao">Identificação</label>
+                <input class="form-control" id="identificacao" name="identificacao"
+                       maxlength="200" required
+                       placeholder="IBGE — Recenseador 2026">
+            </div>
+            <div class="mb-3">
+                <label class="form-label" for="arquivo">Arquivo PDF</label>
+                <input class="form-control" type="file" id="arquivo" name="arquivo"
+                       accept=".pdf,application/pdf" required>
+            </div>
+            <button class="btn btn-primary w-100" type="submit">
+                <i class="bi bi-upload"></i> Enviar e importar
+            </button>
+            <p class="panel-sub" style="margin-top:var(--s-3);margin-bottom:0">
+                Verificamos extensão, MIME e assinatura <code>%PDF-</code>, com limite de 50 MB.
+                O PDF é guardado pelo SHA-256: reenviar o mesmo arquivo não duplica versão nem documento.
+            </p>
+        </form>
+    </section>
+
+    <section class="panel revelar">
+        <h2 class="panel-titulo"><i class="bi bi-journal-richtext"></i> Editais importados</h2>
+        <div id="editais-lista">
+            {% include "_editais_lista.html" %}
+        </div>
+    </section>
+</div>
+{% endblock %}

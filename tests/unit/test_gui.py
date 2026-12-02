@@ -33,6 +33,7 @@ ROTAS = [
     "/questoes",
     "/plano",
     "/conhecimento",
+    "/editais",
     "/config",
     "/health",
 ]
@@ -44,6 +45,7 @@ ORDEM_MENU = [
     "/questoes",
     "/plano",
     "/conhecimento",
+    "/editais",
     "/config",
 ]
 
