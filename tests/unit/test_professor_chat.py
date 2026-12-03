@@ -81,7 +81,7 @@ def _gateway(provedores, registrar_uso=None) -> ModelGateway:
 
 
 def _sem_documentos(monkeypatch):
-    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5: [])
+    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5, document_ids=None: [])
 
 
 def _com_documentos(monkeypatch):
@@ -96,7 +96,7 @@ def _com_documentos(monkeypatch):
         rank=1.0,
         text_clean="O cargo de Recenseador requer ensino médio completo.",
     )
-    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5: [chunk])
+    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5, document_ids=None: [chunk])
 
 
 # ===== Estados =====
@@ -156,7 +156,7 @@ def test_and_vazio_repete_a_busca_em_antes_de_desistir(sessao, monkeypatch):
     )
     consultas: list[str] = []
 
-    def busca(db, q, limit=5):
+    def busca(db, q, limit=5, document_ids=None):
         consultas.append(q)
         return [] if " OR " not in q else [chunk]
 
@@ -180,7 +180,7 @@ def test_frase_entre_aspas_nao_sofre_relaxamento(sessao, monkeypatch):
     """Aspas pedem busca literal: uma única tentativa, sem fallback em OR."""
     consultas: list[str] = []
     monkeypatch.setattr(
-        chat, "search_chunks", lambda db, q, limit=5: consultas.append(q) or []
+        chat, "search_chunks", lambda db, q, limit=5, document_ids=None: consultas.append(q) or []
     )
     with sessao() as db:
         chat.conversar(
@@ -329,6 +329,7 @@ def test_cmd_professor_conversar_saida_json_e_exit_code(sessao, monkeypatch, cap
         top_k=5,
         historico=None,
         json=True,
+        document_ids=None,
     )
 
     # provedor ok → exit 0
