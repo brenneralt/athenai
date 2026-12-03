@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23/11 a 01/12/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real); **restauração do banco e busca do Professor corrigida** (01/12/2026 — **364 testes totais passando**).
+- **Data da sessão:** 23/11 a 03/12/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real); **restauração do banco e busca do Professor corrigida** (01/12/2026); **menções `@` no Professor (ADR-006 item 5) implementadas** (03/12/2026 — **471 testes totais passando**).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -45,6 +45,7 @@
 | **Correção de fixture que apagava o banco real** | ✅ **concluída em 30/11/2026** | `tests/unit/test_planejamento.py` (`db_session`) usava o banco real do projeto e rodava `Base.metadata.drop_all` ao final, reduzindo `storage/athenai.db` a 7 tabelas; agora usa `tmp_path` — banco real recriado com **36 tabelas** e dados zerados (estados vazios honestos na GUI) |
 | **Atalho gráfico da GUI** | ✅ **concluída em 01/12/2026** | `scripts/athenai-gui.sh` (resolve o `.venv`, fixa `ATHENAI_DB_PATH`, `gui --abrir`) + `docs/athenai.svg`; registrado em `~/.local/share/applications/athenai-gui.desktop` (validado com `desktop-file-validate`) e `~/Desktop/athenai.desktop`; testado com `gtk-launch` → 200 |
 | **Restauração do banco + busca do Professor** | ✅ **concluída em 01/12/2026** | 1) Banco restaurado de `storage/backups/athenai-20261129-211939.db` (íntegro, 34 tabelas) + `alembic upgrade head` (0007) — **edital IBGE com 775 chunks, extração e perfil de volta**; 2) 14 questões reimportadas da fixture; 3) **índice FTS órfão eliminado** (775 = 775); 4) defeito real: pergunta natural virava AND de todas as palavras (um "diz" fora da lista de stopwords zerava a busca) → `consulta_relaxada()` em `knowledge/search.py` com fallback em OR no `chat.py`; 4 testes novos → **362 testes passando**; 5) validação real: resposta do Professor **com fontes** (`edital_n_03_2026_1707078.pdf — Pág. 137–139`) |
+| **Menções `@` no Professor (ADR-006 item 5)** | ✅ **implementada em 03/12/2026** | 1) Composer com autocomplete `@` na GUI (`professor.html`: `<select multiple>` + input hidden `fontes_json`, JS vanilla via `GET /api/fontes/buscar`); 2) `_resolver_fontes_json` em `gui/main.py`: valida e resolve tipos `document`/`notice_version`/`cargo_track` → `document_ids` (trilha: só posições `confirmadas` → `Position.notice_version_id` → documentos); 3) `professor conversar --document-ids` no CLI; 4) `search_chunks(document_ids=)`: filtro real no FTS5 — **defeito corrigido**: `IN :tuple` não é expandido pelo `text()` do SQLAlchemy (dava `near "?": syntax error`) → placeholders nomeados individuais; **semântica ADR-006**: `None` = acervo global, `[]` = seleção vazia → `[]` resultado, nunca fallback global; 5) `chat.conversar`: seleção vazia responde "Sem trechos na seleção…" sem LLM; consulta relaxada (OR) mantém o filtro de escopo; mensagem final distingue seleção de acervo; 6) testes: 11 unitários (`test_professor_fontes_json.py`) + 9 de integração (`test_professor_mencoes.py`) → **Total 471 testes passando** |
 
 ## Em andamento
 
@@ -101,6 +102,8 @@
   2. ~~`GEMINI_API_KEY` para validar Model Gateway com chamada real~~ — **superado em 30/11/2026**: FreeLLMAPI local (`127.0.0.1:31415`, modelo `auto`) respondeu o chat do Professor de ponta a ponta; `GEMINI_API_KEY` segue opcional para o provedor Gemini
   3. `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para alertas reais
   4. ✅ **`ATHENAI_VAULT_PATH` configurado** — `/home/brenneralt/Documentos/ATHENAI_VAULT_PATH` testado e funcional (29/11/2026: 4 notas criadas na 1ª exportação)
+
+- **ADR-006 — estado (03/12/2026):** itens 1–4 (seção Editais e Trilhas, `CargoTrack`, upload visual, revisão na GUI) **commitados**; **item 5 (menções `@`) implementado e testado, pendente de commit** (arquivos: `gui/main.py`, `gui/templates/professor.html`, `cli.py`, `knowledge/cli.py`, `knowledge/search.py`, `questions/teaching/chat.py`, `tests/unit/test_professor_chat.py`, `tests/unit/test_professor_fontes_json.py`, `tests/integration/test_professor_mencoes.py`); item 6 (comparação histórica de editais) **fora de escopo** até nova autorização.
 
 ## Fase 1 — progresso (GEMINI 14.2)
 
@@ -194,6 +197,11 @@
   - `scripts/athenai.sh`: shim do terminal (`~/.local/bin/athenai` → `.venv` do projeto) — o `athenai` da PATH passa a apontar para o mesmo banco da GUI
   - `uv sync --all-extras` documentado (o `uv sync --extra build` é exato e remove as extras `gui`/`dev`)
   - **Total: 364 testes passando** (362 + 2 novos)
+- **Menções `@` no Professor (ADR-006 item 5, 03/12/2026): `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider` → **471 passed** in ~81 s**
+  - `tests/unit/test_professor_fontes_json.py` (11 novos): validação de `fontes_json` (JSON malformado, não-array, tipos inválidos, IDs inválidos, duplicatas, ordenação) em `_resolver_fontes_json`
+  - `tests/integration/test_professor_mencoes.py` (9 novos): fluxo completo com banco FTS5 real — documento direto, documento inexistente **sem fallback global**, documentos por edital, trilha com só posições confirmadas, `None` vs `[]` (comportamentos opostos), `fontes_json` → resolução → chat restrito
+  - `tests/unit/test_professor_chat.py`: mocks de `search_chunks` atualizados para aceitar `document_ids` (o parâmetro novo do chat); `SimpleNamespace` do CLI com `document_ids`
+  - **Total: 471 testes passando** (451 + 20 novos)
 
 ## Medições de RAM, CPU e tempo
 
