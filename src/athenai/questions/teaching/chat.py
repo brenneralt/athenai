@@ -187,11 +187,17 @@ def conversar(
     top_k: int = 5,
     historico: list[dict] | None = None,
     gateway_factory: Callable[[], ModelGateway] | None = None,
+    document_ids: list[int] | None = None,
 ) -> RespostaConversa:
     """Tira uma dúvida com o Professor.
 
     Consulta o Knowledge Engine, gera a resposta pelo Model Gateway e grava
     o consumo em `llm_usage`. A sessão **não** é commitada aqui.
+
+    Se `document_ids` for informado, a busca é restrita a esses documentos.
+    Se a busca não retornar trechos, a resposta será status `sem_documentos`
+    com mensagem explícita — **não** cai para busca global (honestidade
+    epistêmica: ADR-006 item 5).
     """
     pergunta = (pergunta or "").strip()
     if not pergunta:
@@ -213,14 +219,31 @@ def conversar(
                 f"{questao.enunciado[:400]}"
             )
 
+    # ADR-006 item 5: seleção de fontes que resolve para nenhum documento
+    # responde explicitamente, sem LLM e sem cair para o acervo global.
+    if document_ids is not None and not document_ids:
+        return RespostaConversa(
+            pergunta=pergunta,
+            resposta=(
+                "Sem trechos na seleção: as fontes mencionadas não possuem "
+                "documentos indexados no acervo."
+            ),
+            status="sem_documentos",
+            detalhe="fontes_selecionadas_sem_documentos",
+        )
+
     try:
-        chunks = search_chunks(db, pergunta, limit=max(1, top_k))
+        chunks = search_chunks(db, pergunta, limit=max(1, top_k), document_ids=document_ids)
         if not chunks:
-            # Pergunta natural raramente casa com AND implícito de todas as
-            # palavras — repete a busca em OR antes de desistir do acervo.
+            # Consulta relaxada (OR) melhora o recall de pergunta natural.
+            # Com seleção de fontes (document_ids informado), a segunda
+            # tentativa continua restrita a elas (ADR-006 item 5) — o escopo
+            # não muda; nunca há fallback ao acervo global.
             alternativa = consulta_relaxada(pergunta)
             if alternativa:
-                chunks = search_chunks(db, alternativa, limit=max(1, top_k))
+                chunks = search_chunks(
+                    db, alternativa, limit=max(1, top_k), document_ids=document_ids
+                )
     except Exception as erro:  # banco sem tabela de FTS, consulta inválida
         chunks = []
         busca_falhou = f"A busca no acervo falhou: {erro}"
@@ -264,12 +287,23 @@ def conversar(
 
     consultou = bool(fontes)
     if not consultou:
-        # Aviso explícito: nenhuma fonte do acervo entrou na resposta.
-        texto = (
-            "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
-            "a resposta abaixo vem do modelo, sem citação de fonte.\n\n"
-            f"{resposta.texto}"
-        )
+        # Aviso explícito: nenhuma fonte do acervo entrou na resposta. Com
+        # seleção de fontes (document_ids informado), a mensagem diz que a
+        # seleção não trouxe trechos — nunca sugere que o acervo foi varrido
+        # (ADR-006 item 5: honestidade epistêmica).
+        if document_ids is not None:
+            texto = (
+                "Sem trechos na seleção: as fontes mencionadas não retornaram "
+                "trechos no acervo; a resposta abaixo vem do modelo, sem "
+                "citação de fonte.\n\n"
+                f"{resposta.texto}"
+            )
+        else:
+            texto = (
+                "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
+                "a resposta abaixo vem do modelo, sem citação de fonte.\n\n"
+                f"{resposta.texto}"
+            )
         status: StatusConversa = "sem_documentos"
     else:
         texto = resposta.texto
