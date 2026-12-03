@@ -138,9 +138,18 @@ def search_chunks(
         where_conditions.append("d.notice_version_id = :notice_version_id")
         params["notice_version_id"] = notice_version_id
 
-    if document_ids:
-        where_conditions.append("dc.document_id IN :document_ids")
-        params["document_ids"] = tuple(document_ids)
+    # ADR-006 item 5: document_ids é um filtro de escopo explícito.
+    # None = busca global; [] (lista vazia) = seleção vazia → nenhum resultado,
+    # nunca fallback ao acervo global.
+    # `text()` do SQLAlchemy não expande tuplas em `IN`, então os IDs entram
+    # como parâmetros nomeados individuais.
+    if document_ids is not None:
+        if not document_ids:
+            return []
+        placeholders = ", ".join(f":doc_id_{i}" for i in range(len(document_ids)))
+        where_conditions.append(f"dc.document_id IN ({placeholders})")
+        for i, doc_id in enumerate(document_ids):
+            params[f"doc_id_{i}"] = int(doc_id)
 
     if page_start is not None:
         where_conditions.append("dc.page_end >= :page_start")
