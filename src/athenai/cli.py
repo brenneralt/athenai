@@ -1216,10 +1216,14 @@ def main(argv: list[str] | None = None) -> int:
     mostrar = sub_trilha.add_parser("mostrar", help="mostrar detalhes de uma trilha")
     mostrar.add_argument("nome", help="nome da trilha")
     mostrar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    pos = sub_trilha.add_parser("posicoes", help="listar posições disponíveis para associar (ADR-006)")
+    pos.add_argument("--json", action="store_true", help="saída estruturada para a interface")
     criar.set_defaults(func=cmd_trilha_criar)
     listar_t.set_defaults(func=cmd_trilha_listar)
     add_pos.set_defaults(func=cmd_trilha_adicionar_posicao)
     rem_pos.set_defaults(func=cmd_trilha_remover_posicao)
+    pos.set_defaults(func=cmd_trilha_posicoes)
 
     # Exportação para o Obsidian (GEMINI 5.7 e 11, tarefa 9)
     vault = sub.add_parser("vault", help="exportação de mão única para o Obsidian (5.7, tarefa 9)")
@@ -1464,6 +1468,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_trilha_listar(args)
         if args.subcomando == "mostrar":
             return cmd_trilha_mostrar(args)
+        if args.subcomando == "posicoes":
+            return cmd_trilha_posicoes(args)
         if args.subcomando == "adicionar-posicao":
             return cmd_trilha_adicionar_posicao(args)
         if args.subcomando == "remover-posicao":
@@ -2586,6 +2592,39 @@ def cmd_trilha_remover_posicao(
         else:
             escrever(f"Posição '{posicao.nome}' removida da trilha '{trilha.nome}'")
     return 0
+
+
+def cmd_trilha_posicoes(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista posições disponíveis para associar a uma trilha (ADR-006).
+
+    É o dado consumido pela interface (`GET /trilhas/posicoes`): a GUI chama
+    este subcomando via `run_cli` em vez de consultar o banco diretamente.
+    """
+    from athenai.contests import trilhas
+
+    Sessao = Sessao or _sessao()
+    como_json = bool(getattr(args, "json", False))
+    with Sessao() as db:
+        posicoes = trilhas.listar_posicoes_disponiveis(db)
+        if como_json:
+            escrever(json.dumps(posicoes, ensure_ascii=False))
+            return 0
+        if not posicoes:
+            escrever("Nenhuma posição disponível.")
+            return 0
+        for p in posicoes:
+            escrever(
+                f"{p['id']} — {p['nome']} — {p['edital']} v{p['versao']}"
+                + (
+                    f" ({p['escolaridade_exigida']})"
+                    if p["escolaridade_exigida"]
+                    else ""
+                )
+            )
+    return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

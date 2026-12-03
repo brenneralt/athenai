@@ -35,6 +35,7 @@ ROTAS = [
     "/conhecimento",
     "/editais",
     "/trilhas",
+    "/config",
     "/health",
 ]
 

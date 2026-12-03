@@ -346,3 +346,59 @@ def test_api_busca_posicoes_com_filtro(gui, monkeypatch):
         except:
             # Se não for JSON válido, o teste pode ser adaptado
             pass
+
+
+def test_posicoes_disponiveis_delega_a_cli(gui, monkeypatch):
+    """A GUI não consulta o banco: o quadro vem de `trilha posicoes --json`."""
+    m, cliente, _ = gui
+
+    posicoes = [
+        {
+            "id": 1,
+            "nome": "Recenseador",
+            "edital": "IBGE-2026",
+            "orgao": "IBGE — Recenseador",
+            "versao": 1,
+            "escolaridade_exigida": "Ensino Médio",
+        }
+    ]
+    chamadas: list[list[str]] = []
+
+    def fake_cli(args, timeout=120):
+        chamadas.append(list(args))
+        return {
+            "exit_code": 0,
+            "stdout": json.dumps(posicoes, ensure_ascii=False),
+            "stderr": "",
+            "success": True,
+        }
+
+    monkeypatch.setattr(m, "run_cli", fake_cli)
+
+    resposta = cliente.get("/trilhas/posicoes")
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert dados["total"] == 1
+    assert dados["posicoes"][0]["nome"] == "Recenseador"
+    assert ["trilha", "posicoes", "--json"] in chamadas
+
+
+def test_posicoes_disponiveis_propaga_erro_da_cli(gui, monkeypatch):
+    """Falha do subprocesso vira mensagem de erro, sem acesso direto ao banco."""
+    m, cliente, _ = gui
+
+    def fake_cli(args, timeout=120):
+        return {
+            "exit_code": 2,
+            "stdout": "",
+            "stderr": "banco indisponível",
+            "success": False,
+        }
+
+    monkeypatch.setattr(m, "run_cli", fake_cli)
+
+    resposta = cliente.get("/trilhas/posicoes")
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert dados["erro"] == "Erro ao listar posições: banco indisponível"
+    assert "posicoes" not in dados

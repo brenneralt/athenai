@@ -689,33 +689,24 @@ def _dados_trilha_json(nome: str) -> tuple[dict[str, Any] | None, str | None]:
 
 
 def _posicoes_disponiveis() -> tuple[list[dict[str, Any]], str | None]:
-    """Lista posições disponíveis para associar a uma trilha (via SQLAlchemy direto)."""
+    """Lista posições disponíveis para associar a uma trilha (via CLI).
+
+    Mesma regra das demais ações da GUI: o subprocesso `athenai trilha posicoes
+    --json` é a única fonte — nenhuma consulta direta ao banco aqui.
+    """
+    result = run_cli(["trilha", "posicoes", "--json"])
+    if not result["success"]:
+        return [], f"Erro ao listar posições: {_texto(result)}"
+    saida = result["stdout"].strip()
+    if not saida:
+        return [], None
     try:
-        from sqlalchemy import select
-        from athenai.contests.models import Position, NoticeVersion
-        from athenai.core.database import make_engine, make_session_factory
-
-        engine = make_engine(_DB_PATH)
-        Sessao = make_session_factory(engine)
-
-        with Sessao() as db:
-            # Buscar posições com join no edital para obter chave e identificacao
-            posicoes = db.query(Position).join(NoticeVersion).options().all()
-
-            resultado = []
-            for pos in posicoes:
-                edital = pos.edital
-                resultado.append({
-                    "id": pos.id,
-                    "nome": pos.nome,
-                    "edital": edital.chave if edital else "Desconhecido",
-                    "orgao": edital.identificacao if edital else None,
-                    "versao": edital.versao if edital else None,
-                    "escolaridade_exigida": pos.escolaridade_exigida,
-                })
-            return resultado, None
-    except Exception as e:
-        return [], f"Erro ao listar posições: {str(e)}"
+        dados = json.loads(saida)
+    except json.JSONDecodeError:
+        return [], f"saída ilegível do CLI: {saida[:200]}"
+    if not isinstance(dados, list):
+        return [], f"saída inesperada do CLI: {saida[:200]}"
+    return dados, None
 
 
 def _contexto_trilhas(aviso: tuple[str, str] | None = None, trilhas: list | None = None) -> dict[str, Any]:
@@ -891,6 +882,11 @@ async def trilhas_posicoes_disponiveis_page(request: Request, nome: str, q: str 
 
 
 # ===== Config =====
+
+
+@app.get("/config", response_class=HTMLResponse)
+async def config_page(request: Request):
+    return templates.TemplateResponse(request, "config.html", {"r": _resumo()})
 
 
 @app.post("/config/testar")

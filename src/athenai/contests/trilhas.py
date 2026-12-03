@@ -5,15 +5,31 @@ Funções não commitam — quem chama decide a transação.
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import select, or_
 from sqlalchemy.orm import Session, joinedload
 
 from athenai.core.audit import registrar_auditoria
-from athenai.contests.models import CargoTrack, CargoTrackPosition, Position
+from athenai.contests.models import (
+    CargoTrack,
+    CargoTrackPosition,
+    NoticeVersion,
+    Position,
+)
 
 
 class ErroTrilha(Exception):
     """Entrada inválida ou operação impossível."""
+
+
+def _escapar_curingas(texto: str) -> str:
+    r"""Escapa `\`, `%` e `_` para casamento literal em padrões LIKE.
+
+    Sem isso, um nome como ``100%`` viraria o padrão ``100%%`` e casaria com
+    qualquer trilha que começasse por ``100`` (o mesmo vale para ``_``).
+    """
+    return texto.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def criar_trilha(
@@ -28,10 +44,12 @@ def criar_trilha(
     if not nome:
         raise ErroTrilha("Nome da trilha é obrigatório")
 
-    # Verifica se já existe trilha com mesmo nome (case-insensitive)
+    # Verifica se já existe trilha com mesmo nome (case-insensitive).
+    # O `%`/`_` do nome é literal; só o parcial do padrão é curinga (ESCAPE '\\').
+    padrao = f"%{_escapar_curingas(nome)}%"
     existente = db.scalars(
         select(CargoTrack).where(
-            or_(CargoTrack.nome == nome, CargoTrack.nome.ilike(f"%{nome}%"))
+            or_(CargoTrack.nome == nome, CargoTrack.nome.ilike(padrao, escape="\\"))
         )
     ).first()
     if existente:
@@ -66,11 +84,39 @@ def listar_trilhas(db: Session, *, arquivadas: bool = False) -> list[CargoTrack]
     return query.order_by(CargoTrack.criado_em.desc()).all()
 
 
+def listar_posicoes_disponiveis(db: Session) -> list[dict[str, Any]]:
+    """Posições disponíveis para associar a uma trilha (com dados do edital).
+
+    Fonte única do quadro exibido pela interface: a GUI chega aqui pelo
+    subcomando `athenai trilha posicoes --json` (regra do mesmo código).
+    """
+    posicoes = (
+        db.query(Position)
+        .join(NoticeVersion)
+        .options(joinedload(Position.edital))
+        .all()
+    )
+    resultado: list[dict[str, Any]] = []
+    for pos in posicoes:
+        edital = pos.edital
+        resultado.append(
+            {
+                "id": pos.id,
+                "nome": pos.nome,
+                "edital": edital.chave if edital else "Desconhecido",
+                "orgao": edital.identificacao if edital else None,
+                "versao": edital.versao if edital else None,
+                "escolaridade_exigida": pos.escolaridade_exigida,
+            }
+        )
+    return resultado
+
+
 def buscar_trilha(db: Session, nome: str) -> CargoTrack | None:
-    """Busca trilha pelo nome (case-insensitive)."""
+    """Busca trilha pelo nome (case-insensitive; `%`/`_` do nome são literais)."""
     return db.scalars(
         select(CargoTrack)
-        .where(CargoTrack.nome.ilike(nome))
+        .where(CargoTrack.nome.ilike(_escapar_curingas(nome), escape="\\"))
         .options(joinedload(CargoTrack.posicoes), joinedload(CargoTrack.equivalencias))
     ).first()
 
