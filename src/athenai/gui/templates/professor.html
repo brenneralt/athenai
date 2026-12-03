@@ -77,10 +77,11 @@
     <form class="composer" id="formPergunta" method="post" action="/professor/conversar"
           hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend">
         <input type="hidden" name="historico" id="historico" value="">
+        <input type="hidden" name="fontes_json" id="fontes_json" value="[]">
         <div class="composer-caixa">
             <label class="sr-only" for="pergunta">Sua pergunta</label>
             <textarea id="pergunta" name="pergunta" rows="1" maxlength="4000"
-                      placeholder="Pergunte ao Professor… (Enter envia, Shift+Enter quebra linha)"
+                      placeholder="Pergunte ao Professor… (Enter envia, Shift+Enter quebra linha, @ para mencionar fontes)"
                       required>{{ pergunta }}</textarea>
             <button class="btn-enviar" type="submit" aria-label="Enviar pergunta">
                 <i class="bi bi-send-fill" aria-hidden="true"></i>
@@ -94,10 +95,285 @@
             <input class="form-control form-control-sm" id="ctxEdital" name="edital"
                    maxlength="80" placeholder="Concurso/edital (opcional)" value="{{ edital }}">
         </div>
+        <div class="composer-fontes" id="composerFontes" aria-label="Fontes selecionadas para esta pergunta">
+            <select multiple name="fontes_json_select" id="fontesSelect"
+                    class="form-select form-select-sm"
+                    aria-label="Fontes selecionadas (menções @)">
+            </select>
+            <div class="fontes-ajuda">
+                <small>Use <kbd>@</kbd> na pergunta para buscar e adicionar fontes (documentos, editais, trilhas). A busca será restrita às fontes selecionadas.</small>
+            </div>
+        </div>
         <div class="composer-ajuda">
             <span>Resposta vem do Model Gateway; fontes só aparecem se o acervo foi consultado.</span>
             <span>Entradas ficam neste navegador — nada sai da máquina além da pergunta ao modelo.</span>
         </div>
     </form>
 </div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+// Autocomplete de fontes para menções @ no Professor
+(function() {
+    const textarea = document.getElementById('pergunta');
+    const fontesSelect = document.getElementById('fontesSelect');
+    const fontesJsonInput = document.getElementById('fontes_json');
+    const form = document.getElementById('formPergunta');
+    const composerFontes = document.getElementById('composerFontes');
+
+    let autocompleteActive = false;
+    let autocompleteIndex = -1;
+    let autocompleteItems = [];
+    let atPosition = -1; // posição do @ na textarea
+
+    // Atualiza o input hidden com o valor do select
+    function syncFontesJson() {
+        const selected = Array.from(fontesSelect.selectedOptions).map(opt => ({
+            tipo: opt.dataset.tipo,
+            id: parseInt(opt.value, 10)
+        }));
+        fontesJsonInput.value = JSON.stringify(selected);
+        // Mostra/oculta o bloco de fontes conforme seleção
+        composerFontes.style.display = fontesSelect.options.length > 0 ? '' : 'none';
+    }
+
+    // Adiciona uma fonte ao select
+    function addFonte(fonte) {
+        // Verifica se já existe
+        const existing = fontesSelect.querySelector(`option[value="${fonte.id}"][data-tipo="${fonte.tipo}"]`);
+        if (existing) {
+            existing.selected = true;
+            return;
+        }
+        const opt = document.createElement('option');
+        opt.value = String(fonte.id);
+        opt.dataset.tipo = fonte.tipo;
+        opt.textContent = fonte.label;
+        opt.selected = true;
+        fontesSelect.appendChild(opt);
+        syncFontesJson();
+    }
+
+    // Remove uma fonte do select
+    function removeFonte(tipo, id) {
+        const opt = fontesSelect.querySelector(`option[value="${id}"][data-tipo="${tipo}"]`);
+        if (opt) {
+            opt.remove();
+            syncFontesJson();
+        }
+    }
+
+    // Busca fontes na API
+    async function buscarFontes(query) {
+        try {
+            const resp = await fetch(`/api/fontes/buscar?q=${encodeURIComponent(query)}`);
+            const data = await resp.json();
+            return data.fontes || [];
+        } catch (e) {
+            console.error('Erro ao buscar fontes:', e);
+            return [];
+        }
+    }
+
+    // Mostra dropdown de autocomplete
+    function showAutocomplete(items) {
+        autocompleteItems = items;
+        autocompleteIndex = -1;
+
+        // Remove dropdown anterior
+        const old = document.getElementById('autocompleteFontes');
+        if (old) old.remove();
+
+        if (items.length === 0) return;
+
+        const dropdown = document.createElement('div');
+        dropdown.id = 'autocompleteFontes';
+        dropdown.className = 'autocomplete-dropdown';
+        dropdown.style.cssText = `
+            position: absolute;
+            z-index: 1000;
+            background: var(--cor-superficie);
+            border: 1px solid var(--cor-borda);
+            border-radius: var(--raio);
+            box-shadow: var(--sombra-2);
+            max-height: 200px;
+            overflow-y: auto;
+            min-width: 250px;
+            font-size: 0.875rem;
+        `;
+
+        items.forEach((item, idx) => {
+            const el = document.createElement('div');
+            el.className = 'autocomplete-item';
+            el.dataset.index = String(idx);
+            el.style.cssText = `
+                padding: 0.5rem 0.75rem;
+                cursor: pointer;
+                display: flex;
+                align-items: center;
+                gap: 0.5rem;
+            `;
+            el.innerHTML = `<span>${item.label}</span>`;
+            el.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                selectAutocompleteItem(idx);
+            });
+            el.addEventListener('mouseenter', () => {
+                autocompleteIndex = idx;
+                updateAutocompleteHighlight();
+            });
+            dropdown.appendChild(el);
+        });
+
+        // Posiciona próximo ao @ usando getBoundingClientRect
+        const coords = getCaretCoordinates(textarea, atPosition);
+        dropdown.style.left = `${coords.left}px`;
+        dropdown.style.top = `${coords.top + 20}px`;
+
+        document.body.appendChild(dropdown);
+        autocompleteActive = true;
+    }
+
+    function hideAutocomplete() {
+        const dropdown = document.getElementById('autocompleteFontes');
+        if (dropdown) dropdown.remove();
+        autocompleteActive = false;
+        autocompleteItems = [];
+        autocompleteIndex = -1;
+    }
+
+    function updateAutocompleteHighlight() {
+        const dropdown = document.getElementById('autocompleteFontes');
+        if (!dropdown) return;
+        const items = dropdown.querySelectorAll('.autocomplete-item');
+        items.forEach((el, idx) => {
+            if (idx === autocompleteIndex) {
+                el.style.background = 'var(--cor-destaque)';
+            } else {
+                el.style.background = '';
+            }
+        });
+    }
+
+    function selectAutocompleteItem(idx) {
+        if (idx >= 0 && idx < autocompleteItems.length) {
+            addFonte(autocompleteItems[idx]);
+            // Remove o @ e o que vem depois do cursor
+            const text = textarea.value;
+            const before = text.slice(0, atPosition);
+            const after = text.slice(textarea.selectionStart);
+            textarea.value = before + after;
+            textarea.focus();
+        }
+        hideAutocomplete();
+    }
+
+    // Obtém coordenadas do cursor na textarea usando getBoundingClientRect
+    function getCaretCoordinates(element, position) {
+        // Cria um elemento temporário para medir a posição do cursor
+        const text = element.value.substring(0, position);
+        const div = document.createElement('div');
+        const computed = getComputedStyle(element);
+        
+        // Copia estilos relevantes
+        div.style.position = 'absolute';
+        div.style.visibility = 'hidden';
+        div.style.whiteSpace = 'pre-wrap';
+        div.style.wordWrap = 'break-word';
+        div.style.font = computed.font;
+        div.style.padding = computed.padding;
+        div.style.border = computed.border;
+        div.style.boxSizing = computed.boxSizing;
+        div.style.maxWidth = computed.maxWidth;
+        div.style.minWidth = computed.minWidth;
+        
+        document.body.appendChild(div);
+        div.textContent = text;
+        
+        const rect = div.getBoundingClientRect();
+        document.body.removeChild(div);
+        
+        return { top: rect.bottom, left: rect.left };
+    }
+
+    // Evento de input na textarea
+    textarea.addEventListener('input', (e) => {
+        const cursorPos = textarea.selectionStart;
+        const text = textarea.value;
+
+        // Procura o último @ antes do cursor
+        const atIndex = text.lastIndexOf('@', cursorPos - 1);
+
+        if (atIndex >= 0 && (atIndex === 0 || /\s/.test(text[atIndex - 1]))) {
+            // Verifica se não estamos já dentro de uma menção
+            const afterAt = text.slice(atIndex + 1, cursorPos);
+            if (!afterAt.includes(' ') && !afterAt.includes('\n')) {
+                atPosition = atIndex;
+                const query = afterAt;
+                buscarFontes(query).then(items => {
+                    if (document.activeElement === textarea) {
+                        showAutocomplete(items);
+                    }
+                });
+                return;
+            }
+        }
+        hideAutocomplete();
+    });
+
+    // Navegação por teclado no autocomplete
+    textarea.addEventListener('keydown', (e) => {
+        if (!autocompleteActive) return;
+
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            autocompleteIndex = Math.min(autocompleteIndex + 1, autocompleteItems.length - 1);
+            updateAutocompleteHighlight();
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            autocompleteIndex = Math.max(autocompleteIndex - 1, -1);
+            updateAutocompleteHighlight();
+        } else if (e.key === 'Enter' || e.key === 'Tab') {
+            e.preventDefault();
+            if (autocompleteIndex >= 0) {
+                selectAutocompleteItem(autocompleteIndex);
+            } else {
+                hideAutocomplete();
+            }
+        } else if (e.key === 'Escape') {
+            hideAutocomplete();
+        }
+    });
+
+    // Esconde autocomplete ao clicar fora
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('#autocompleteFontes') && e.target !== textarea) {
+            hideAutocomplete();
+        }
+    });
+
+    // Sincroniza o select com o hidden input no submit
+    form.addEventListener('submit', () => {
+        syncFontesJson();
+    });
+
+    // Sincroniza também no change do select (remoção via UI nativa)
+    fontesSelect.addEventListener('change', () => {
+        syncFontesJson();
+    });
+
+    // Permite remover fonte clicando nela no select (duplo clique)
+    fontesSelect.addEventListener('dblclick', (e) => {
+        const opt = e.target.closest('option');
+        if (opt && opt.selected) {
+            opt.selected = false;
+            syncFontesJson();
+        }
+    });
+
+    // Estado inicial: oculta bloco se vazio
+    syncFontesJson();
+})();
+</script>
 {% endblock %}

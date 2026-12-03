@@ -187,6 +187,109 @@ async def professor_page(request: Request):
     return _pagina_professor(request, [])
 
 
+def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | None]:
+    """Resolve fontes_json para lista de document_ids.
+
+    fontes_json: JSON array de objetos {tipo: "document"|"notice_version"|"cargo_track", id: int}
+    Retorna: (document_ids, erro) - erro é None se sucesso
+    """
+    if not fontes_json or not fontes_json.strip():
+        return None, None
+
+    try:
+        fontes = json.loads(fontes_json)
+    except json.JSONDecodeError as e:
+        return None, f"fontes_json inválido: {e}"
+
+    if not isinstance(fontes, list):
+        return None, "fontes_json deve ser um array"
+
+    if len(fontes) == 0:
+        return None, None
+
+    document_ids: set[int] = set()
+
+    for i, f in enumerate(fontes):
+        if not isinstance(f, dict):
+            return None, f"fonte[{i}]: deve ser objeto"
+        tipo = f.get("tipo")
+        id_val = f.get("id")
+        if tipo not in ("document", "notice_version", "cargo_track"):
+            return None, f"fonte[{i}]: tipo inválido '{tipo}' (use document|notice_version|cargo_track)"
+        if not isinstance(id_val, int) or id_val <= 0:
+            return None, f"fonte[{i}]: id inválido"
+
+        if tipo == "document":
+            document_ids.add(id_val)
+        elif tipo == "notice_version":
+            # Resolver notice_version para seus documentos
+            result = run_cli(["conhecimento", "listar", "--json", "--edital", str(id_val)])
+            if result["success"] and result["stdout"].strip():
+                try:
+                    docs = json.loads(result["stdout"])
+                    if isinstance(docs, list):
+                        for d in docs:
+                            if isinstance(d, dict):
+                                document_ids.add(d.get("id"))
+                except json.JSONDecodeError:
+                    pass
+        elif tipo == "cargo_track":
+            # Resolver cargo_track para documentos das posições confirmadas
+            # 1. Buscar a trilha com posições
+            result = run_cli(["trilha", "mostrar", str(id_val), "--json"])
+            if result["success"] and result["stdout"].strip():
+                try:
+                    trilha = json.loads(result["stdout"])
+                    if isinstance(trilha, dict):
+                        posicoes = trilha.get("posicoes", [])
+                        # Coletar chaves de edital das posições confirmadas
+                        edital_chaves: set[str] = set()
+                        for p in posicoes:
+                            if isinstance(p, dict) and p.get("estado") == "confirmado":
+                                edital_chave = p.get("edital")
+                                if edital_chave:
+                                    edital_chaves.add(str(edital_chave))
+
+                        if edital_chaves:
+                            # 2. Buscar todos os editais para mapear chave -> notice_version_id
+                            result2 = run_cli(["edital", "listar", "--json"])
+                            if result2["success"] and result2["stdout"].strip():
+                                try:
+                                    editais = json.loads(result2["stdout"])
+                                    if isinstance(editais, list):
+                                        edital_para_nv: dict[str, int] = {}
+                                        for e in editais:
+                                            if isinstance(e, dict):
+                                                chave = e.get("chave") or e.get("identificacao")
+                                                nv_id = e.get("id")
+                                                if chave and nv_id:
+                                                    edital_para_nv[str(chave)] = nv_id
+
+                                        # 3. Para cada edital_chave, buscar documentos
+                                        for chave in edital_chaves:
+                                            nv_id = edital_para_nv.get(chave)
+                                            if nv_id:
+                                                result3 = run_cli(["conhecimento", "listar", "--json", "--edital", str(nv_id)])
+                                                if result3["success"] and result3["stdout"].strip():
+                                                    try:
+                                                        docs = json.loads(result3["stdout"])
+                                                        if isinstance(docs, list):
+                                                            for d in docs:
+                                                                if isinstance(d, dict):
+                                                                    document_ids.add(d.get("id"))
+                                                    except json.JSONDecodeError:
+                                                        pass
+                                except json.JSONDecodeError:
+                                    pass
+                except json.JSONDecodeError:
+                    pass
+
+    # Se o usuário selecionou fontes mas não resolveu nenhum documento,
+    # retorna lista vazia (não None) para sinalizar "seleção feita mas sem docs"
+    # O chamador deve tratar [] como "sem trechos na seleção"
+    return sorted(document_ids), None
+
+
 @app.post("/professor/conversar")
 async def professor_conversar(
     request: Request,
@@ -195,12 +298,79 @@ async def professor_conversar(
     disciplina: str = Form(""),
     edital: str = Form(""),
     historico: str = Form(""),
+    fontes_json: str = Form(""),
 ):
     texto = (pergunta or "").strip() or (sugestao or "").strip()
     texto = texto[:_MAX_PERGUNTA]
     disciplina = (disciplina or "").strip()[:120]
     edital = (edital or "").strip()[:80]
     historico_limpo = _parse_historico(historico)
+
+    # Resolver fontes_json para document_ids
+    document_ids, erro_fontes = _resolver_fontes_json(fontes_json)
+    if erro_fontes:
+        dados = {
+            "pergunta": texto,
+            "resposta": f"Erro nas fontes selecionadas: {erro_fontes}",
+            "status": "erro",
+            "fontes": [],
+            "consultou_documentos": False,
+            "provedor": None,
+            "modelo": None,
+            "tokens": 0,
+            "latencia_ms": 0,
+            "detalhe": erro_fontes,
+        }
+        mensagens = historico_limpo + [
+            {"papel": "aluno", "texto": texto},
+            {"papel": "professor", "texto": dados.get("resposta", ""), "resp": dados},
+        ]
+        if (request.headers.get("hx-request") or "").lower() == "true":
+            partes = [
+                templates.get_template("_mensagem.html").render({"m": m})
+                for m in mensagens[-2:]
+            ]
+            return HTMLResponse(content="".join(partes))
+        return _pagina_professor(
+            request,
+            mensagens,
+            pergunta="",
+            disciplina=disciplina,
+            edital=edital,
+        )
+
+    # Se fontes_json foi informado mas resolveu a lista vazia (seleção feita, sem docs),
+    # responde explicitamente "sem trechos na seleção" — não cai para busca global
+    if document_ids is not None and len(document_ids) == 0:
+        dados = {
+            "pergunta": texto,
+            "resposta": "Sem trechos na seleção: as fontes mencionadas não possuem documentos indexados.",
+            "status": "sem_documentos",
+            "fontes": [],
+            "consultou_documentos": False,
+            "provedor": None,
+            "modelo": None,
+            "tokens": 0,
+            "latencia_ms": 0,
+            "detalhe": "fontes_selecionadas_sem_documentos",
+        }
+        mensagens = historico_limpo + [
+            {"papel": "aluno", "texto": texto},
+            {"papel": "professor", "texto": dados.get("resposta", ""), "resp": dados},
+        ]
+        if (request.headers.get("hx-request") or "").lower() == "true":
+            partes = [
+                templates.get_template("_mensagem.html").render({"m": m})
+                for m in mensagens[-2:]
+            ]
+            return HTMLResponse(content="".join(partes))
+        return _pagina_professor(
+            request,
+            mensagens,
+            pergunta="",
+            disciplina=disciplina,
+            edital=edital,
+        )
 
     args = ["professor", "conversar", texto, "--json"]
     if disciplina:
@@ -209,6 +379,8 @@ async def professor_conversar(
         args += ["--edital", edital]
     if historico_limpo:
         args += ["--historico", json.dumps(historico_limpo, ensure_ascii=False)]
+    if document_ids is not None:
+        args += ["--document-ids", *[str(d) for d in document_ids]]
 
     result = run_cli(args)
 
@@ -908,6 +1080,89 @@ async def config_testar(
         results["aviso"] = "nada para testar"
     body = "\n".join(f"{k}: {v}" for k, v in results.items())
     return HTMLResponse(content=f'<pre class="saida">{_escape_html(body)}</pre>')
+
+
+# ===== API para menções @ no Professor (ADR-006 item 5) =====
+
+
+def _buscar_fontes_autocomplete(q: str) -> list[dict[str, Any]]:
+    """Busca documentos, versões de edital e trilhas para autocomplete de menções @.
+
+    Retorna lista de dicts com: id, tipo (document|notice_version|cargo_track), label.
+    """
+    q = (q or "").strip().lower()
+    if not q:
+        return []
+
+    resultados: list[dict[str, Any]] = []
+
+    # Busca Document (Knowledge Engine)
+    result = run_cli(["conhecimento", "listar", "--json"])
+    if result["success"] and result["stdout"].strip():
+        try:
+            docs = json.loads(result["stdout"])
+            if isinstance(docs, list):
+                for d in docs:
+                    if isinstance(d, dict):
+                        nome = str(d.get("filename", "") or d.get("nome", "") or f"doc #{d.get('id')}")
+                        if q in nome.lower():
+                            resultados.append({
+                                "id": d.get("id"),
+                                "tipo": "document",
+                                "label": f"📄 {nome}",
+                            })
+        except json.JSONDecodeError:
+            pass
+
+    # Busca NoticeVersion (editais)
+    result = run_cli(["edital", "listar", "--json"])
+    if result["success"] and result["stdout"].strip():
+        try:
+            editais = json.loads(result["stdout"])
+            if isinstance(editais, list):
+                for e in editais:
+                    if isinstance(e, dict):
+                        ident = e.get("identificacao") or e.get("chave") or f"edital #{e.get('id')}"
+                        if q in str(ident).lower():
+                            resultados.append({
+                                "id": e.get("id"),
+                                "tipo": "notice_version",
+                                "label": f"📋 {ident}",
+                            })
+        except json.JSONDecodeError:
+            pass
+
+    # Busca CargoTrack (trilhas)
+    result = run_cli(["trilha", "listar", "--json"])
+    if result["success"] and result["stdout"].strip():
+        try:
+            trilhas = json.loads(result["stdout"])
+            if isinstance(trilhas, list):
+                for t in trilhas:
+                    if isinstance(t, dict):
+                        nome = str(t.get("nome", "") or f"trilha #{t.get('id')}")
+                        if q in nome.lower():
+                            resultados.append({
+                                "id": t.get("id"),
+                                "tipo": "cargo_track",
+                                "label": f"🛤️ {nome}",
+                            })
+        except json.JSONDecodeError:
+            pass
+
+    # Limitar resultados
+    return resultados[:20]
+
+
+@app.get("/api/fontes/buscar")
+async def api_fontes_buscar(q: str = ""):
+    """Endpoint de autocomplete para menções @ no Professor.
+
+    Query param: q (string de busca)
+    Retorna: JSON array com objetos {id, tipo, label}
+    """
+    fontes = _buscar_fontes_autocomplete(q)
+    return {"fontes": fontes}
 
 
 @app.get("/health")
