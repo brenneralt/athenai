@@ -673,11 +673,224 @@ def editais_revisao_finalizar(request: Request, chave: str):
     )
 
 
-# ===== Config =====
+# ===== Trilhas de Cargo (ADR-006) =====
 
-@app.get("/config", response_class=HTMLResponse)
-async def config_page(request: Request):
-    return templates.TemplateResponse(request, "config.html", {"r": _resumo()})
+def _dados_trilha_json(nome: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Obtém os dados de uma trilha via CLI em formato JSON."""
+    result = run_cli(["trilha", "mostrar", nome, "--json"])
+    saida = result["stdout"].strip()
+    if not saida:
+        return None, _texto(result)
+    try:
+        dados = json.loads(saida)
+        return dados, None
+    except json.JSONDecodeError:
+        return None, f"saída ilegível do CLI: {saida[:200]}"
+
+
+def _posicoes_disponiveis() -> tuple[list[dict[str, Any]], str | None]:
+    """Lista posições disponíveis para associar a uma trilha (via SQLAlchemy direto)."""
+    try:
+        from sqlalchemy import select
+        from athenai.contests.models import Position, NoticeVersion
+        from athenai.core.database import make_engine, make_session_factory
+
+        engine = make_engine(_DB_PATH)
+        Sessao = make_session_factory(engine)
+
+        with Sessao() as db:
+            # Buscar posições com join no edital para obter chave e identificacao
+            posicoes = db.query(Position).join(NoticeVersion).options().all()
+
+            resultado = []
+            for pos in posicoes:
+                edital = pos.edital
+                resultado.append({
+                    "id": pos.id,
+                    "nome": pos.nome,
+                    "edital": edital.chave if edital else "Desconhecido",
+                    "orgao": edital.identificacao if edital else None,
+                    "versao": edital.versao if edital else None,
+                    "escolaridade_exigida": pos.escolaridade_exigida,
+                })
+            return resultado, None
+    except Exception as e:
+        return [], f"Erro ao listar posições: {str(e)}"
+
+
+def _contexto_trilhas(aviso: tuple[str, str] | None = None, trilhas: list | None = None) -> dict[str, Any]:
+    """Contexto da página de trilhas: dados reais + aviso opcional."""
+    result = run_cli(["trilha", "listar", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            trilhas_dados = json.loads(saida)
+            if isinstance(trilhas_dados, list):
+                # Adicionar total_posicoes e confirmadas calculados
+                for t in trilhas_dados:
+                    posicoes = t.get("posicoes", [])
+                    t["total_posicoes"] = len(posicoes)
+                    t["confirmadas"] = sum(1 for p in posicoes if p.get("estado") == "confirmado")
+        except json.JSONDecodeError:
+            trilhas_dados = []
+    else:
+        trilhas_dados = []
+    
+    contexto: dict[str, Any] = {"trilhas": trilhas_dados if trilhas_dados else trilhas or [], "aviso": aviso}
+    if aviso and not result["success"]:
+        contexto["erro"] = aviso[1]
+    return contexto
+
+
+# ===== CargoTrack (trilhas) - ROTAS ESPECÍFICAS ANTES DE PARÂMETRICAS =====
+
+# Rotas específicas (devem vir ANTES de rotas com parâmetros {nome})
+
+@app.get("/trilhas/_form-criar", response_class=HTMLResponse)
+async def trilhas_form_criar(request: Request):
+    """Formulário de criação de trilha (para carregar via HTMX)."""
+    return templates.TemplateResponse(request, "_trilha_form_criar.html", {"csrf_token": ""})
+
+
+@app.get("/trilhas/posicoes")
+async def trilhas_posicoes(q: str | None = None):
+    """API para buscar posições disponíveis (para autocompletar)."""
+    posicoes, erro = _posicoes_disponiveis()
+    if erro:
+        return {"erro": erro}
+    
+    # Filtrar por query se fornecida
+    if q:
+        q_lower = q.lower()
+        posicoes = [p for p in posicoes if q_lower in str(p.get("nome", "")).lower() or 
+                    q_lower in str(p.get("edital", "")).lower() or
+                    q_lower in str(p.get("orgao", "")).lower()]
+    
+    return {"posicoes": posicoes, "total": len(posicoes)}
+
+
+# Rotas com parâmetros (mais genéricas)
+
+@app.get("/trilhas", response_class=HTMLResponse)
+async def trilhas_page(request: Request):
+    """Página principal de trilhas - lista todas as trilhas."""
+    return templates.TemplateResponse(request, "trilhas.html", _contexto_trilhas())
+
+
+@app.get("/trilhas/{nome}", response_class=HTMLResponse)
+async def trilha_detalhe(request: Request, nome: str):
+    """Detalhe de uma trilha específica."""
+    dados, erro = _dados_trilha_json(nome)
+    if erro:
+        return templates.TemplateResponse(
+            request, "trilhas.html", _contexto_trilhas(("erro", erro))
+        )
+    # Calcular total_posicoes e confirmadas se não estiverem no dado
+    if dados:
+        posicoes = dados.get("posicoes", [])
+        dados["total_posicoes"] = len(posicoes)
+        dados["confirmadas"] = sum(1 for p in posicoes if p.get("estado") == "confirmado")
+    return templates.TemplateResponse(request, "trilhas.html", {"trilha": dados, "trilhas": []})
+
+
+@app.post("/trilhas", response_class=HTMLResponse)
+async def trilhas_criar(
+    request: Request,
+    nome: str = Form(...),
+    escolaridade: str | None = Form(None),
+    arquivada: bool = Form(False),
+):
+    """Criar uma nova trilha."""
+    args = ["trilha", "criar", nome]
+    if escolaridade:
+        args += ["--escolaridade", escolaridade]
+    if arquivada:
+        args.append("--arquivada")
+    result = run_cli(args)
+    texto = _texto(result)
+    
+    if result["success"]:
+        # Recarregar a lista atualizada
+        contexto = _contexto_trilhas()
+        contexto["mensagem"] = "sucesso"
+        contexto["tipo"] = "sucesso"
+        contexto["icone"] = "check-circle"
+        contexto["texto"] = texto
+        return templates.TemplateResponse(request, "trilhas.html", contexto)
+    
+    contexto = _contexto_trilhas()
+    contexto["mensagem"] = "erro"
+    contexto["tipo"] = "erro"
+    contexto["icone"] = "alert-triangle"
+    contexto["texto"] = texto
+    return templates.TemplateResponse(request, "trilhas.html", contexto)
+
+
+@app.post("/trilhas/{nome}/posicoes/associar")
+async def trilhas_adicionar_posicao(
+    nome: str,
+    posicao_id: int = Form(...),
+    papel: str = Form("principal"),
+    estado: str = Form("pendente"),
+    observacao: str | None = Form(None),
+):
+    """Associar uma posição a uma trilha."""
+    args = ["trilha", "adicionar-posicao", nome, str(posicao_id), "--papel", papel, "--estado", estado]
+    if observacao:
+        args += ["--observacao", observacao]
+    result = run_cli(args)
+    return cmd_result(result)
+
+
+@app.delete("/trilhas/{nome}/{posicao_id}/remover")
+async def trilhas_remover_posicao(nome: str, posicao_id: int):
+    """Remover uma posição de uma trilha."""
+    result = run_cli(["trilha", "remover-posicao", nome, str(posicao_id)])
+    return cmd_result(result)
+
+
+@app.post("/trilhas/{nome}/buscar-posicoes")
+async def trilhas_buscar_posicoes(nome: str, query: str = Form(...)):
+    """Buscar posições dentro de uma trilha específica."""
+    posicoes, erro = _posicoes_disponiveis()
+    if erro:
+        return {"erro": erro, "posicoes": []}
+    
+    # Filtrar por query
+    q_lower = query.lower()
+    posicoes_filtradas = [p for p in posicoes if q_lower in str(p.get("nome", "")).lower() or 
+                          q_lower in str(p.get("edital", "")).lower() or
+                          q_lower in str(p.get("orgao", "")).lower()]
+    
+    return {"posicoes": posicoes_filtradas, "total": len(posicoes_filtradas)}
+
+
+@app.get("/trilhas/{nome}/posicoes-disponiveis", response_class=HTMLResponse)
+async def trilhas_posicoes_disponiveis_page(request: Request, nome: str, q: str = ""):
+    """Página de busca de posições disponíveis para associar a uma trilha."""
+    posicoes, erro = _posicoes_disponiveis()
+    if q:
+        q_lower = q.lower()
+        posicoes = [p for p in posicoes if q_lower in str(p.get("nome", "")).lower() or 
+                    q_lower in str(p.get("edital", "")).lower() or
+                    q_lower in str(p.get("orgao", "")).lower()]
+    
+    # Buscar a trilha para mostrar nome no topo
+    trilha, _ = _dados_trilha_json(nome)
+    
+    return templates.TemplateResponse(
+        request,
+        "trilhas.html",
+        {
+            "trilha": trilha,
+            "trilhas": [],
+            "posicoes_disponiveis": posicoes,
+            "query": q,
+        }
+    )
+
+
+# ===== Config =====
 
 
 @app.post("/config/testar")

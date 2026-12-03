@@ -1,0 +1,49 @@
+{% if mensagem %}
+<div class="alerta alerta-{{ tipo }}" hx-swap-oob="true">
+    <i class="bi bi-{{ icone }}"></i> {{ mensagem }}
+</div>
+{% endif %}
+
+<form class="formulario" hx-post="/trilhas" 
+      hx-target="#criar-trilha" 
+      hx-swap="innerHTML"
+      hx-on="afterSwap: clearForm()">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    
+    <div class="mb-3">
+        <label class="form-label" for="nome">Nome da Trilha *</label>
+        <input type="text" class="form-control" id="nome" name="nome" required>
+        <div class="form-text">Nome único para identificar a trilha</div>
+    </div>
+    
+    <div class="mb-3">
+        <label class="form-label" for="escolaridade">Escolaridade</label>
+        <input type="text" class="form-control" id="escolaridade" name="escolaridade">
+        <div class="form-text">Ex.: Superior, Médio, Técnico</div>
+    </div>
+    
+    <div class="mb-3">
+        <label class="form-check">
+            <input type="checkbox" name="arquivada" value="true">
+            <span>Arquivada</span>
+        </label>
+    </div>
+    
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primaria">
+            <i class="bi bi-save"></i> Criar Trilha
+        </button>
+        <button type="button" class="btn btn-secundaria" data-bs-dismiss="modal">
+            Cancelar
+        </button>
+    </div>
+</form>
+
+<script>
+function clearForm() {
+    const form = document.querySelector('#criar-trilha form');
+    if (form) {
+        form.reset();
+    }
+}
+</script>

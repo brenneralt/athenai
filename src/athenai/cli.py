@@ -14,6 +14,8 @@ Comandos:
 - `athenai compatibilidade` — avaliar adequação, prontidão, probabilidade (tarefa 7).
 - `athenai plano` — gerar plano semanal reverso até a prova (tarefa 8).
 - `athenai biblioteca listar|salvar` — gerenciar biblioteca de editais históricos.
+- `athenai trilha criar|listar|adicionar-posicao|remover-posicao` — gerenciar
+  trilhas de cargo (ADR-006).
 - `athenai vault exportar` — exportação de mão única para o Obsidian (tarefa 9).
 - `athenai questoes importar` — importar questões de JSON (Fase 2, ADR-003).
 - `athenai questoes responder` — registrar tentativa em uma questão (Fase 2).
@@ -1184,6 +1186,41 @@ def main(argv: list[str] | None = None) -> int:
     salvar.add_argument("chave", help="chave única do concurso (ex.: ibge-03-2026)")
     salvar.add_argument("--observacao", default="", help="observação sobre o edital")
 
+    # Trilhas de Cargo (ADR-006)
+    trilha = sub.add_parser("trilha", help="gerenciar trilhas de cargo (ADR-006)")
+    sub_trilha = trilha.add_subparsers(dest="subcomando", required=True)
+
+    criar = sub_trilha.add_parser("criar", help="criar nova trilha")
+    criar.add_argument("nome", help="nome da trilha")
+    criar.add_argument("--escolaridade", default=None, help="escolaridade exigida (opcional)")
+    criar.add_argument("--arquivada", action="store_true", default=False, help="criar como arquivada")
+
+    listar_t = sub_trilha.add_parser("listar", help="listar trilhas")
+    listar_t.add_argument("--arquivadas", action="store_true", default=False, help="incluir trilhas arquivadas")
+    listar_t.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    add_pos = sub_trilha.add_parser("adicionar-posicao", help="associar posição a uma trilha")
+    add_pos.add_argument("trilha", help="nome da trilha")
+    add_pos.add_argument("posicao_id", type=int, help="ID da posição")
+    add_pos.add_argument("--papel", default="principal", help="papel da posição na trilha (principal, historico, semelhante)")
+    add_pos.add_argument("--estado", default="pendente", help="estado da associação (pendente, confirmado)")
+    add_pos.add_argument("--observacao", default=None, help="observação sobre a associação")
+    add_pos.add_argument("--origem", default="usuario", help="origem da associação (usuario, ia)")
+    add_pos.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    rem_pos = sub_trilha.add_parser("remover-posicao", help="remover associação de posição da trilha")
+    rem_pos.add_argument("trilha", help="nome da trilha")
+    rem_pos.add_argument("posicao_id", type=int, help="ID da posição a remover")
+    rem_pos.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    mostrar = sub_trilha.add_parser("mostrar", help="mostrar detalhes de uma trilha")
+    mostrar.add_argument("nome", help="nome da trilha")
+    mostrar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+    criar.set_defaults(func=cmd_trilha_criar)
+    listar_t.set_defaults(func=cmd_trilha_listar)
+    add_pos.set_defaults(func=cmd_trilha_adicionar_posicao)
+    rem_pos.set_defaults(func=cmd_trilha_remover_posicao)
+
     # Exportação para o Obsidian (GEMINI 5.7 e 11, tarefa 9)
     vault = sub.add_parser("vault", help="exportação de mão única para o Obsidian (5.7, tarefa 9)")
     vault_sub = vault.add_subparsers(dest="subcomando", required=True)
@@ -1419,6 +1456,18 @@ def main(argv: list[str] | None = None) -> int:
         # Delegar para o CLI do knowledge
         import sys
         return conhecimento_main(sys.argv[2:])
+
+    if args.comando == "trilha":
+        if args.subcomando == "criar":
+            return cmd_trilha_criar(args)
+        if args.subcomando == "listar":
+            return cmd_trilha_listar(args)
+        if args.subcomando == "mostrar":
+            return cmd_trilha_mostrar(args)
+        if args.subcomando == "adicionar-posicao":
+            return cmd_trilha_adicionar_posicao(args)
+        if args.subcomando == "remover-posicao":
+            return cmd_trilha_remover_posicao(args)
 
     return 2
 
@@ -2351,6 +2400,192 @@ def cmd_diagnostico(
         escrever("Use --iniciar para nova sessão, --listar para ver, --relatorio ID para resultado")
         return 2
 
+
+# ---------- trilhas de cargo (ADR-006) ----------
+
+
+def cmd_trilha_criar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Cria uma nova trilha de cargo."""
+    from athenai.contests import trilhas
+
+    Sessao = Sessao or _sessao()
+    with Sessao() as db:
+        try:
+            trilha = trilhas.criar_trilha(
+                db,
+                nome=args.nome,
+                escolaridade=args.escolaridade,
+                arquivada=args.arquivada,
+            )
+            db.commit()
+        except trilhas.ErroTrilha as erro:
+            escrever(f"Erro: {erro}")
+            return 2
+        escrever(
+            f"Trilha criada: {trilha.nome}"
+            + (f" (escolaridade: {trilha.escolaridade})" if trilha.escolaridade else "")
+            + (" — arquivada" if trilha.arquivada else "")
+        )
+    return 0
+
+
+def cmd_trilha_listar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista trilhas (ativas por padrão, ou todas com --arquivadas)."""
+    from athenai.contests import trilhas
+
+    Sessao = Sessao or _sessao()
+    como_json = bool(getattr(args, "json", False))
+    with Sessao() as db:
+        trilhas_lista = trilhas.listar_trilhas(db, arquivadas=args.arquivadas)
+        if como_json:
+            linhas = [trilhas._dados_trilha(t) for t in trilhas_lista]
+            escrever(json.dumps(linhas, ensure_ascii=False))
+            return 0
+
+        if not trilhas_lista:
+            escrever("Nenhuma trilha encontrada.")
+            if not args.arquivadas:
+                escrever("Use --arquivadas para incluir trilhas arquivadas.")
+            return 0
+
+        for t in trilhas_lista:
+            status = "[arquivada]" if t.arquivada else "[ativa]"
+            total = len(t.posicoes) if t.posicoes else 0
+            escrever(
+                f"{status} {t.nome}"
+                + (f" (escolaridade: {t.escolaridade})" if t.escolaridade else "")
+                + f" — {total} posição(ões)"
+            )
+    return 0
+
+
+def cmd_trilha_mostrar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra detalhes de uma trilha específica."""
+    from sqlalchemy import select
+    from athenai.contests import trilhas
+    from athenai.contests.models import CargoTrack
+
+    Sessao = Sessao or _sessao()
+    como_json = bool(getattr(args, "json", False))
+    with Sessao() as db:
+        trilha = db.scalars(
+            select(CargoTrack).where(CargoTrack.nome.ilike(args.nome))
+        ).first()
+        if trilha is None:
+            escrever(f"Erro: trilha '{args.nome}' não encontrada")
+            return 2
+
+        if como_json:
+            dados = trilhas._dados_trilha(trilha)
+            escrever(json.dumps(dados, ensure_ascii=False))
+        else:
+            total = len(trilha.posicoes) if trilha.posicoes else 0
+            escrever(
+                f"Trilha: {trilha.nome}"
+                + (f" (escolaridade: {trilha.escolaridade})" if trilha.escolaridade else "")
+                + (" — arquivada" if trilha.arquivada else "")
+                + f"\nPosições: {total}"
+            )
+    return 0
+
+
+def cmd_trilha_adicionar_posicao(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Associa uma posição a uma trilha."""
+    from sqlalchemy import select
+    from athenai.contests import trilhas
+    from athenai.contests.models import CargoTrack, Position
+
+    Sessao = Sessao or _sessao()
+    como_json = bool(getattr(args, "json", False))
+    with Sessao() as db:
+        # Busca a trilha pelo nome
+        trilha = db.scalars(
+            select(CargoTrack).where(CargoTrack.nome.ilike(args.trilha))
+        ).first()
+        if trilha is None:
+            escrever(f"Erro: trilha '{args.trilha}' não encontrada")
+            return 2
+
+        # Busca a posição pelo ID
+        posicao = db.get(Position, args.posicao_id)
+        if posicao is None:
+            escrever(f"Erro: posição #{args.posicao_id} não encontrada")
+            return 2
+
+        try:
+            assoc = trilhas.adicionar_posicao(
+                db,
+                trilha,
+                posicao,
+                papel=args.papel,
+                estado=args.estado,
+                observacao=args.observacao,
+                origem=args.origem,
+            )
+            db.commit()
+        except trilhas.ErroTrilha as erro:
+            escrever(f"Erro: {erro}")
+            return 2
+
+        if como_json:
+            dados = trilhas._dados_trilha(trilha)
+            escrever(json.dumps(dados, ensure_ascii=False))
+        else:
+            escrever(
+                f"Posição '{posicao.nome}' associada à trilha '{trilha.nome}'"
+                + f" ({args.papel}, {args.estado})"
+            )
+    return 0
+
+
+def cmd_trilha_remover_posicao(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Remove uma posição de uma trilha."""
+    from sqlalchemy import select
+    from athenai.contests import trilhas
+    from athenai.contests.models import CargoTrack, Position
+
+    Sessao = Sessao or _sessao()
+    como_json = bool(getattr(args, "json", False))
+    with Sessao() as db:
+        # Busca a trilha pelo nome
+        trilha = db.scalars(
+            select(CargoTrack).where(CargoTrack.nome.ilike(args.trilha))
+        ).first()
+        if trilha is None:
+            escrever(f"Erro: trilha '{args.trilha}' não encontrada")
+            return 2
+
+        # Busca a posição pelo ID
+        posicao = db.get(Position, args.posicao_id)
+        if posicao is None:
+            escrever(f"Erro: posição #{args.posicao_id} não encontrada")
+            return 2
+
+        assoc = trilhas.remover_posicao(db, trilha, args.posicao_id)
+        if assoc is None:
+            escrever(
+                f"Erro: posição '{posicao.nome}' não está associada à trilha '{trilha.nome}'"
+            )
+            return 2
+
+        db.commit()
+
+        if como_json:
+            dados = trilhas._dados_trilha(trilha)
+            escrever(json.dumps(dados, ensure_ascii=False))
+        else:
+            escrever(f"Posição '{posicao.nome}' removida da trilha '{trilha.nome}'")
+    return 0
 
 if __name__ == "__main__":
     raise SystemExit(main())

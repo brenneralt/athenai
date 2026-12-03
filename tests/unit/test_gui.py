@@ -34,8 +34,13 @@ ROTAS = [
     "/plano",
     "/conhecimento",
     "/editais",
-    "/config",
+    "/trilhas",
     "/health",
+]
+
+# Rota POST para teste separado
+ROTAS_POST = [
+    "/config/testar",
 ]
 
 ORDEM_MENU = [
@@ -46,6 +51,7 @@ ORDEM_MENU = [
     "/plano",
     "/conhecimento",
     "/editais",
+    "/trilhas",
     "/config",
 ]
 
@@ -116,9 +122,18 @@ def _payload_ok(**trocas) -> dict:
 def test_todas_as_paginas_abrem(gui):
     m, cliente = gui
     m._resumo = lambda: {"erros": []}  # páginas de apoio não precisam do subprocesso
+    # Substitui run_cli para evitar chamadas ao subprocesso
+    def fake_cli(args):
+        return {"exit_code": 0, "stdout": "[]", "stderr": "", "success": True}
+    m.run_cli = fake_cli
     for rota in ROTAS:
         resposta = cliente.get(rota)
         assert resposta.status_code == 200, f"{rota} → {resposta.status_code}"
+
+    # Testa rotas POST com dados válidos
+    for rota in ROTAS_POST:
+        resposta = cliente.post(rota)
+        assert resposta.status_code == 200, f"{rota} POST → {resposta.status_code}"
 
 
 def test_paginas_nao_usam_cdn_nem_recurso_remoto(gui):

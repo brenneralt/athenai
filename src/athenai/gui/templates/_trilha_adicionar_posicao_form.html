@@ -1,0 +1,71 @@
+<div class="modal fade" id="modalAdicionarPosicaoForm" tabindex="-1">
+  <div class="modal-conteudo">
+    <div class="modal-cabecalho">
+      <h5 class="modal-titulo"><i class="bi bi-plus-lg"></i> Associar Posição a Trilha</h5>
+      <button type="button" class="botao-fechar" data-bs-dismiss="modal">
+        <i class="bi bi-x"></i>
+      </button>
+    </div>
+    <div class="modal-corpo">
+      <form hx-post="/trilhas/{trilha}/posicoes/associar" 
+            hx-target="body" 
+            hx-swap="outerHTML"
+            hx-on="afterSwap: showToast('Posição associada com sucesso!')">
+        <input type="hidden" id="trilha-nome" value="{trilha}">
+        
+        <div class="mb-3">
+          <label class="form-label" for="posicao-id">ID da Posição</label>
+          <input type="number" class="form-control" id="posicao-id" name="posicao_id" required>
+          <div class="form-text">Use o ID da posição importada do edital</div>
+        </div>
+        
+        <div class="mb-3">
+          <label class="form-label" for="papel">Papel</label>
+          <select class="form-select" id="papel" name="papel">
+            <option value="principal">Principal</option>
+            <option value="historico">Histórico</option>
+            <option value="semelhante">Semelhante</option>
+          </select>
+        </div>
+        
+        <div class="mb-3">
+          <label class="form-label" for="estado">Estado</label>
+          <select class="form-select" id="estado" name="estado">
+            <option value="pendente">Pendente</option>
+            <option value="confirmado">Confirmado</option>
+          </select>
+        </div>
+        
+        <div class="mb-3">
+          <label class="form-label" for="observacao">Observação</label>
+          <textarea class="form-control" id="observacao" name="observacao" rows="2"></textarea>
+        </div>
+        
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primaria">
+            <i class="bi bi-save"></i> Associar
+          </button>
+          <button type="button" class="btn btn-secundaria" data-bs-dismiss="modal">
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+function showToast(msg) {
+    const toast = document.createElement('div');
+    toast.className = 'toast fade show';
+    toast.style.position = 'fixed';
+    toast.style.bottom = '20px';
+    toast.style.right = '20px';
+    toast.style.padding = '1rem';
+    toast.style.background = 'var(--color-sucesso)';
+    toast.style.color = 'white';
+    toast.textContent = msg;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 3000);
+}
+</script>

@@ -1,0 +1,95 @@
+<div style="margin-top: 1rem;">
+  <h6 class="mb-3"><i class="bi bi-search"></i> Buscar Posições Disponíveis</h6>
+  <p class="small mb-2">Procure posições por nome, edital ou órgão:</p>
+  
+  <input type="text" id="busca-posicoes" class="form-control mb-3" 
+         placeholder="Digite para buscar posições...">
+  
+  <div id="resultados-busca" style="display: none;">
+    <table class="table table-sm">
+      <thead class="table-light">
+        <tr>
+          <th>Nome</th>
+          <th>Edital</th>
+          <th>Órgão</th>
+          <th>Ações</th>
+        </tr>
+      </thead>
+      <tbody id="resultados-busca-tbody">
+      </tbody>
+    </table>
+  </div>
+  
+  <div id="nenhum-resultado" class="estado-vazio" style="display: none;">
+    <i class="bi bi-search"></i>
+    <p class="small">Nenhuma posição encontrada.</p>
+    <p class="small text-muted">Associe uma posição a um edital primeiro em "Editais → Posições".</p>
+  </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  const busca = document.getElementById('busca-posicoes');
+  const resultados = document.getElementById('resultados-busca');
+  const tbody = document.getElementById('resultados-busca-tbody');
+  const nenhum = document.getElementById('nenhum-resultado');
+  const trilhaNome = '{{ trilha.nome }}';
+  
+  if (busca) {
+    let timeout;
+    busca.addEventListener('input', function() {
+      clearTimeout(timeout);
+      const termo = this.value.trim();
+      
+      if (termo.length < 3) {
+        resultados.style.display = 'none';
+        nenhum.style.display = 'none';
+        tbody.innerHTML = '';
+        return;
+      }
+      
+      fetch('/api/posicoes?q=' + encodeURIComponent(termo))
+        .then(r => r.json())
+        .then(data => {
+          tbody.innerHTML = (data.posicoes || []).map(pos => `
+            <tr data-pos-id="${pos.id}">
+              <td>${pos.nome}</td>
+              <td><span class="chip chip-info">${pos.edital}</span></td>
+              <td>${pos.orgao}</td>
+              <td>
+                <button class="icon-btn pequeno btn sucesso btn-sm associar-posicao" 
+                        data-pos-id="${pos.id}"
+                        data-trilha="${trilhaNome}">
+                  <i class="bi bi-plus-lg"></i>
+                </button>
+              </td>
+            </tr>
+          `).join('');
+          
+          resultados.style.display = (data.posicoes && data.posicoes.length > 0) ? 'block' : 'none';
+          nenhum.style.display = (!data.posicoes || data.posicoes.length === 0) ? 'block' : 'none';
+        });
+    }
+  }
+  
+  document.addEventListener('click', function(e) {
+    if (e.target.closest('.associar-posicao')) {
+      const btn = e.target.closest('.associar-posicao');
+      const posId = btn.dataset.posId;
+      const trilha = btn.dataset.trilha;
+      
+      if (confirm('Associar esta posição à trilha "' + trilha + '"?')) {
+        fetch('/trilhas/' + encodeURIComponent(trilha) + '/' + posId + '/associar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        })
+        .then(r => {
+          if (r.ok) {
+            location.reload();
+          }
+        });
+      }
+    }
+  });
+});
+</script>
