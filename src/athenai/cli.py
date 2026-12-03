@@ -1094,6 +1094,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help='JSON [{"papel": "aluno"|"professor", "texto": "..."}] das rodadas anteriores',
     )
+    conv.add_argument(
+        "--document-ids",
+        type=int,
+        nargs="*",
+        default=None,
+        help="IDs de documentos para restringir a busca (menções @)",
+    )
     conv.add_argument("--json", action="store_true", help="saída estruturada (para a GUI)")
     conv.set_defaults(func=cmd_professor_conversar)
 
@@ -1289,6 +1296,7 @@ def main(argv: list[str] | None = None) -> int:
     lst_k.add_argument("--edital", type=int, default=None)
     lst_k.add_argument("--status", choices=["pending", "processing", "ready", "error"])
     lst_k.add_argument("--limite", type=int, default=50)
+    lst_k.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     show_k = sub_conhec.add_parser("mostrar", help="mostrar detalhes de um documento")
     show_k.add_argument("doc_id", type=int)
@@ -1820,6 +1828,7 @@ def cmd_professor_conversar(
             questao_id=args.questao,
             top_k=args.top_k,
             historico=historico,
+            document_ids=args.document_ids,
         )
         db.commit()
 

@@ -66,6 +66,8 @@ def cmd_importar(args: argparse.Namespace) -> int:
 
 def cmd_listar(args: argparse.Namespace) -> int:
     """Lista documentos importados."""
+    import json
+    como_json = bool(getattr(args, "json", False))
     with get_session() as db:
         query = db.query(Document)
 
@@ -79,14 +81,40 @@ def cmd_listar(args: argparse.Namespace) -> int:
         docs = query.order_by(Document.created_at.desc()).limit(args.limite).all()
 
         if not docs:
-            print("Nenhum documento encontrado.")
+            if como_json:
+                print("[]")
+            else:
+                print("Nenhum documento encontrado.")
             return 0
 
-        print(f"{'ID':<6} {'Status':<12} {'Tipo':<6} {'Chunks':<7} {'Páginas':<8} {'Arquivo'}")
-        print("-" * 100)
-        for doc in docs:
-            print(f"{doc.id:<6} {doc.status.value:<12} {doc.doc_type.value:<6} "
-                  f"{doc.total_chunks:<7} {doc.total_pages:<8} {doc.filename}")
+        if como_json:
+            linhas = []
+            for doc in docs:
+                linhas.append({
+                    "id": doc.id,
+                    "filename": doc.filename,
+                    "original_path": doc.original_path,
+                    "file_hash": doc.file_hash,
+                    "file_size": doc.file_size,
+                    "doc_type": doc.doc_type.value,
+                    "status": doc.status.value,
+                    "total_pages": doc.total_pages,
+                    "total_chunks": doc.total_chunks,
+                    "total_chars": doc.total_chars,
+                    "created_at": doc.created_at.isoformat() if doc.created_at else None,
+                    "processed_at": doc.processed_at.isoformat() if doc.processed_at else None,
+                    "error_message": doc.error_message,
+                    "opportunity_id": doc.opportunity_id,
+                    "edital_id": doc.edital_id,
+                    "notice_version_id": doc.notice_version_id,
+                })
+            print(json.dumps(linhas, ensure_ascii=False))
+        else:
+            print(f"{'ID':<6} {'Status':<12} {'Tipo':<6} {'Chunks':<7} {'Páginas':<8} {'Arquivo'}")
+            print("-" * 100)
+            for doc in docs:
+                print(f"{doc.id:<6} {doc.status.value:<12} {doc.doc_type.value:<6} "
+                      f"{doc.total_chunks:<7} {doc.total_pages:<8} {doc.filename}")
     return 0
 
 
