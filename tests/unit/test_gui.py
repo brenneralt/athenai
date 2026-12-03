@@ -51,7 +51,6 @@ ORDEM_MENU = [
     "/plano",
     "/conhecimento",
     "/editais",
-    "/trilhas",
     "/config",
 ]
 

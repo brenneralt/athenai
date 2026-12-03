@@ -39,14 +39,14 @@
                 ('questoes', '/questoes', 'bi-question-circle', 'Questões'),
                 ('plano', '/plano', 'bi-calendar-week', 'Planejamento'),
                 ('conhecimento', '/conhecimento', 'bi-database', 'Conhecimento'),
-                ('editais', '/editais', 'bi-journal-text', 'Editais'),
-                ('trilhas', '/trilhas', 'bi-collection', 'Trilhas'),
+                ('editais', '/editais', 'bi-journal-text', 'Editais e Trilhas'),
                 ('config', '/config', 'bi-gear', 'Configuração'),
             ] %}
             {% for chave, href, icone, rotulo in itens %}
+            {% set ativo = pagina == chave or (chave == 'editais' and pagina == 'trilhas') %}
             <li>
-                <a class="nav-item{% if pagina == chave %} is-active{% endif %}{% if chave == 'professor' %} nav-professor{% endif %}"
-                   href="{{ href }}"{% if pagina == chave %} aria-current="page"{% endif %}>
+                <a class="nav-item{% if ativo %} is-active{% endif %}{% if chave == 'professor' %} nav-professor{% endif %}"
+                   href="{{ href }}"{% if ativo %} aria-current="page"{% endif %}>
                     <i class="bi {{ icone }}" aria-hidden="true"></i>
                     <span>{{ rotulo }}</span>
                 </a>
