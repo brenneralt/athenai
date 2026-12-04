@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% set pagina = 'professores' %}
+{% block title %}{{ professor.nome if professor else 'Professor' }} - AthenAI{% endblock %}
+{% block topo %}
+<span class="chip chip-acc"><i class="bi bi-person-badge-fill"></i> {{ professor.nome if professor else 'Professor' }}</span>
+<span class="chip chip-oculta-mobile">Matéria: {{ professor.materia if professor else '' }}</span>
+{% endblock %}
+{% block topo_acoes %}
+<a href="/professores" class="btn btn-sm btn-outline-secondary">
+    <i class="bi bi-arrow-left"></i> Voltar
+</a>
+{% endblock %}
+{% block content %}
+{% if not professor %}
+<div class="alert alert-warning">Professor não encontrado.</div>
+{% else %}
+<div class="row mb-4">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-info-circle"></i> Detalhes do Professor</h5>
+                <button class="btn btn-sm btn-outline-secondary" hx-get="/professores/{{ professor.id }}/_form-editar" hx-target="#modalConteudo" hx-swap="innerHTML" data-bs-toggle="modal" data-bs-target="#modalForm">
+                    <i class="bi bi-pencil"></i> Editar
+                </button>
+            </div>
+            <div class="card-body">
+                <dl class="row mb-0">
+                    <dt class="col-sm-3">ID</dt>
+                    <dd class="col-sm-9">{{ professor.id }}</dd>
+
+                    <dt class="col-sm-3">Nome</dt>
+                    <dd class="col-sm-9">{{ professor.nome }}</dd>
+
+                    <dt class="col-sm-3">Matéria</dt>
+                    <dd class="col-sm-9">{{ professor.materia }}</dd>
+
+                    <dt class="col-sm-3">Profundidade</dt>
+                    <dd class="col-sm-9"><span class="badge bg-secondary">{{ professor.profundidade }}</span></dd>
+
+                    <dt class="col-sm-3">Estilo de Explicação</dt>
+                    <dd class="col-sm-9"><span class="badge bg-info text-dark">{{ professor.estilo_explicacao }}</span></dd>
+
+                    <dt class="col-sm-3">Status</dt>
+                    <dd class="col-sm-9">
+                        {% if professor.ativo %}
+                        <span class="badge bg-success">Ativo</span>
+                        {% else %}
+                        <span class="badge bg-secondary">Inativo</span>
+                        {% endif %}
+                    </dd>
+
+                    <dt class="col-sm-3">Limite de Chunks</dt>
+                    <dd class="col-sm-9">{{ professor.limit_chunks }}</dd>
+
+                    <dt class="col-sm-3">Máx. Tokens</dt>
+                    <dd class="col-sm-9">{{ professor.max_tokens }}</dd>
+
+                    <dt class="col-sm-3">Instruções Pedagógicas</dt>
+                    <dd class="col-sm-9">
+                        {% if professor.instrucoes_pedagogicas %}
+                        <pre class="mb-0 small bg-light p-2 rounded">{{ professor.instrucoes_pedagogicas | tojson(indent=2) }}</pre>
+                        {% else %}
+                        <span class="text-muted">(padrão do sistema)</span>
+                        {% endif %}
+                    </dd>
+
+                    <dt class="col-sm-3">Criado em</dt>
+                    <dd class="col-sm-9">{{ professor.criado_em }}</dd>
+
+                    <dt class="col-sm-3">Atualizado em</dt>
+                    <dd class="col-sm-9">{{ professor.atualizado_em }}</dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-4">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-file-earmark-text"></i> Documentos Vinculados</h5>
+            </div>
+            <div class="card-body">
+                {% set doc_ids = professor.documentos_vinculados | default([]) %}
+                {% if doc_ids %}
+                <ul class="list-group list-group-flush">
+                    {% for doc in documentos %}
+                    {% if doc.id in doc_ids %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center">
+                        <div>
+                            <strong>{{ doc.filename }}</strong>
+                            <br><small class="text-muted">ID: {{ doc.id }} • {{ doc.doc_type }} • {{ doc.total_chunks }} chunks</small>
+                        </div>
+                        <button class="btn btn-sm btn-outline-danger" hx-delete="/professores/{{ professor.id }}/desvincular-doc/{{ doc.id }}" hx-target="#listaProfessores" hx-swap="innerHTML" hx-confirm="Desvincular este documento?" title="Desvincular">
+                            <i class="bi bi-link-45deg"></i>
+                        </button>
+                    </li>
+                    {% endif %}
+                    {% endfor %}
+                </ul>
+                {% else %}
+                <p class="text-muted text-center py-3 mb-0">Nenhum documento vinculado.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-plus-circle"></i> Vincular Novo Documento</h5>
+            </div>
+            <div class="card-body">
+                {% set doc_ids = professor.documentos_vinculados | default([]) %}
+                {% set docs_disponiveis = documentos | selectattr('id', 'notin', doc_ids) | list %}
+                {% if docs_disponiveis %}
+                <form hx-post="/professores/{{ professor.id }}/vincular-doc" hx-target="#listaProfessores" hx-swap="innerHTML" class="row g-3">
+                    <div class="col-md-8">
+                        <label for="document_id" class="form-label">Documento</label>
+                        <select class="form-select" id="document_id" name="document_id" required>
+                            <option value="">Selecione um documento...</option>
+                            {% for doc in docs_disponiveis %}
+                            <option value="{{ doc.id }}">{{ doc.filename }} (ID: {{ doc.id }}, {{ doc.doc_type }}, {{ doc.total_chunks }} chunks)</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4 d-flex align-items-end">
+                        <button type="submit" class="btn btn-primary w-100">Vincular</button>
+                    </div>
+                </form>
+                {% else %}
+                <p class="text-muted mb-0">Todos os documentos disponíveis já estão vinculados a este professor.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+{# Modal para formulários #}
+<div class="modal fade" id="modalForm" tabindex="-1" aria-labelledby="modalFormLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content" id="modalConteudo">
+            {# Conteúdo carregado via HTMX #}
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

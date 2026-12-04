@@ -1,0 +1,51 @@
+<div class="modal-header">
+    <h5 class="modal-title" id="modalFormLabel"><i class="bi bi-plus-lg"></i> Novo Professor</h5>
+    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+</div>
+<form hx-post="/professores" hx-target="#listaProfessores" hx-swap="innerHTML" hx-on::after-request="if(event.detail.successful){bootstrap.Modal.getInstance(document.getElementById('modalForm')).hide();}">
+    <div class="modal-body">
+        <div class="row g-3">
+            <div class="col-md-6">
+                <label for="nome" class="form-label">Nome <span class="text-danger">*</span></label>
+                <input type="text" class="form-control" id="nome" name="nome" required maxlength="200" placeholder="Ex.: Prof. João Silva">
+            </div>
+            <div class="col-md-6">
+                <label for="materia" class="form-label">Matéria <span class="text-danger">*</span></label>
+                <input type="text" class="form-control" id="materia" name="materia" required maxlength="200" placeholder="Ex.: Direito Constitucional, Português, Matemática">
+            </div>
+            <div class="col-md-4">
+                <label for="profundidade" class="form-label">Profundidade</label>
+                <select class="form-select" id="profundidade" name="profundidade">
+                    <option value="basico">Básico</option>
+                    <option value="medio" selected>Médio</option>
+                    <option value="avancado">Avançado</option>
+                </select>
+            </div>
+            <div class="col-md-4">
+                <label for="estilo_explicacao" class="form-label">Estilo de Explicação</label>
+                <select class="form-select" id="estilo_explicacao" name="estilo_explicacao">
+                    <option value="direto" selected>Direto</option>
+                    <option value="pistas">Pistas Progressivas</option>
+                    <option value="socratico">Socrático</option>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label for="limit_chunks" class="form-label">Limite Chunks</label>
+                <input type="number" class="form-control" id="limit_chunks" name="limit_chunks" value="8" min="1" max="50">
+            </div>
+            <div class="col-md-2">
+                <label for="max_tokens" class="form-label">Máx. Tokens</label>
+                <input type="number" class="form-control" id="max_tokens" name="max_tokens" value="3000" min="500" max="8000">
+            </div>
+            <div class="col-12">
+                <label for="instrucoes_pedagogicas" class="form-label">Instruções Pedagógicas (JSON, opcional)</label>
+                <textarea class="form-control font-monospace small" id="instrucoes_pedagogicas" name="instrucoes_pedagogicas" rows="5" placeholder='{"tom": "encorajador", "exemplos": "praticos", "formato": "passo_a_passo"}'></textarea>
+                <div class="form-text">JSON opcional com instruções personalizadas para o template do professor.</div>
+            </div>
+        </div>
+    </div>
+    <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Criar Professor</button>
+    </div>
+</form>

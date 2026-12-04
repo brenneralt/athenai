@@ -24,7 +24,14 @@ from athenai.knowledge.ingestion import (
     ingest_directory,
     reindex_all_fts5,
 )
-from athenai.knowledge.models import Document, DocumentStatus
+from athenai.knowledge.models import (
+    Document,
+    DocumentStatus,
+    Professor,
+    ProfessorDocument,
+    ProfessorEstilo,
+    ProfessorProfundidade,
+)
 from athenai.knowledge.qa import ask_question
 from athenai.knowledge.search import search_chunks, count_search_results
 from athenai.knowledge.telegram_import import importar_telegram_json, imprimir_relatorio
@@ -288,6 +295,252 @@ def cmd_importar_telegram(args: argparse.Namespace) -> int:
     return 0
 
 
+# ===== Professor CRUD (ADR-007) =====
+
+def cmd_professor_listar(args: argparse.Namespace) -> int:
+    """Lista professores configurados."""
+    import json
+    como_json = bool(getattr(args, "json", False))
+    with get_session() as db:
+        query = db.query(Professor)
+        if args.materia:
+            query = query.filter(Professor.materia.ilike(f"%{args.materia}%"))
+        if args.so_ativos:
+            query = query.filter(Professor.ativo == True)
+        professores = query.order_by(Professor.nome).all()
+
+        if not professores:
+            if como_json:
+                print("[]")
+            else:
+                print("Nenhum professor encontrado.")
+            return 0
+
+        if como_json:
+            linhas = []
+            for p in professores:
+                linhas.append({
+                    "id": p.id,
+                    "nome": p.nome,
+                    "materia": p.materia,
+                    "instrucoes_pedagogicas": p.instrucoes_pedagogicas,
+                    "profundidade": p.profundidade,
+                    "estilo_explicacao": p.estilo_explicacao,
+                    "ativo": p.ativo,
+                    "limit_chunks": p.limit_chunks,
+                    "max_tokens": p.max_tokens,
+                    "criado_em": p.criado_em.isoformat() if p.criado_em else None,
+                    "atualizado_em": p.atualizado_em.isoformat() if p.atualizado_em else None,
+                })
+            print(json.dumps(linhas, ensure_ascii=False))
+        else:
+            print(f"{'ID':<6} {'Nome':<25} {'Matéria':<20} {'Profund.':<10} {'Estilo':<12} {'Ativo':<6} {'Chunks':<7} {'Tokens':<7}")
+            print("-" * 100)
+            for p in professores:
+                ativo = "sim" if p.ativo else "não"
+                print(f"{p.id:<6} {p.nome[:24]:<25} {p.materia[:19]:<20} {p.profundidade:<10} {p.estilo_explicacao:<12} {ativo:<6} {p.limit_chunks:<7} {p.max_tokens:<7}")
+    return 0
+
+
+def cmd_professor_criar(args: argparse.Namespace) -> int:
+    """Cria um novo professor."""
+    import json
+    with get_session() as db:
+        # Valida profundidade
+        try:
+            profundidade = ProfessorProfundidade(args.profundidade)
+        except ValueError:
+            print(f"Profundidade inválida: {args.profundidade}. Use: basico, medio, avancado", file=sys.stderr)
+            return 1
+        # Valida estilo
+        try:
+            estilo = ProfessorEstilo(args.estilo)
+        except ValueError:
+            print(f"Estilo inválido: {args.estilo}. Use: direto, pistas, socratico", file=sys.stderr)
+            return 1
+
+        # Parse instruções pedagógicas JSON
+        instrucoes = None
+        if args.instrucoes:
+            try:
+                instrucoes = json.loads(args.instrucoes)
+            except json.JSONDecodeError as e:
+                print(f"Erro no JSON de instruções: {e}", file=sys.stderr)
+                return 1
+
+        prof = Professor(
+            nome=args.nome,
+            materia=args.materia,
+            instrucoes_pedagogicas=instrucoes,
+            profundidade=profundidade.value,
+            estilo_explicacao=estilo.value,
+            ativo=True,
+            limit_chunks=args.limit_chunks,
+            max_tokens=args.max_tokens,
+        )
+        db.add(prof)
+        db.commit()
+        print(f"✓ Professor criado: {prof.nome} (ID: {prof.id}, Matéria: {prof.materia})")
+    return 0
+
+
+def cmd_professor_mostrar(args: argparse.Namespace) -> int:
+    """Mostra detalhes de um professor."""
+    import json
+    como_json = bool(getattr(args, "json", False))
+    with get_session() as db:
+        prof = db.query(Professor).filter(Professor.id == args.professor_id).first()
+        if not prof:
+            print(f"Professor {args.professor_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        # Buscar documentos vinculados
+        docs_vinculados = db.query(ProfessorDocument).filter(
+            ProfessorDocument.professor_id == prof.id
+        ).all()
+        doc_ids = [d.document_id for d in docs_vinculados]
+
+        if como_json:
+            print(json.dumps({
+                "id": prof.id,
+                "nome": prof.nome,
+                "materia": prof.materia,
+                "instrucoes_pedagogicas": prof.instrucoes_pedagogicas,
+                "profundidade": prof.profundidade,
+                "estilo_explicacao": prof.estilo_explicacao,
+                "ativo": prof.ativo,
+                "limit_chunks": prof.limit_chunks,
+                "max_tokens": prof.max_tokens,
+                "documentos_vinculados": doc_ids,
+                "criado_em": prof.criado_em.isoformat() if prof.criado_em else None,
+                "atualizado_em": prof.atualizado_em.isoformat() if prof.atualizado_em else None,
+            }, ensure_ascii=False))
+        else:
+            print(f"ID: {prof.id}")
+            print(f"Nome: {prof.nome}")
+            print(f"Matéria: {prof.materia}")
+            print(f"Instruções pedagógicas: {json.dumps(prof.instrucoes_pedagogicas, ensure_ascii=False) if prof.instrucoes_pedagogicas else '(padrão)'}")
+            print(f"Profundidade: {prof.profundidade}")
+            print(f"Estilo de explicação: {prof.estilo_explicacao}")
+            print(f"Ativo: {'sim' if prof.ativo else 'não'}")
+            print(f"Limit chunks: {prof.limit_chunks}")
+            print(f"Max tokens: {prof.max_tokens}")
+            print(f"Documentos vinculados: {doc_ids if doc_ids else '(nenhum)'}")
+            print(f"Criado em: {prof.criado_em}")
+            print(f"Atualizado em: {prof.atualizado_em}")
+    return 0
+
+
+def cmd_professor_editar(args: argparse.Namespace) -> int:
+    """Edita um professor existente."""
+    import json
+    with get_session() as db:
+        prof = db.query(Professor).filter(Professor.id == args.professor_id).first()
+        if not prof:
+            print(f"Professor {args.professor_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        if args.nome is not None:
+            prof.nome = args.nome
+        if args.materia is not None:
+            prof.materia = args.materia
+        if args.profundidade is not None:
+            try:
+                prof.profundidade = ProfessorProfundidade(args.profundidade).value
+            except ValueError:
+                print(f"Profundidade inválida: {args.profundidade}. Use: basico, medio, avancado", file=sys.stderr)
+                return 1
+        if args.estilo is not None:
+            try:
+                prof.estilo_explicacao = ProfessorEstilo(args.estilo).value
+            except ValueError:
+                print(f"Estilo inválido: {args.estilo}. Use: direto, pistas, socratico", file=sys.stderr)
+                return 1
+        if args.ativo is not None:
+            prof.ativo = args.ativo
+        if args.limit_chunks is not None:
+            prof.limit_chunks = args.limit_chunks
+        if args.max_tokens is not None:
+            prof.max_tokens = args.max_tokens
+        if args.instrucoes is not None:
+            try:
+                prof.instrucoes_pedagogicas = json.loads(args.instrucoes)
+            except json.JSONDecodeError as e:
+                print(f"Erro no JSON de instruções: {e}", file=sys.stderr)
+                return 1
+
+        db.commit()
+        print(f"✓ Professor {prof.id} atualizado: {prof.nome}")
+    return 0
+
+
+def cmd_professor_remover(args: argparse.Namespace) -> int:
+    """Remove um professor."""
+    with get_session() as db:
+        prof = db.query(Professor).filter(Professor.id == args.professor_id).first()
+        if not prof:
+            print(f"Professor {args.professor_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        if not args.forcar:
+            resp = input(f"Remover professor '{prof.nome}' (ID: {prof.id})? [s/N]: ")
+            if resp.lower() != "s":
+                print("Cancelado.")
+                return 0
+
+        db.delete(prof)
+        db.commit()
+        print(f"✓ Professor {prof.id} removido.")
+    return 0
+
+
+def cmd_professor_vincular_doc(args: argparse.Namespace) -> int:
+    """Vincula um documento a um professor."""
+    with get_session() as db:
+        prof = db.query(Professor).filter(Professor.id == args.professor_id).first()
+        if not prof:
+            print(f"Professor {args.professor_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        from athenai.knowledge.models import Document
+        doc = db.query(Document).filter(Document.id == args.document_id).first()
+        if not doc:
+            print(f"Documento {args.document_id} não encontrado.", file=sys.stderr)
+            return 1
+
+        # Verifica se já está vinculado
+        existente = db.query(ProfessorDocument).filter(
+            ProfessorDocument.professor_id == prof.id,
+            ProfessorDocument.document_id == doc.id,
+        ).first()
+        if existente:
+            print(f"Documento {doc.id} já está vinculado ao professor {prof.id}.")
+            return 0
+
+        vinculo = ProfessorDocument(professor_id=prof.id, document_id=doc.id)
+        db.add(vinculo)
+        db.commit()
+        print(f"✓ Documento {doc.id} ('{doc.filename}') vinculado ao professor {prof.id} ('{prof.nome}').")
+    return 0
+
+
+def cmd_professor_desvincular_doc(args: argparse.Namespace) -> int:
+    """Desvincula um documento de um professor."""
+    with get_session() as db:
+        vinculo = db.query(ProfessorDocument).filter(
+            ProfessorDocument.professor_id == args.professor_id,
+            ProfessorDocument.document_id == args.document_id,
+        ).first()
+        if not vinculo:
+            print(f"Vínculo não encontrado: professor {args.professor_id} + documento {args.document_id}.", file=sys.stderr)
+            return 1
+
+        db.delete(vinculo)
+        db.commit()
+        print(f"✓ Documento {args.document_id} desvinculado do professor {args.professor_id}.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="athenai conhecimento",
@@ -370,6 +623,65 @@ def build_parser() -> argparse.ArgumentParser:
     p_tg.add_argument("--chunk", type=int, default=1000, help="Tamanho do chunk em caracteres")
     p_tg.add_argument("--sobreposicao", type=int, default=200, help="Sobreposição entre chunks")
     p_tg.set_defaults(func=cmd_importar_telegram)
+
+    # Professor CRUD (ADR-007)
+    prof = sub.add_parser("professor", help="Gerenciar professores configuráveis por matéria (ADR-007)")
+    sub_prof = prof.add_subparsers(dest="subcomando_prof", required=True)
+
+    # professor listar
+    p_list = sub_prof.add_parser("listar", help="Listar professores")
+    p_list.add_argument("--materia", help="Filtrar por matéria (busca parcial)")
+    p_list.add_argument("--so-ativos", action="store_true", help="Apenas professores ativos")
+    p_list.add_argument("--json", action="store_true", help="Saída JSON")
+    p_list.set_defaults(func=cmd_professor_listar)
+
+    # professor criar
+    p_criar = sub_prof.add_parser("criar", help="Criar novo professor")
+    p_criar.add_argument("nome", help="Nome do professor")
+    p_criar.add_argument("materia", help="Matéria do professor")
+    p_criar.add_argument("--profundidade", choices=["basico", "medio", "avancado"], default="medio", help="Nível de profundidade")
+    p_criar.add_argument("--estilo", choices=["direto", "pistas", "socratico"], default="direto", help="Estilo de explicação")
+    p_criar.add_argument("--instrucoes", help="Instruções pedagógicas em JSON")
+    p_criar.add_argument("--limit-chunks", type=int, default=8, help="Limite de chunks para contexto")
+    p_criar.add_argument("--max-tokens", type=int, default=3000, help="Máximo de tokens para resposta")
+    p_criar.set_defaults(func=cmd_professor_criar)
+
+    # professor mostrar
+    p_mostrar = sub_prof.add_parser("mostrar", help="Mostrar detalhes de um professor")
+    p_mostrar.add_argument("professor_id", type=int, help="ID do professor")
+    p_mostrar.add_argument("--json", action="store_true", help="Saída JSON")
+    p_mostrar.set_defaults(func=cmd_professor_mostrar)
+
+    # professor editar
+    p_editar = sub_prof.add_parser("editar", help="Editar professor")
+    p_editar.add_argument("professor_id", type=int, help="ID do professor")
+    p_editar.add_argument("--nome", help="Novo nome")
+    p_editar.add_argument("--materia", help="Nova matéria")
+    p_editar.add_argument("--profundidade", choices=["basico", "medio", "avancado"], help="Nova profundidade")
+    p_editar.add_argument("--estilo", choices=["direto", "pistas", "socratico"], help="Novo estilo")
+    p_editar.add_argument("--ativo", type=lambda x: x.lower() == "true", help="Ativar/desativar (true/false)")
+    p_editar.add_argument("--limit-chunks", type=int, help="Novo limite de chunks")
+    p_editar.add_argument("--max-tokens", type=int, help="Novo máximo de tokens")
+    p_editar.add_argument("--instrucoes", help="Novas instruções pedagógicas em JSON")
+    p_editar.set_defaults(func=cmd_professor_editar)
+
+    # professor remover
+    p_remover = sub_prof.add_parser("remover", help="Remover professor")
+    p_remover.add_argument("professor_id", type=int, help="ID do professor")
+    p_remover.add_argument("--forcar", "-f", action="store_true", help="Não confirmar")
+    p_remover.set_defaults(func=cmd_professor_remover)
+
+    # professor vincular-doc
+    p_vincular = sub_prof.add_parser("vincular-doc", help="Vincular documento ao professor")
+    p_vincular.add_argument("professor_id", type=int, help="ID do professor")
+    p_vincular.add_argument("document_id", type=int, help="ID do documento")
+    p_vincular.set_defaults(func=cmd_professor_vincular_doc)
+
+    # professor desvincular-doc
+    p_desvincular = sub_prof.add_parser("desvincular-doc", help="Desvincular documento do professor")
+    p_desvincular.add_argument("professor_id", type=int, help="ID do professor")
+    p_desvincular.add_argument("document_id", type=int, help="ID do documento")
+    p_desvincular.set_defaults(func=cmd_professor_desvincular_doc)
 
     return parser
 

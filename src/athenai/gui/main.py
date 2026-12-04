@@ -1082,6 +1082,183 @@ async def config_testar(
     return HTMLResponse(content=f'<pre class="saida">{_escape_html(body)}</pre>')
 
 
+# ===== Professor CRUD (ADR-007) =====
+
+
+@app.get("/professores", response_class=HTMLResponse)
+async def professores_page(request: Request):
+    """Página de gerenciamento de professores."""
+    result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+    professores = []
+    if result["success"] and result["stdout"].strip():
+        try:
+            professores = json.loads(result["stdout"])
+        except json.JSONDecodeError:
+            pass
+    return templates.TemplateResponse(
+        request,
+        "professores.html",
+        {"professores": professores, "materia_filtro": "", "r": _resumo()},
+    )
+
+
+@app.get("/professores/_form-criar", response_class=HTMLResponse)
+async def professores_form_criar(request: Request):
+    """Formulário de criação de professor (para carregar via HTMX)."""
+    return templates.TemplateResponse(request, "_professor_form_criar.html", {"csrf_token": ""})
+
+
+@app.post("/professores", response_class=HTMLResponse)
+async def professores_criar(
+    request: Request,
+    nome: str = Form(...),
+    materia: str = Form(...),
+    profundidade: str = Form("medio"),
+    estilo_explicacao: str = Form("direto"),
+    limit_chunks: int = Form(8),
+    max_tokens: int = Form(3000),
+    instrucoes_pedagogicas: str = Form(""),
+):
+    """Criar um novo professor."""
+    args = ["conhecimento", "professor", "criar", nome, materia,
+            "--profundidade", profundidade,
+            "--estilo", estilo_explicacao,
+            "--limit-chunks", str(limit_chunks),
+            "--max-tokens", str(max_tokens)]
+    if instrucoes_pedagogicas.strip():
+        args += ["--instrucoes", instrucoes_pedagogicas]
+    result = run_cli(args)
+    texto = _texto(result)
+
+    if result["success"]:
+        # Recarregar a lista atualizada
+        result_list = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+        professores = []
+        if result_list["success"] and result_list["stdout"].strip():
+            try:
+                professores = json.loads(result_list["stdout"])
+            except json.JSONDecodeError:
+                pass
+        return templates.TemplateResponse(
+            request,
+            "professores.html",
+            {"professores": professores, "materia_filtro": "", "mensagem": "sucesso", "texto": texto, "r": _resumo()},
+        )
+
+    result_list = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+    professores = []
+    if result_list["success"] and result_list["stdout"].strip():
+        try:
+            professores = json.loads(result_list["stdout"])
+        except json.JSONDecodeError:
+            pass
+    return templates.TemplateResponse(
+        request,
+        "professores.html",
+        {"professores": professores, "materia_filtro": "", "mensagem": "erro", "texto": texto, "r": _resumo()},
+    )
+
+
+@app.get("/professores/{professor_id}", response_class=HTMLResponse)
+async def professor_detalhe(request: Request, professor_id: int):
+    """Detalhe de um professor específico."""
+    result = run_cli(["conhecimento", "professor", "mostrar", str(professor_id), "--json"])
+    professor = None
+    if result["success"] and result["stdout"].strip():
+        try:
+            professor = json.loads(result["stdout"])
+        except json.JSONDecodeError:
+            pass
+
+    # Buscar documentos disponíveis para vincular
+    result_docs = run_cli(["conhecimento", "listar", "--json"])
+    documentos = []
+    if result_docs["success"] and result_docs["stdout"].strip():
+        try:
+            documentos = json.loads(result_docs["stdout"])
+        except json.JSONDecodeError:
+            pass
+
+    return templates.TemplateResponse(
+        request,
+        "professor_detalhe.html",
+        {"professor": professor, "documentos": documentos, "r": _resumo()},
+    )
+
+
+@app.get("/professores/{professor_id}/_form-editar", response_class=HTMLResponse)
+async def professor_form_editar(request: Request, professor_id: int):
+    """Formulário de edição de professor (para carregar via HTMX)."""
+    result = run_cli(["conhecimento", "professor", "mostrar", str(professor_id), "--json"])
+    professor = None
+    if result["success"] and result["stdout"].strip():
+        try:
+            professor = json.loads(result["stdout"])
+        except json.JSONDecodeError:
+            pass
+    if not professor:
+        return HTMLResponse(content='<div class="alert alert-danger">Professor não encontrado.</div>')
+    return templates.TemplateResponse(request, "_professor_form_editar.html", {"professor": professor})
+
+
+@app.post("/professores/{professor_id}/editar", response_class=HTMLResponse)
+async def professor_editar(
+    professor_id: int,
+    nome: str | None = Form(None),
+    materia: str | None = Form(None),
+    profundidade: str | None = Form(None),
+    estilo_explicacao: str | None = Form(None),
+    ativo: bool | None = Form(None),
+    limit_chunks: int | None = Form(None),
+    max_tokens: int | None = Form(None),
+    instrucoes_pedagogicas: str | None = Form(None),
+):
+    """Editar um professor."""
+    args = ["conhecimento", "professor", "editar", str(professor_id)]
+    if nome is not None and nome.strip():
+        args += ["--nome", nome.strip()]
+    if materia is not None and materia.strip():
+        args += ["--materia", materia.strip()]
+    if profundidade is not None:
+        args += ["--profundidade", profundidade]
+    if estilo_explicacao is not None:
+        args += ["--estilo", estilo_explicacao]
+    if ativo is not None:
+        args += ["--ativo", str(ativo).lower()]
+    if limit_chunks is not None:
+        args += ["--limit-chunks", str(limit_chunks)]
+    if max_tokens is not None:
+        args += ["--max-tokens", str(max_tokens)]
+    if instrucoes_pedagogicas is not None and instrucoes_pedagogicas.strip():
+        args += ["--instrucoes", instrucoes_pedagogicas]
+    result = run_cli(args)
+    return cmd_result(result)
+
+
+@app.delete("/professores/{professor_id}", response_class=HTMLResponse)
+async def professor_remover(professor_id: int, forcar: bool = Form(False)):
+    """Remover um professor."""
+    args = ["conhecimento", "professor", "remover", str(professor_id)]
+    if forcar:
+        args.append("--forcar")
+    result = run_cli(args)
+    return cmd_result(result)
+
+
+@app.post("/professores/{professor_id}/vincular-doc", response_class=HTMLResponse)
+async def professor_vincular_doc(professor_id: int, document_id: int = Form(...)):
+    """Vincular documento ao professor."""
+    result = run_cli(["conhecimento", "professor", "vincular-doc", str(professor_id), str(document_id)])
+    return cmd_result(result)
+
+
+@app.delete("/professores/{professor_id}/desvincular-doc/{document_id}", response_class=HTMLResponse)
+async def professor_desvincular_doc(professor_id: int, document_id: int):
+    """Desvincular documento do professor."""
+    result = run_cli(["conhecimento", "professor", "desvincular-doc", str(professor_id), str(document_id)])
+    return cmd_result(result)
+
+
 # ===== API para menções @ no Professor (ADR-006 item 5) =====
 
 

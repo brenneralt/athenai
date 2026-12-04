@@ -47,6 +47,7 @@ ROTAS_POST = [
 ORDEM_MENU = [
     "/",
     "/professor",
+    "/professores",
     "/simulado",
     "/questoes",
     "/plano",
