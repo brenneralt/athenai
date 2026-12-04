@@ -82,15 +82,14 @@ class TestResolverFontesJson:
         assert doc_ids == [1, 2, 3]
 
     def test_duplicatas_sao_removidas(self):
-        """IDs duplicados devem ser removidos."""
+        """IDs duplicados devem ser removidos na seleção individual."""
         fontes = [
             {"tipo": "document", "id": 1},
             {"tipo": "document", "id": 1},
-            {"tipo": "notice_version", "id": 1},  # mesmo ID mas tipo diferente
+            {"tipo": "document", "id": 1},
         ]
         doc_ids, erro = _resolver_fontes_json(json.dumps(fontes))
         assert erro is None
-        # Como o notice_version não resolve (sem docs), só o document 1 permanece
         assert doc_ids == [1]
 
     def test_tipos_validos_sao_aceitos(self):
@@ -98,6 +97,122 @@ class TestResolverFontesJson:
         for tipo in ("document", "notice_version", "cargo_track"):
             doc_ids, erro = _resolver_fontes_json(f'[{{"tipo": "{tipo}", "id": 1}}]')
             assert erro is None, f"Tipo {tipo} deveria ser válido"
+
+
+class TestSemanticaInterseccao:
+    """Opção A (ADR-007): filtros restritivos, documentos em união.
+
+    Regra: D_final = (∩ filtros) ∩ (∪ documentos_marcados).
+    Interseção vazia → [] (sem fallback global).
+    """
+
+    def test_filtros_sao_interseccionados(self, monkeypatch):
+        """Dois filtros restritivos: só documentos em comum permanecem."""
+        # Filtro 1 (professor) resolve docs {1, 2}; filtro 2 (edital) resolve {2, 3}
+        respostas = [
+            {
+                "success": True,
+                "stdout": json.dumps(
+                    {"id": 1, "documentos_vinculados": [1, 2]}
+                ),
+            },
+            {
+                "success": True,
+                "stdout": json.dumps([{"id": 2}, {"id": 3}]),
+            },
+        ]
+        chamadas = {"n": 0}
+
+        def fake_run_cli(args, timeout=120):
+            r = respostas[chamadas["n"]]
+            chamadas["n"] += 1
+            return r
+
+        from athenai.gui import main as gui_main
+
+        monkeypatch.setattr(gui_main, "run_cli", fake_run_cli)
+
+        fontes = [
+            {"tipo": "professor", "id": 1},
+            {"tipo": "notice_version", "id": 2},
+        ]
+        doc_ids, erro = _resolver_fontes_json(json.dumps(fontes))
+        assert erro is None
+        # Interseção: {1, 2} ∩ {2, 3} = {2}
+        assert doc_ids == [2]
+
+    def test_filtros_disjuntos_geram_interseccao_vazia(self, monkeypatch):
+        """Filtros sem documentos em comum → [] (nunca união, nunca global)."""
+        respostas = [
+            {"success": True, "stdout": json.dumps({"id": 1, "documentos_vinculados": [1]})},
+            {"success": True, "stdout": json.dumps([{"id": 99}])},
+        ]
+        chamadas = {"n": 0}
+
+        def fake_run_cli(args, timeout=120):
+            r = respostas[chamadas["n"]]
+            chamadas["n"] += 1
+            return r
+
+        from athenai.gui import main as gui_main
+
+        monkeypatch.setattr(gui_main, "run_cli", fake_run_cli)
+
+        fontes = [
+            {"tipo": "professor", "id": 1},
+            {"tipo": "notice_version", "id": 2},
+        ]
+        doc_ids, erro = _resolver_fontes_json(json.dumps(fontes))
+        assert erro is None
+        # Interseção vazia: lista vazia sinaliza "escopo sem documentos"
+        assert doc_ids == []
+
+    def test_selecao_individual_e_uniao(self):
+        """Vários documentos marcados: união (seleção múltipla do usuário)."""
+        fontes = [
+            {"tipo": "document", "id": 5},
+            {"tipo": "document", "id": 2},
+            {"tipo": "document", "id": 7},
+        ]
+        doc_ids, erro = _resolver_fontes_json(json.dumps(fontes))
+        assert erro is None
+        assert doc_ids == [2, 5, 7]
+
+    def test_filtro_e_selecao_interseccionam(self, monkeypatch):
+        """Filtro ∩ seleção individual: documento fora do filtro é descartado."""
+        # Filtro professor resolve {1, 2}; usuário marca 2 e 99 → só 2
+        resposta = {
+            "success": True,
+            "stdout": json.dumps({"id": 1, "documentos_vinculados": [1, 2]}),
+        }
+        from athenai.gui import main as gui_main
+
+        monkeypatch.setattr(gui_main, "run_cli", lambda args, timeout=120: resposta)
+
+        fontes = [
+            {"tipo": "professor", "id": 1},
+            {"tipo": "document", "id": 2},
+            {"tipo": "document", "id": 99},
+        ]
+        doc_ids, erro = _resolver_fontes_json(json.dumps(fontes))
+        assert erro is None
+        assert doc_ids == [2]
+
+    def test_filtro_sem_documentos_zera_interseccao(self, monkeypatch):
+        """Filtro que não resolve nenhum documento zera o resultado final."""
+        # Edital sem documentos vinculados → interseção vazia, sem global
+        resposta = {"success": True, "stdout": json.dumps([])}
+        from athenai.gui import main as gui_main
+
+        monkeypatch.setattr(gui_main, "run_cli", lambda args, timeout=120: resposta)
+
+        fontes = [
+            {"tipo": "notice_version", "id": 1},
+            {"tipo": "document", "id": 7},
+        ]
+        doc_ids, erro = _resolver_fontes_json(json.dumps(fontes))
+        assert erro is None
+        assert doc_ids == []
 
 
 class TestResolverFontesJsonIntegracao:
