@@ -89,5 +89,16 @@
     </div>
 </div>
 
-{% include "_mensagem.html" %}
+{# Feedback das operações (criar/editar/excluir) — as rotas POST enviam
+   `mensagem` ("sucesso"|"erro") e `texto`. O include de balão de chat
+   (_mensagem.html) não se aplica aqui: ele exige a variável `m`. #}
+{% if mensagem == 'sucesso' %}
+<div class="alert alert-success" role="alert">
+    <i class="bi bi-check-circle-fill"></i> {{ texto }}
+</div>
+{% elif mensagem == 'erro' %}
+<div class="alert alert-danger" role="alert">
+    <i class="bi bi-exclamation-triangle-fill"></i> {{ texto }}
+</div>
+{% endif %}
 {% endblock %}
