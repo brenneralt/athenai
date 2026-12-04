@@ -27,6 +27,7 @@ from athenai.knowledge.ingestion import (
 from athenai.knowledge.models import Document, DocumentStatus
 from athenai.knowledge.qa import ask_question
 from athenai.knowledge.search import search_chunks, count_search_results
+from athenai.knowledge.telegram_import import importar_telegram_json, imprimir_relatorio
 
 
 def cmd_importar(args: argparse.Namespace) -> int:
@@ -249,6 +250,44 @@ def cmd_reindexar(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_importar_telegram(args: argparse.Namespace) -> int:
+    """
+    Importa exportação JSON do Telegram Desktop para o Knowledge Engine (ADR-008).
+
+    Fluxo manual e seguro: o usuário exporta os dados no Telegram Desktop
+    (Configurações → Avançado → Exportar dados → JSON) e aponta a pasta aqui.
+    Sem MTProto, sem login automático, sem risco de ban.
+    """
+    from athenai.core.config import Settings
+
+    caminho = Path(args.caminho)
+    if not caminho.exists():
+        print(f"Erro: caminho não encontrado: {caminho}", file=sys.stderr)
+        return 1
+
+    termos = [t.strip() for t in args.termos.split(",") if t.strip()] or None
+
+    with get_session() as db:
+        try:
+            relatorio = importar_telegram_json(
+                db,
+                str(caminho),
+                db_settings=Settings.from_env(),
+                opportunity_id=args.oportunidade,
+                notice_version_id=args.edital,
+                incluir_privados=args.privados,
+                termos=termos,
+                importar_arquivos=not args.sem_arquivos,
+                chunk_size=args.chunk,
+                chunk_overlap=args.sobreposicao,
+            )
+        except (FileNotFoundError, ValueError) as e:
+            print(f"Erro ao importar exportação do Telegram: {e}", file=sys.stderr)
+            return 1
+    imprimir_relatorio(relatorio)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="athenai conhecimento",
@@ -304,6 +343,33 @@ def build_parser() -> argparse.ArgumentParser:
     # reindexar
     p_reindex = sub.add_parser("reindexar", help="Reindexar todos os chunks no FTS5")
     p_reindex.set_defaults(func=cmd_reindexar)
+
+    # importar-telegram (ADR-008)
+    p_tg = sub.add_parser(
+        "importar-telegram",
+        help="Importar exportação JSON do Telegram Desktop (result.json)",
+    )
+    p_tg.add_argument("caminho", help="Pasta da exportação (com result.json) ou o próprio result.json")
+    p_tg.add_argument("--oportunidade", type=int, help="ID da oportunidade")
+    p_tg.add_argument("--edital", type=int, help="ID do edital")
+    p_tg.add_argument(
+        "--privados",
+        action="store_true",
+        help="Incluir também grupos privados (padrão: só canais e supergrupos públicos)",
+    )
+    p_tg.add_argument(
+        "--termos",
+        default="curso,apostila,material,edital,concurso,videoaula,pdf",
+        help="Indexar só mensagens com um destes termos (separados por vírgula; vazio = todas)",
+    )
+    p_tg.add_argument(
+        "--sem-arquivos",
+        action="store_true",
+        help="Não importar PDFs/TXT/MD da pasta de mídia da exportação",
+    )
+    p_tg.add_argument("--chunk", type=int, default=1000, help="Tamanho do chunk em caracteres")
+    p_tg.add_argument("--sobreposicao", type=int, default=200, help="Sobreposição entre chunks")
+    p_tg.set_defaults(func=cmd_importar_telegram)
 
     return parser
 

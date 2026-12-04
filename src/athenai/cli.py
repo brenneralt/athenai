@@ -1321,6 +1321,23 @@ def main(argv: list[str] | None = None) -> int:
 
     reindex_k = sub_conhec.add_parser("reindexar", help="reindexar todos os chunks no FTS5")
 
+    tg_k = sub_conhec.add_parser(
+        "importar-telegram",
+        help="importar exportação JSON do Telegram Desktop (ADR-008)",
+    )
+    tg_k.add_argument("caminho", type=Path, help="pasta da exportação (com result.json) ou o result.json")
+    tg_k.add_argument("--oportunidade", type=int, default=None, help="ID da oportunidade")
+    tg_k.add_argument("--edital", type=int, default=None, help="ID do edital")
+    tg_k.add_argument("--privados", action="store_true", help="incluir grupos privados")
+    tg_k.add_argument(
+        "--termos",
+        default="curso,apostila,material,edital,concurso,videoaula,pdf",
+        help="indexar só mensagens com um destes termos (vírgula; vazio = todas)",
+    )
+    tg_k.add_argument("--sem-arquivos", action="store_true", help="não importar mídia (PDF/TXT/MD) da pasta")
+    tg_k.add_argument("--chunk", type=int, default=1000)
+    tg_k.add_argument("--sobreposicao", type=int, default=200)
+
     resp = sub_quest.add_parser("responder", help="registrar tentativa em uma questão")
     resp.add_argument("question_id", type=int)
     resp.add_argument("resposta", help="A, B, C, D, E ou PULEI")
