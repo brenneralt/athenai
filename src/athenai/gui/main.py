@@ -190,7 +190,12 @@ async def professor_page(request: Request):
 def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | None]:
     """Resolve fontes_json para lista de document_ids.
 
-    fontes_json: JSON array de objetos {tipo: "document"|"notice_version"|"cargo_track", id: int}
+    fontes_json: JSON array de objetos com tipos suportados:
+    - {tipo: "document", id: int} - documento direto
+    - {tipo: "notice_version", id: int} - edital (resolve para seus documentos)
+    - {tipo: "cargo_track", id: int} - trilha (resolve para docs dos editais das posições confirmadas)
+    - {tipo: "professor", id: int} - professor (resolve para seus documentos vinculados)
+    - {tipo: "materia", id: int} - matéria via professor_id do professor ativo (resolve para docs de todos professores ativos da matéria)
     Retorna: (document_ids, erro) - erro é None se sucesso
     """
     if not fontes_json or not fontes_json.strip():
@@ -214,13 +219,52 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
             return None, f"fonte[{i}]: deve ser objeto"
         tipo = f.get("tipo")
         id_val = f.get("id")
-        if tipo not in ("document", "notice_version", "cargo_track"):
-            return None, f"fonte[{i}]: tipo inválido '{tipo}' (use document|notice_version|cargo_track)"
+        if tipo not in ("document", "notice_version", "cargo_track", "professor", "materia"):
+            return None, f"fonte[{i}]: tipo inválido '{tipo}' (use document|notice_version|cargo_track|professor|materia)"
         if not isinstance(id_val, int) or id_val <= 0:
             return None, f"fonte[{i}]: id inválido"
 
         if tipo == "document":
             document_ids.add(id_val)
+        elif tipo == "professor":
+            # Resolver professor para seus documentos vinculados
+            result = run_cli(["conhecimento", "professor", "mostrar", str(id_val), "--json"])
+            if result["success"] and result["stdout"].strip():
+                try:
+                    prof = json.loads(result["stdout"])
+                    if isinstance(prof, dict):
+                        docs_vinculados = prof.get("documentos_vinculados", [])
+                        for doc_id in docs_vinculados:
+                            if isinstance(doc_id, int):
+                                document_ids.add(doc_id)
+                except json.JSONDecodeError:
+                    pass
+        elif tipo == "materia":
+            # Resolver matéria: buscar todos professores ativos dessa matéria (via professor_id como referência)
+            # Usamos o professor_id para buscar o professor e obter sua matéria, depois buscar todos ativos
+            result = run_cli(["conhecimento", "professor", "mostrar", str(id_val), "--json"])
+            if result["success"] and result["stdout"].strip():
+                try:
+                    prof = json.loads(result["stdout"])
+                    if isinstance(prof, dict):
+                        materia = prof.get("materia")
+                        if materia:
+                            # Buscar todos professores ativos dessa matéria
+                            result2 = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos", "--materia", materia])
+                            if result2["success"] and result2["stdout"].strip():
+                                try:
+                                    professores = json.loads(result2["stdout"])
+                                    if isinstance(professores, list):
+                                        for p in professores:
+                                            if isinstance(p, dict):
+                                                docs_vinculados = p.get("documentos_vinculados", [])
+                                                for doc_id in docs_vinculados:
+                                                    if isinstance(doc_id, int):
+                                                        document_ids.add(doc_id)
+                                except json.JSONDecodeError:
+                                    pass
+                except json.JSONDecodeError:
+                    pass
         elif tipo == "notice_version":
             # Resolver notice_version para seus documentos
             result = run_cli(["conhecimento", "listar", "--json", "--edital", str(id_val)])
@@ -1326,6 +1370,42 @@ def _buscar_fontes_autocomplete(q: str) -> list[dict[str, Any]]:
                             })
         except json.JSONDecodeError:
             pass
+
+    # Busca Professores e Matérias (ADR-007)
+    professores_lista: list[dict] = []
+    result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+    if result["success"] and result["stdout"].strip():
+        try:
+            professores_lista = json.loads(result["stdout"])
+            if not isinstance(professores_lista, list):
+                professores_lista = []
+        except json.JSONDecodeError:
+            pass
+
+    if professores_lista:
+        materias_vistas: set[str] = set()
+        for p in professores_lista:
+            if not isinstance(p, dict):
+                continue
+            nome_prof = p.get('nome', '')
+            materia = p.get('materia', '')
+            
+            # Adicionar como professor
+            if q in nome_prof.lower() or q in materia.lower():
+                resultados.append({
+                    "id": p.get("id"),
+                    "tipo": "professor",
+                    "label": f"👨‍🏫 {nome_prof} — {materia}",
+                })
+            
+            # Adicionar como matéria (única por matéria)
+            if materia and materia not in materias_vistas and q in materia.lower():
+                materias_vistas.add(materia)
+                resultados.append({
+                    "id": p.get("id"),  # usa professor_id como referência para a matéria
+                    "tipo": "materia",
+                    "label": f"📚 {materia}",
+                })
 
     # Limitar resultados
     return resultados[:20]
