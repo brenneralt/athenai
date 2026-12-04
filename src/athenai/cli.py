@@ -1344,6 +1344,56 @@ def main(argv: list[str] | None = None) -> int:
     tg_k.add_argument("--chunk", type=int, default=1000)
     tg_k.add_argument("--sobreposicao", type=int, default=200)
 
+    # professor (ADR-007) — casca de validação do parser principal; a
+    # execução é delegada a athenai.knowledge.cli.main no despacho abaixo
+    # (mesmo padrão dos subcomandos acima)
+    prof_k = sub_conhec.add_parser(
+        "professor",
+        help="gerenciar professores configuráveis por matéria (ADR-007)",
+    )
+    sub_prof_k = prof_k.add_subparsers(dest="subcomando_prof", required=True)
+
+    p_list_k = sub_prof_k.add_parser("listar", help="listar professores")
+    p_list_k.add_argument("--materia", default=None)
+    p_list_k.add_argument("--so-ativos", action="store_true")
+    p_list_k.add_argument("--json", action="store_true")
+
+    p_criar_k = sub_prof_k.add_parser("criar", help="criar novo professor")
+    p_criar_k.add_argument("nome")
+    p_criar_k.add_argument("materia")
+    p_criar_k.add_argument("--profundidade", choices=["basico", "medio", "avancado"], default="medio")
+    p_criar_k.add_argument("--estilo", choices=["direto", "pistas", "socratico"], default="direto")
+    p_criar_k.add_argument("--instrucoes", default=None)
+    p_criar_k.add_argument("--limit-chunks", type=int, default=8)
+    p_criar_k.add_argument("--max-tokens", type=int, default=3000)
+
+    p_mostrar_k = sub_prof_k.add_parser("mostrar", help="mostrar detalhes de um professor")
+    p_mostrar_k.add_argument("professor_id", type=int)
+    p_mostrar_k.add_argument("--json", action="store_true")
+
+    p_editar_k = sub_prof_k.add_parser("editar", help="editar professor")
+    p_editar_k.add_argument("professor_id", type=int)
+    p_editar_k.add_argument("--nome", default=None)
+    p_editar_k.add_argument("--materia", default=None)
+    p_editar_k.add_argument("--profundidade", choices=["basico", "medio", "avancado"], default=None)
+    p_editar_k.add_argument("--estilo", choices=["direto", "pistas", "socratico"], default=None)
+    p_editar_k.add_argument("--ativo", type=lambda x: x.lower() == "true", default=None)
+    p_editar_k.add_argument("--limit-chunks", type=int, default=None)
+    p_editar_k.add_argument("--max-tokens", type=int, default=None)
+    p_editar_k.add_argument("--instrucoes", default=None)
+
+    p_remover_k = sub_prof_k.add_parser("remover", help="remover professor")
+    p_remover_k.add_argument("professor_id", type=int)
+    p_remover_k.add_argument("--forcar", "-f", action="store_true")
+
+    p_vinc_k = sub_prof_k.add_parser("vincular-doc", help="vincular documento ao professor")
+    p_vinc_k.add_argument("professor_id", type=int)
+    p_vinc_k.add_argument("document_id", type=int)
+
+    p_desvinc_k = sub_prof_k.add_parser("desvincular-doc", help="desvincular documento do professor")
+    p_desvinc_k.add_argument("professor_id", type=int)
+    p_desvinc_k.add_argument("document_id", type=int)
+
     resp = sub_quest.add_parser("responder", help="registrar tentativa em uma questão")
     resp.add_argument("question_id", type=int)
     resp.add_argument("resposta", help="A, B, C, D, E ou PULEI")
