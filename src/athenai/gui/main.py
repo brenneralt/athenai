@@ -190,6 +190,19 @@ async def professor_page(request: Request):
 def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | None]:
     """Resolve fontes_json para lista de document_ids.
 
+    Semântica (ADR-007, Opção A — menções cumulativas e restritivas):
+
+    - Fontes-filtro (`professor`, `materia`, `notice_version`, `cargo_track`)
+      são restritivas: cada uma resolve para um conjunto de documentos e os
+      conjuntos são **interseccionados** entre si.
+    - Documentos individuais (`document`) marcados na mesma pergunta formam
+      uma seleção múltipla: são **união** entre si (o usuário marcou os
+      arquivos que quer consultar).
+    - Final: `(∩ filtros) ∩ (∪ documentos_marcados)`. Sem filtros, vale a
+      união da seleção; sem seleção individual, vale a interseção dos filtros.
+    - Interseção vazia retorna `[]` — o chamador responde "sem trechos na
+      seleção", **sem** fallback para a biblioteca global.
+
     fontes_json: JSON array de objetos com tipos suportados:
     - {tipo: "document", id: int} - documento direto
     - {tipo: "notice_version", id: int} - edital (resolve para seus documentos)
@@ -212,7 +225,8 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
     if len(fontes) == 0:
         return None, None
 
-    document_ids: set[int] = set()
+    filtros: list[set[int]] = []
+    selecao_individual: set[int] = set()
 
     for i, f in enumerate(fontes):
         if not isinstance(f, dict):
@@ -225,8 +239,14 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
             return None, f"fonte[{i}]: id inválido"
 
         if tipo == "document":
-            document_ids.add(id_val)
-        elif tipo == "professor":
+            # Seleção individual de arquivos: união entre si.
+            selecao_individual.add(id_val)
+            continue
+
+        # Fontes-filtro: cada uma resolve para um conjunto restritivo.
+        docs_da_fonte: set[int] = set()
+
+        if tipo == "professor":
             # Resolver professor para seus documentos vinculados
             result = run_cli(["conhecimento", "professor", "mostrar", str(id_val), "--json"])
             if result["success"] and result["stdout"].strip():
@@ -236,7 +256,7 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
                         docs_vinculados = prof.get("documentos_vinculados", [])
                         for doc_id in docs_vinculados:
                             if isinstance(doc_id, int):
-                                document_ids.add(doc_id)
+                                docs_da_fonte.add(doc_id)
                 except json.JSONDecodeError:
                     pass
         elif tipo == "materia":
@@ -260,7 +280,7 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
                                                 docs_vinculados = p.get("documentos_vinculados", [])
                                                 for doc_id in docs_vinculados:
                                                     if isinstance(doc_id, int):
-                                                        document_ids.add(doc_id)
+                                                        docs_da_fonte.add(doc_id)
                                 except json.JSONDecodeError:
                                     pass
                 except json.JSONDecodeError:
@@ -273,8 +293,8 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
                     docs = json.loads(result["stdout"])
                     if isinstance(docs, list):
                         for d in docs:
-                            if isinstance(d, dict):
-                                document_ids.add(d.get("id"))
+                            if isinstance(d, dict) and isinstance(d.get("id"), int):
+                                docs_da_fonte.add(d["id"])
                 except json.JSONDecodeError:
                     pass
         elif tipo == "cargo_track":
@@ -319,8 +339,8 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
                                                         docs = json.loads(result3["stdout"])
                                                         if isinstance(docs, list):
                                                             for d in docs:
-                                                                if isinstance(d, dict):
-                                                                    document_ids.add(d.get("id"))
+                                                                if isinstance(d, dict) and isinstance(d.get("id"), int):
+                                                                    docs_da_fonte.add(d["id"])
                                                     except json.JSONDecodeError:
                                                         pass
                                 except json.JSONDecodeError:
@@ -328,10 +348,22 @@ def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | Non
                 except json.JSONDecodeError:
                     pass
 
-    # Se o usuário selecionou fontes mas não resolveu nenhum documento,
-    # retorna lista vazia (não None) para sinalizar "seleção feita mas sem docs"
-    # O chamador deve tratar [] como "sem trechos na seleção"
-    return sorted(document_ids), None
+        filtros.append(docs_da_fonte)
+
+    # Interseção dos filtros (cada menção-filtro restringe) …
+    if filtros:
+        resultado = set.intersection(*filtros)
+        # … recortada pela seleção individual de arquivos, quando houver.
+        if selecao_individual:
+            resultado &= selecao_individual
+    else:
+        resultado = selecao_individual
+
+    # Se o usuário selecionou fontes mas o conjunto final ficou vazio
+    # (seleção sem documentos ou interseção incompatível), retorna lista
+    # vazia (não None) para sinalizar "escopo sem documentos".
+    # O chamador responde explicitamente — nunca busca global.
+    return sorted(resultado), None
 
 
 @app.post("/professor/conversar")
@@ -351,35 +383,90 @@ async def professor_conversar(
     edital = (edital or "").strip()[:80]
     historico_limpo = _parse_historico(historico)
 
-    # Verificar menção @Professor no texto para trocar professor ativo
-    # Formato: @Professor <nome> ou @Professor <id>
+    # Menção @Professor no texto tem prioridade sobre o seletor: seleção
+    # explícita sempre vale (ADR-007, Opção A — nunca ignorar silenciosamente).
+    # Formato: @Professor <id> ou @Professor <nome>
     professor_id_ativo = professor_id
-    if not professor_id_ativo:
-        # Tentar extrair @Professor do texto
-        import re
-        match = re.search(r'@Professor\s+(\d+)', texto)
-        if match:
-            professor_id_ativo = int(match.group(1))
-            # Remover a menção do texto para não confundir o modelo
-            texto = re.sub(r'@Professor\s+\d+\s*', '', texto).strip()
-        else:
-            # Tentar buscar por nome
-            match = re.search(r'@Professor\s+([^\s@]+)', texto)
-            if match:
-                nome_prof = match.group(1).strip()
-                # Buscar professor por nome
-                result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
-                if result["success"] and result["stdout"].strip():
-                    try:
-                        professores = json.loads(result["stdout"])
-                        for p in professores:
-                            if isinstance(p, dict) and p.get("nome", "").lower() == nome_prof.lower():
-                                professor_id_ativo = p.get("id")
-                                break
-                    except json.JSONDecodeError:
-                        pass
-                # Remover a menção do texto
-                texto = re.sub(r'@Professor\s+[^\s@]+\s*', '', texto).strip()
+    import re
+
+    _erro_mencao: str | None = None
+    match = re.search(r'@Professor\s+(\d+)', texto)
+    if match:
+        professor_id_ativo = int(match.group(1))
+        texto = re.sub(r'@Professor\s+\d+\s*', '', texto).strip()
+    else:
+        match_nome = re.search(r'@Professor\s+([^\s@]+)', texto)
+        if match_nome:
+            nome_prof = match_nome.group(1).strip()
+            professor_id_ativo = None
+            # Buscar professor ativo por nome
+            result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+            if result["success"] and result["stdout"].strip():
+                try:
+                    professores = json.loads(result["stdout"])
+                    for p in professores:
+                        if isinstance(p, dict) and p.get("nome", "").lower() == nome_prof.lower():
+                            professor_id_ativo = p.get("id")
+                            break
+                except json.JSONDecodeError:
+                    pass
+            # Remover a menção do texto
+            texto = re.sub(r'@Professor\s+[^\s@]+\s*', '', texto).strip()
+            if professor_id_ativo is None:
+                _erro_mencao = (
+                    f"O professor mencionado (@Professor {nome_prof}) não foi "
+                    "encontrado entre os professores ativos. Corrija a menção "
+                    "ou selecione outro professor."
+                )
+
+    # Menção por id: valida existência e atividade antes de consultar
+    if professor_id_ativo is not None and match is not None:
+        result_prof = run_cli(["conhecimento", "professor", "mostrar", str(professor_id_ativo), "--json"])
+        prof_ok = False
+        if result_prof["success"] and result_prof["stdout"].strip():
+            try:
+                prof_dado = json.loads(result_prof["stdout"])
+                prof_ok = isinstance(prof_dado, dict) and prof_dado.get("ativo", True)
+            except json.JSONDecodeError:
+                prof_ok = False
+        if not prof_ok:
+            _erro_mencao = (
+                f"O professor mencionado (@Professor {professor_id_ativo}) não "
+                "foi encontrado ou está inativo. Corrija a menção ou selecione "
+                "outro professor ativo."
+            )
+
+    # Menção @Professor inválida/inativa: responde explicitamente, sem LLM
+    if _erro_mencao:
+        dados = {
+            "pergunta": texto,
+            "resposta": _erro_mencao,
+            "status": "erro",
+            "fontes": [],
+            "consultou_documentos": False,
+            "provedor": None,
+            "modelo": None,
+            "tokens": 0,
+            "latencia_ms": 0,
+            "detalhe": "mencao_professor_invalida",
+        }
+        mensagens = historico_limpo + [
+            {"papel": "aluno", "texto": texto},
+            {"papel": "professor", "texto": _erro_mencao, "resp": dados},
+        ]
+        if (request.headers.get("hx-request") or "").lower() == "true":
+            partes = [
+                templates.get_template("_mensagem.html").render({"m": m})
+                for m in mensagens[-2:]
+            ]
+            return HTMLResponse(content="".join(partes))
+        return _pagina_professor(
+            request,
+            mensagens,
+            pergunta="",
+            disciplina=disciplina,
+            edital=edital,
+        )
 
     # Resolver fontes_json para document_ids
     document_ids, erro_fontes = _resolver_fontes_json(fontes_json)

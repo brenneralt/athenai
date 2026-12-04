@@ -31,12 +31,24 @@ StatusConversa = Literal["ok", "sem_documentos", "sem_provedor", "erro"]
 
 
 def _carregar_professor(db: Session, professor_id: int) -> Optional[dict]:
-    """Carrega professor ativo por ID, retorna dict com campos relevantes."""
-    from athenai.knowledge.models import Professor
+    """Carrega professor ativo por ID, retorna dict com campos relevantes.
+
+    Inclui `document_ids`: os documentos vinculados ao professor. Esse é o
+    escopo padrão de recuperação quando o professor está ativo (ADR-007,
+    Opção A — menções cumulativas e restritivas).
+    """
+    from sqlalchemy import select
+
+    from athenai.knowledge.models import Professor, ProfessorDocument
 
     prof = db.get(Professor, professor_id)
     if prof is None or not prof.ativo:
         return None
+    vinculados = db.scalars(
+        select(ProfessorDocument.document_id).where(
+            ProfessorDocument.professor_id == prof.id
+        )
+    ).all()
     return {
         "id": prof.id,
         "nome": prof.nome,
@@ -46,6 +58,7 @@ def _carregar_professor(db: Session, professor_id: int) -> Optional[dict]:
         "estilo_explicacao": prof.estilo_explicacao,
         "limit_chunks": prof.limit_chunks,
         "max_tokens": prof.max_tokens,
+        "document_ids": sorted(vinculados),
     }
 
 
@@ -215,10 +228,20 @@ def conversar(
     Consulta o Knowledge Engine, gera a resposta pelo Model Gateway e grava
     o consumo em `llm_usage`. A sessão **não** é commitada aqui.
 
-    Se `document_ids` for informado, a busca é restrita a esses documentos.
-    Se a busca não retornar trechos, a resposta será status `sem_documentos`
-    com mensagem explícita — **não** cai para busca global (honestidade
-    epistêmica: ADR-006 item 5).
+    Semântica de escopo (ADR-007, Opção A — cumulativa e restritiva):
+
+    - `professor_id` ativo: os documentos vinculados ao professor são o
+      escopo padrão da busca — nunca há busca global com professor ativo;
+    - `document_ids` (menções `@`): restringem ainda mais; o conjunto
+      final é `document_ids ∩ documentos_do_professor`;
+    - interseção vazia responde `sem_documentos` com motivo explícito —
+      **não** cai para busca global;
+    - sem professor e sem `document_ids`: busca global (retrocompatível);
+    - professor sem documentos vinculados: `sem_documentos`, sem busca.
+
+    Se a busca não retornar trechos dentro do escopo, a resposta é status
+    `sem_documentos` com mensagem explícita (honestidade epistêmica:
+    ADR-006 item 5).
 
     Se `professor_id` for informado, usa o template pedagógico, profundidade,
     estilo, limit_chunks e max_tokens do professor configurado.
@@ -264,6 +287,44 @@ def conversar(
             status="sem_documentos",
             detalhe="fontes_selecionadas_sem_documentos",
         )
+
+    # Escopo do professor (ADR-007, Opção A — interseção restritiva):
+    # com professor ativo, os documentos vinculados são o escopo padrão da
+    # busca. Menções explícitas (document_ids) restringem ainda mais —
+    # nunca ampliam. Interseção vazia responde sem fallback global.
+    escopo_professor = False
+    if professor is not None:
+        prof_docs: list[int] = professor["document_ids"]
+        if document_ids is None:
+            if not prof_docs:
+                return RespostaConversa(
+                    pergunta=pergunta,
+                    resposta=(
+                        f"O professor {professor['nome']} não possui documentos "
+                        "vinculados, então não há acervo dele para consultar. "
+                        "Vincule materiais ao professor na área de Professores."
+                    ),
+                    status="sem_documentos",
+                    detalhe="professor_sem_documentos",
+                )
+            document_ids = prof_docs
+            escopo_professor = True
+        else:
+            interseccao = sorted(set(document_ids) & set(prof_docs))
+            if not interseccao:
+                return RespostaConversa(
+                    pergunta=pergunta,
+                    resposta=(
+                        "As fontes mencionadas não possuem documentos em comum "
+                        f"com o acervo do professor {professor['nome']}. Nada "
+                        "foi consultado — mencione fontes compatíveis com este "
+                        "professor."
+                    ),
+                    status="sem_documentos",
+                    detalhe="escopos_incompativeis",
+                )
+            document_ids = interseccao
+            escopo_professor = True
 
     try:
         chunks = search_chunks(db, pergunta, limit=max(1, limit_chunks), document_ids=document_ids)
@@ -359,10 +420,17 @@ def conversar(
     consultou = bool(fontes)
     if not consultou:
         # Aviso explícito: nenhuma fonte do acervo entrou na resposta. Com
-        # seleção de fontes (document_ids informado), a mensagem diz que a
-        # seleção não trouxe trechos — nunca sugere que o acervo foi varrido
-        # (ADR-006 item 5: honestidade epistêmica).
-        if document_ids is not None:
+        # escopo restrito (professor ou seleção de fontes), a mensagem diz
+        # de onde veio a restrição — nunca sugere que o acervo foi varrido
+        # (ADR-006 item 5: honestidade epistêmica; ADR-007: sem fallback
+        # global).
+        if escopo_professor:
+            texto = (
+                "Os materiais do professor ativo não retornaram trechos para "
+                "esta pergunta; a resposta abaixo vem do modelo, sem citação "
+                f"de fonte.\n\n{resposta.texto}"
+            )
+        elif document_ids is not None:
             texto = (
                 "Sem trechos na seleção: as fontes mencionadas não retornaram "
                 "trechos no acervo; a resposta abaixo vem do modelo, sem "
