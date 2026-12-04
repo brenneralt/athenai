@@ -4,7 +4,7 @@
 
 ## Sessão e fase
 
-- **Data da sessão:** 23/11 a 03/12/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real); **restauração do banco e busca do Professor corrigida** (01/12/2026); **menções `@` no Professor (ADR-006 item 5) implementadas** (03/12/2026 — **471 testes totais passando**).
+- **Data da sessão:** 23/11 a 03/12/2026 — Fase 0 concluída (23/11); **Fase 1 concluída** (tarefas 1a–9 entregues, 203 testes passando); **Fase 2 concluída** (modelos, migração 0005, importador, regras de negócio, CLI e testes de integração — 241 testes totais passando); **Fase 3 concluída** (Knowledge Engine: modelos, migração 0006, ingestão, chunking, busca FTS5, Q&A com citações, CLI integrada — 270 testes totais passando); **Fase 2 — Simulados + Planejamento Reverso Fase 2 concluídos** (29/11/2026); **GUI local concluída** (30/11/2026 — FastAPI + HTMX, 7 páginas, chat do Professor real); **restauração do banco e busca do Professor corrigida** (01/12/2026); **menções `@` no Professor (ADR-006 item 5) implementadas** (03/12/2026 — **471 testes totais passando**); **Importação de exportação JSON do Telegram Desktop (ADR-008 revisado)** implementada e testada (03/12/2026 — **508 testes totais passando**).
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
@@ -47,6 +47,7 @@
 | **Restauração do banco + busca do Professor** | ✅ **concluída em 01/12/2026** | 1) Banco restaurado de `storage/backups/athenai-20261129-211939.db` (íntegro, 34 tabelas) + `alembic upgrade head` (0007) — **edital IBGE com 775 chunks, extração e perfil de volta**; 2) 14 questões reimportadas da fixture; 3) **índice FTS órfão eliminado** (775 = 775); 4) defeito real: pergunta natural virava AND de todas as palavras (um "diz" fora da lista de stopwords zerava a busca) → `consulta_relaxada()` em `knowledge/search.py` com fallback em OR no `chat.py`; 4 testes novos → **362 testes passando**; 5) validação real: resposta do Professor **com fontes** (`edital_n_03_2026_1707078.pdf — Pág. 137–139`) |
 | **Menções `@` no Professor (ADR-006 item 5)** | ✅ **implementada em 03/12/2026** | 1) Composer com autocomplete `@` na GUI (`professor.html`: `<select multiple>` + input hidden `fontes_json`, JS vanilla via `GET /api/fontes/buscar`); 2) `_resolver_fontes_json` em `gui/main.py`: valida e resolve tipos `document`/`notice_version`/`cargo_track` → `document_ids` (trilha: só posições `confirmadas` → `Position.notice_version_id` → documentos); 3) `professor conversar --document-ids` no CLI; 4) `search_chunks(document_ids=)`: filtro real no FTS5 — **defeito corrigido**: `IN :tuple` não é expandido pelo `text()` do SQLAlchemy (dava `near "?": syntax error`) → placeholders nomeados individuais; **semântica ADR-006**: `None` = acervo global, `[]` = seleção vazia → `[]` resultado, nunca fallback global; 5) `chat.conversar`: seleção vazia responde "Sem trechos na seleção…" sem LLM; consulta relaxada (OR) mantém o filtro de escopo; mensagem final distingue seleção de acervo; 6) testes: 11 unitários (`test_professor_fontes_json.py`) + 9 de integração (`test_professor_mencoes.py`) → **Total 471 testes passando** |
 | **Histórico do chat persistente (GUI)** | ✅ **corrigido em 03/12/2026** | `localStorage` + evento `pageshow` (bfcache) restauram a conversa ao trocar de aba/recarregar; limite de 12 mensagens (ADR-005) mantido no armazenamento e no envio ao servidor. |
+| **Importação de exportação JSON do Telegram Desktop (ADR-008)** | ✅ **entregue em 03/12/2026** | `knowledge/telegram_import.py`: parser do `result.json` → `Document` TXT por chat público + chunks FTS5; mídia PDF/TXT/MD via `ingest_file` com dedup por hash; links `t.me/...` coletados e listados (não seguidos); filtro por termos (padrão: `curso,apostila,material,edital,concurso,videoaula,pdf`); `--privados` para grupos privados; re-importação idempotente (upsert por caminho estável `storage/telegram/`). CLI `athenai conhecimento importar-telegram <pasta>` com flags `--termos`, `--privados`, `--sem-arquivos`, `--chunk`, `--sobreposicao`. 37 testes novos (25 unit + 12 integração). **Suíte completa: 508 passed**. |
 
 ## Em andamento
 
@@ -104,7 +105,7 @@
   3. `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para alertas reais
   4. ✅ **`ATHENAI_VAULT_PATH` configurado** — `/home/brenneralt/Documentos/ATHENAI_VAULT_PATH` testado e funcional (29/11/2026: 4 notas criadas na 1ª exportação)
 
-- **ADR-006 — estado (03/12/2026):** itens 1–4 (seção Editais e Trilhas, `CargoTrack`, upload visual, revisão na GUI) **commitados**; **item 5 (menções `@`) implementado e testado, pendente de commit** (arquivos: `gui/main.py`, `gui/templates/professor.html`, `cli.py`, `knowledge/cli.py`, `knowledge/search.py`, `questions/teaching/chat.py`, `tests/unit/test_professor_chat.py`, `tests/unit/test_professor_fontes_json.py`, `tests/integration/test_professor_mencoes.py`); item 6 (comparação histórica de editais) **fora de escopo** até nova autorização.
+- **ADR-006 — estado (03/12/2026):** itens 1–5 (seção Editais e Trilhas, `CargoTrack`, upload visual, revisão na GUI, **menções `@` no Professor**) **commitados**; item 6 (comparação histórica de editais) **fora de escopo** até nova autorização.
 
 ## Fase 1 — progresso (GEMINI 14.2)
 
@@ -199,6 +200,7 @@
   - `uv sync --all-extras` documentado (o `uv sync --extra build` é exato e remove as extras `gui`/`dev`)
   - **Total: 364 testes passando** (362 + 2 novos)
 - **Menções `@` no Professor (ADR-006 item 5, 03/12/2026): `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider` → **471 passed** in ~81 s**
+- **Importação Telegram JSON (ADR-008, 03/12/2026): `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider` → **508 passed** in ~188 s** (37 novos: `test_telegram_parser.py` 25 unit + `test_telegram_import.py` 12 integração)
   - `tests/unit/test_professor_fontes_json.py` (11 novos): validação de `fontes_json` (JSON malformado, não-array, tipos inválidos, IDs inválidos, duplicatas, ordenação) em `_resolver_fontes_json`
   - `tests/integration/test_professor_mencoes.py` (9 novos): fluxo completo com banco FTS5 real — documento direto, documento inexistente **sem fallback global**, documentos por edital, trilha com só posições confirmadas, `None` vs `[]` (comportamentos opostos), `fontes_json` → resolução → chat restrito
   - `tests/unit/test_professor_chat.py`: mocks de `search_chunks` atualizados para aceitar `document_ids` (o parâmetro novo do chat); `SimpleNamespace` do CLI com `document_ids`
@@ -249,6 +251,7 @@
 | **01/12/2026** | **`uv run --extra dev pytest` (362 testes)** | **~62 s** |
 | **01/12/2026** | **`uv run --extra dev pytest` (364 testes, + executável congelado)** | **~63 s** |
 | **01/12/2026** | **Professor com fontes reais (após correção da busca)** | **freellmapi/auto · 1986 tokens · 15502 ms · fonte `edital_n_03_2026_1707078.pdf — Pág. 137–139`** |
+| **03/12/2026** | **Suíte completa com Telegram JSON (ADR-008)** | **`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider` → 508 passed in ~188 s** |
 
 ## Problemas conhecidos e riscos
 
@@ -282,9 +285,10 @@
    - ✅ Testes novos (`test_gui.py`, `test_professor_chat.py`) + correção da fixture que apagava o banco
    - ✅ Capturas em 1440/1366/768/390 px (com e sem JS) e ADR-005 §11
    - ✅ **Commits + push feitos** (`38c183d..fc31216` em 30/11; atalho e recuperação do banco em 01/12)
-
-3. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
-4. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).
+3. **Importação Telegram JSON — CONCLUÍDA (03/12/2026, ADR-008):** `athenai conhecimento importar-telegram <pasta>` funcional, 508 testes passando.
+4. Receber `GEMINI_API_KEY` para validar o gateway com chamada real (JSON, saída estruturada e limites do free tier — GEMINI 6.2); até lá, `ATHENAI_GEMINI_MODELO` pode ser ajustado no `.env`.
+5. Receber `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` para o alerta real (o código da tarefa 3 está pronto e testado; sem credenciais ele avisa "Telegram não configurado") e o **caminho do cofre do Obsidian** para `ATHENAI_VAULT_PATH` (o código da tarefa 9 está pronto e testado — `athenai vault exportar`).
+6. **ADR-007 — Professores por matéria (aprovado):** implementação agendada para próxima sessão.
 
 ## Roadmap complementar — Concursando e biblioteca de recursos (01/12/2026)
 
@@ -295,7 +299,7 @@
 3. **Biblioteca compartilhada:** acompanhar a Etapa 2 do roadmap do Concursando (cadastro manual primeiro, depois relações muitos-para-muitos entre recursos, assuntos e questões).
 4. **Conhecimento local:** permitir que o AthenAI sincronize metadados e indexe somente documentos selecionados e autorizados no Knowledge Engine.
 5. **Agentes:** avaliar classificação assistida somente depois de existir fila manual de revisão e qualidade mensurável.
-6. **Telegram:** MTProto/full-history scan e ingestão de conversas para IA não estão aprovados; cumprir as condições oficiais de consentimento/contexto e direitos antes de qualquer avaliação futura.
+6. **Telegram:** importação manual de exportação JSON do Telegram Desktop implementada (ADR-008 revisado); MTProto/full-history scan rejeitado pelo usuário (risco de ban da conta pessoal não aceito).
 
 Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decisão vigente do ADR-003 (projetos separados e importação por arquivo) não foi alterada; a sincronização por URL exige revisão explícita do ADR antes de implementação.
 
