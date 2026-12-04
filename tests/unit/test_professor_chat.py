@@ -330,6 +330,7 @@ def test_cmd_professor_conversar_saida_json_e_exit_code(sessao, monkeypatch, cap
         historico=None,
         json=True,
         document_ids=None,
+        professor=None,  # ADR-007 fase 7.4
     )
 
     # provedor ok → exit 0

@@ -1101,6 +1101,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="IDs de documentos para restringir a busca (menções @)",
     )
+    conv.add_argument(
+        "--professor",
+        type=int,
+        default=None,
+        help="ID do professor ativo (usa template, profundidade, estilo, limit_chunks, max_tokens do professor)",
+    )
     conv.add_argument("--json", action="store_true", help="saída estruturada (para a GUI)")
     conv.set_defaults(func=cmd_professor_conversar)
 
@@ -1846,6 +1852,7 @@ def cmd_professor_conversar(
             top_k=args.top_k,
             historico=historico,
             document_ids=args.document_ids,
+            professor_id=args.professor,
         )
         db.commit()
 

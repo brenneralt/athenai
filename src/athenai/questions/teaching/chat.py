@@ -16,7 +16,7 @@ Honestidade epistêmica (4.7):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Literal
+from typing import Callable, Literal, Optional
 
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,26 @@ from athenai.llm.provedores import criar_provedores_padrao
 from athenai.llm.registro import gravar_llm_usage
 
 StatusConversa = Literal["ok", "sem_documentos", "sem_provedor", "erro"]
+
+
+def _carregar_professor(db: Session, professor_id: int) -> Optional[dict]:
+    """Carrega professor ativo por ID, retorna dict com campos relevantes."""
+    from athenai.knowledge.models import Professor
+
+    prof = db.get(Professor, professor_id)
+    if prof is None or not prof.ativo:
+        return None
+    return {
+        "id": prof.id,
+        "nome": prof.nome,
+        "materia": prof.materia,
+        "instrucoes_pedagogicas": prof.instrucoes_pedagogicas,
+        "profundidade": prof.profundidade,
+        "estilo_explicacao": prof.estilo_explicacao,
+        "limit_chunks": prof.limit_chunks,
+        "max_tokens": prof.max_tokens,
+    }
+
 
 # Prompt do tutor: pedagogia primeiro, fontes quando existirem.
 PROMPT_TUTOR = """Você é o Professor do AthenAI, tutor de estudos para concursos públicos.
@@ -188,6 +208,7 @@ def conversar(
     historico: list[dict] | None = None,
     gateway_factory: Callable[[], ModelGateway] | None = None,
     document_ids: list[int] | None = None,
+    professor_id: int | None = None,
 ) -> RespostaConversa:
     """Tira uma dúvida com o Professor.
 
@@ -198,6 +219,9 @@ def conversar(
     Se a busca não retornar trechos, a resposta será status `sem_documentos`
     com mensagem explícita — **não** cai para busca global (honestidade
     epistêmica: ADR-006 item 5).
+
+    Se `professor_id` for informado, usa o template pedagógico, profundidade,
+    estilo, limit_chunks e max_tokens do professor configurado.
     """
     pergunta = (pergunta or "").strip()
     if not pergunta:
@@ -207,6 +231,15 @@ def conversar(
             status="sem_documentos",
             detalhe="pergunta vazia",
         )
+
+    # Carregar professor se informado
+    professor = None
+    if professor_id is not None:
+        professor = _carregar_professor(db, professor_id)
+
+    # Usar configurações do professor se disponível
+    limit_chunks = professor["limit_chunks"] if professor else top_k
+    max_tokens = professor["max_tokens"] if professor else 3000
 
     questao_texto = None
     if questao_id is not None:
@@ -233,7 +266,7 @@ def conversar(
         )
 
     try:
-        chunks = search_chunks(db, pergunta, limit=max(1, top_k), document_ids=document_ids)
+        chunks = search_chunks(db, pergunta, limit=max(1, limit_chunks), document_ids=document_ids)
         if not chunks:
             # Consulta relaxada (OR) melhora o recall de pergunta natural.
             # Com seleção de fontes (document_ids informado), a segunda
@@ -242,7 +275,7 @@ def conversar(
             alternativa = consulta_relaxada(pergunta)
             if alternativa:
                 chunks = search_chunks(
-                    db, alternativa, limit=max(1, top_k), document_ids=document_ids
+                    db, alternativa, limit=max(1, limit_chunks), document_ids=document_ids
                 )
     except Exception as erro:  # banco sem tabela de FTS, consulta inválida
         chunks = []
@@ -250,7 +283,8 @@ def conversar(
     else:
         busca_falhou = None
 
-    trechos, fontes = _montar_trechos(chunks)
+    # Usar max_tokens do professor para limitar trechos
+    trechos, fontes = _montar_trechos(chunks, max_chars=max_tokens)
     if busca_falhou and not chunks:
         trechos = f"{trechos}\n({busca_falhou})"
     contexto = _montar_contexto(
@@ -259,10 +293,47 @@ def conversar(
         edital_chave=edital_chave,
         questao_texto=questao_texto,
     )
-    sistema = PROMPT_TUTOR.format(
-        contexto=contexto + _montar_historico(historico),
-        trechos=trechos,
-    )
+
+    # Construir system prompt com template do professor se disponível
+    if professor and professor.get("instrucoes_pedagogicas"):
+        # Template customizado do professor
+        instr = professor["instrucoes_pedagogicas"]
+        if isinstance(instr, dict):
+            system_prompt = instr.get("system_prompt", PROMPT_TUTOR)
+            regras = instr.get("regras", [])
+            regras_texto = "\n".join(f"- {r}" for r in regras) if regras else ""
+            # Renderizar template com variáveis do professor
+            system_prompt = system_prompt.format(
+                materia=professor["materia"],
+                profundidade=professor["profundidade"],
+                estilo_explicacao=professor["estilo_explicacao"],
+            )
+            if regras_texto:
+                system_prompt += f"\n\nREGRAS DO PROFESSOR:\n{regras_texto}"
+            sistema = system_prompt.format(
+                contexto=contexto + _montar_historico(historico),
+                trechos=trechos,
+            )
+        else:
+            # Fallback para prompt padrão com variáveis do professor
+            sistema = PROMPT_TUTOR.format(
+                contexto=contexto + _montar_historico(historico),
+                trechos=trechos,
+            )
+    else:
+        # Prompt padrão
+        sistema = PROMPT_TUTOR.format(
+            contexto=contexto + _montar_historico(historico),
+            trechos=trechos,
+        )
+
+    # Adicionar info do professor ativo no contexto se houver
+    if professor:
+        info_prof = (
+            f"\n[Professor ativo: {professor['nome']} — {professor['materia']} "
+            f"({professor['profundidade']}, {professor['estilo_explicacao']})]"
+        )
+        sistema = sistema.replace("CONTEXTO DO ALUNO", f"{info_prof}\nCONTEXTO DO ALUNO")
 
     if gateway_factory is not None:
         gateway = gateway_factory()

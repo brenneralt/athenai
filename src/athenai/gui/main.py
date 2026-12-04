@@ -343,12 +343,43 @@ async def professor_conversar(
     edital: str = Form(""),
     historico: str = Form(""),
     fontes_json: str = Form(""),
+    professor_id: int = Form(None),  # Professor ativo (ADR-007)
 ):
     texto = (pergunta or "").strip() or (sugestao or "").strip()
     texto = texto[:_MAX_PERGUNTA]
     disciplina = (disciplina or "").strip()[:120]
     edital = (edital or "").strip()[:80]
     historico_limpo = _parse_historico(historico)
+
+    # Verificar menção @Professor no texto para trocar professor ativo
+    # Formato: @Professor <nome> ou @Professor <id>
+    professor_id_ativo = professor_id
+    if not professor_id_ativo:
+        # Tentar extrair @Professor do texto
+        import re
+        match = re.search(r'@Professor\s+(\d+)', texto)
+        if match:
+            professor_id_ativo = int(match.group(1))
+            # Remover a menção do texto para não confundir o modelo
+            texto = re.sub(r'@Professor\s+\d+\s*', '', texto).strip()
+        else:
+            # Tentar buscar por nome
+            match = re.search(r'@Professor\s+([^\s@]+)', texto)
+            if match:
+                nome_prof = match.group(1).strip()
+                # Buscar professor por nome
+                result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+                if result["success"] and result["stdout"].strip():
+                    try:
+                        professores = json.loads(result["stdout"])
+                        for p in professores:
+                            if isinstance(p, dict) and p.get("nome", "").lower() == nome_prof.lower():
+                                professor_id_ativo = p.get("id")
+                                break
+                    except json.JSONDecodeError:
+                        pass
+                # Remover a menção do texto
+                texto = re.sub(r'@Professor\s+[^\s@]+\s*', '', texto).strip()
 
     # Resolver fontes_json para document_ids
     document_ids, erro_fontes = _resolver_fontes_json(fontes_json)
@@ -425,6 +456,9 @@ async def professor_conversar(
         args += ["--historico", json.dumps(historico_limpo, ensure_ascii=False)]
     if document_ids is not None:
         args += ["--document-ids", *[str(d) for d in document_ids]]
+    # Passar professor_id ativo (ADR-007 fase 7.4)
+    if professor_id_ativo is not None:
+        args += ["--professor", str(professor_id_ativo)]
 
     result = run_cli(args)
 
