@@ -31,6 +31,20 @@
         </span>
     </div>
 
+    <div class="professor-seletor" style="margin: 0.5rem 0; padding: 0.5rem; background: var(--cor-superficie, #f8f9fa); border-radius: var(--raio, 8px); border: 1px solid var(--cor-borda, #dee2e6);">
+        <label class="form-label" style="margin-bottom: 0.25rem; font-weight: 600;">
+            <i class="bi bi-person-badge"></i> Professor Ativo:
+        </label>
+        <select class="form-select form-select-sm" id="professorAtivo" name="professor_id"
+                style="max-width: 300px;">
+            <option value="" selected>Professor Geral (padrão)</option>
+        </select>
+        <input type="hidden" name="professor_id" id="professor_id_input" value="">
+        <small class="text-muted d-block mt-1">
+            Selecione um professor para usar seu template pedagógico, profundidade, estilo e materiais vinculados.
+        </small>
+    </div>
+
     <div class="thread" id="thread" role="log" aria-live="polite" aria-relevant="additions">
         {% if mensagens %}
             {% for m in mensagens %}{% include "_mensagem.html" %}{% endfor %}
@@ -78,6 +92,7 @@
           hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend">
         <input type="hidden" name="historico" id="historico" value="">
         <input type="hidden" name="fontes_json" id="fontes_json" value="[]">
+        <input type="hidden" name="professor_id" id="professor_id_hidden" value="">
         <div class="composer-caixa">
             <label class="sr-only" for="pergunta">Sua pergunta</label>
             <textarea id="pergunta" name="pergunta" rows="1" maxlength="4000"
@@ -121,6 +136,9 @@
     const fontesJsonInput = document.getElementById('fontes_json');
     const form = document.getElementById('formPergunta');
     const composerFontes = document.getElementById('composerFontes');
+    const professorSelect = document.getElementById('professorAtivo');
+    const professorIdInput = document.getElementById('professor_id_input');
+    const professorIdHidden = document.getElementById('professor_id_hidden');
 
     let autocompleteActive = false;
     let autocompleteIndex = -1;
@@ -356,6 +374,9 @@
     // Sincroniza o select com o hidden input no submit
     form.addEventListener('submit', () => {
         syncFontesJson();
+        if (professorIdInput) {
+            professorIdHidden.value = professorIdInput.value;
+        }
     });
 
     // Sincroniza também no change do select (remoção via UI nativa)
@@ -374,6 +395,153 @@
 
     // Estado inicial: oculta bloco se vazio
     syncFontesJson();
+
+    // ===== ADR-007 Fase 7.5: Histórico particionado por professor_id =====
+
+    // Carrega a lista de professores ativos para o seletor
+    async function carregarProfessoresAtivos() {
+        try {
+            const resp = await fetch('/professores/lista-ativos');
+            const data = await resp.json();
+            if (data.professores && Array.isArray(data.professores)) {
+                // Limpa o select mantendo a opção "Professor Geral"
+                professorSelect.innerHTML = '<option value="" selected>Professor Geral (padrão)</option>';
+                
+                // Adiciona cada professor
+                data.professores.forEach(prof => {
+                    const opt = document.createElement('option');
+                    opt.value = String(prof.id);
+                    opt.textContent = `${prof.nome} (${prof.materia})`;
+                    professorSelect.appendChild(opt);
+                });
+            }
+        } catch (e) {
+            console.error('Erro ao carregar professores ativos:', e);
+        }
+    }
+
+    // Chave do localStorage baseada no professor_id
+    function getHistoricoKey(professorId) {
+        return professorId ? `athenai_professor_chat_${professorId}` : 'athenai_professor_chat';
+    }
+
+    // Carrega o histórico do professor atual do localStorage
+    function carregarHistorico() {
+        const professorId = professorIdInput ? professorIdInput.value : '';
+        const key = getHistoricoKey(professorId);
+        try {
+            const saved = localStorage.getItem(key);
+            if (saved) {
+                return JSON.parse(saved);
+            }
+        } catch (e) {
+            console.error('Erro ao carregar histórico do localStorage:', e);
+        }
+        return [];
+    }
+
+    // Salva o histórico atual no localStorage do professor
+    function salvarHistorico() {
+        const professorId = professorIdInput ? professorIdInput.value : '';
+        const key = getHistoricoKey(professorId);
+        const thread = document.getElementById('thread');
+        if (!thread) return;
+
+        const items = [];
+        const baloes = thread.querySelectorAll('.msg');
+        for (let i = Math.max(0, baloes.length - 12); i < baloes.length; i++) {
+            const balao = baloes[i];
+            const corpo = balao.querySelector('.msg-corpo');
+            if (!corpo) continue;
+            items.push({
+                papel: balao.classList.contains('msg-aluno') ? 'aluno' : 'professor',
+                texto: corpo.textContent.trim(),
+            });
+        }
+
+        try {
+            localStorage.setItem(key, JSON.stringify(items));
+        } catch (e) {
+            console.error('Erro ao salvar histórico no localStorage:', e);
+        }
+    }
+
+    // Restaura o histórico no DOM ao carregar a página (pageshow/bfcache)
+    function restaurarHistoricoNoDom() {
+        const historico = carregarHistorico();
+        if (historico.length === 0) return;
+
+        const thread = document.getElementById('thread');
+        if (!thread) return;
+
+        // Remove a mensagem de "chat vazio" se houver
+        const chatVazio = thread.querySelector('.chat-vazio');
+        if (chatVazio && historico.length > 0) {
+            chatVazio.parentNode.removeChild(chatVazio);
+        }
+
+        // Adiciona as mensagens do histórico
+        historico.forEach(item => {
+            const msg = document.createElement('div');
+            msg.className = `msg ${item.papel === 'aluno' ? 'msg-aluno' : 'msg-professor'}`;
+            msg.innerHTML = `
+                <span class="msg-avatar"><i class="bi bi-person-fill"></i></span>
+                <div class="msg-corpo">${item.texto}</div>
+            `;
+            thread.appendChild(msg);
+        });
+    }
+
+    // Quando o professor muda, salva o histórico atual e carrega o novo
+    if (professorSelect) {
+        professorSelect.addEventListener('change', (e) => {
+            // Salva o histórico do professor anterior
+            salvarHistorico();
+
+            // Atualiza o professor_id
+            const novoProfessorId = e.target.value;
+            if (professorIdInput) professorIdInput.value = novoProfessorId;
+            if (professorIdHidden) professorIdHidden.value = novoProfessorId;
+
+            // Limpa a thread atual
+            const thread = document.getElementById('thread');
+            if (thread) {
+                thread.innerHTML = `
+                    <div class="chat-vazio">
+                        <span class="selo" aria-hidden="true"><i class="bi bi-mortarboard-fill"></i></span>
+                        <h2>Tire uma dúvida com o Professor</h2>
+                        <p>Carregando histórico do professor selecionado...</p>
+                    </div>
+                `;
+            }
+
+            // Carrega o histórico do novo professor
+            setTimeout(() => {
+                restaurarHistoricoNoDom();
+            }, 100);
+        });
+    }
+
+    // Salva o histórico após cada resposta do professor
+    document.addEventListener('htmx:afterSwap', (e) => {
+        const alvo = e.detail && e.detail.target;
+        if (alvo && alvo.id === 'thread') {
+            salvarHistorico();
+        }
+    });
+
+    // Restaura o histórico ao carregar a página (inicialmente e após voltar no bfcache)
+    document.addEventListener('DOMContentLoaded', () => {
+        carregarProfessoresAtivos();
+        restaurarHistoricoNoDom();
+    });
+
+    // Também no evento pageshow para suportar bfcache
+    window.addEventListener('pageshow', (event) => {
+        if (event.persisted) {
+            restaurarHistoricoNoDom();
+        }
+    });
 })();
 </script>
 {% endblock %}

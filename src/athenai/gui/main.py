@@ -1163,6 +1163,19 @@ async def config_testar(
 # ===== Professor CRUD (ADR-007) =====
 
 
+@app.get("/professores/lista-ativos")
+async def professores_lista_ativos():
+    """Retorna lista de professores ativos para o seletor (ADR-007 fase 7.5)."""
+    result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+    professores = []
+    if result["success"] and result["stdout"].strip():
+        try:
+            professores = json.loads(result["stdout"])
+        except json.JSONDecodeError:
+            pass
+    return {"professores": professores}
+
+
 @app.get("/professores", response_class=HTMLResponse)
 async def professores_page(request: Request):
     """Página de gerenciamento de professores."""
