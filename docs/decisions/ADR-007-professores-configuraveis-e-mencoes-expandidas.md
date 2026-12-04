@@ -53,7 +53,29 @@ CREATE TABLE professor_document (
 | `@Documento` | Seleciona arquivo específico (já existe no Item 5) | "Baseado no @Cálculo I - Apostila" |
 | `@CargoTrack` / `@Edital` / `@Documento` | Mantidos do Item 5 | Fontes estruturadas existentes |
 
-**Regra**: Menções são **aditivas** — `@Matemática @Lista-03` = interseção dos docs das duas fontes.
+**Regra**: Menções são **cumulativas e restritivas**. Cada menção adiciona uma condição ao escopo de recuperação, e o conjunto final corresponde à interseção dos documentos autorizados pelo professor com os documentos correspondentes às menções. Escopos incompatíveis resultam em conjunto vazio. É proibida a ampliação silenciosa por união ou fallback para a biblioteca global.
+
+Formalmente:
+
+$$D_{\text{final}} = D_{\text{professor}} \cap D_{\text{@Matemática}} \cap D_{\text{@Lista-03}}$$
+
+Exemplo: se o professor está vinculado a 20 documentos de Matemática e `@Lista-03` corresponde a uma lista dentro desse conjunto, somente os documentos presentes em ambos os escopos poderão ser recuperados.
+
+**Três regras obrigatórias:**
+1. **Interseção vazia:** informar que as fontes selecionadas são incompatíveis. Não ampliar a busca automaticamente.
+2. **Menção inválida ou ambígua:** informar o problema; nunca ignorar silenciosamente.
+3. **Sem fallback global:** se não houver documentos autorizados no escopo, não pesquisar a biblioteca inteira.
+
+**Regra de seleção múltipla (distinta da combinação de filtros):** os itens de
+`fonte` com `tipo: "document"` marcam arquivos individuais escolhidos pelo
+usuário e são combinados por **união** entre si (seleção múltipla). Eles **não**
+confundem com os filtros: no resolvedor, o conjunto final é
+
+$$D_{\text{final}} = \Big(\bigcap_{\text{filtros}} D_i\Big) \cap \Big(\bigcup_{\text{documentos marcados}} D_j\Big)$$
+
+onde filtros = `professor`, `materia`, `notice_version`, `cargo_track`.
+O escopo do professor ativo entra como filtro adicional, aplicado em
+`chat.conversar` (interseção com `document_ids` vindos do resolvedor).
 
 ### 3. Fluxo de recuperação seletiva (economia de tokens)
 
