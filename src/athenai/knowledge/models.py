@@ -3,6 +3,8 @@ Modelos do Knowledge Engine (Fase 3).
 
 Document: documento fonte (PDF, TXT, MD) associado a um edital/oportunidade.
 DocumentChunk: pedaço do documento com texto, posição, página e embedding opcional.
+Professor: perfil pedagógico configurável por matéria (ADR-007).
+ProfessorDocument: vinculação muitos-para-muitos professor ↔ documento (ADR-007).
 """
 
 from datetime import datetime
@@ -16,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -163,3 +166,81 @@ class KnowledgeSource(Base):
     __table_args__ = (
         Index("ix_knowledge_source_reference", "reference_id"),
     )
+
+
+class ProfessorEstilo(str, Enum):
+    """Estilo de explicação do professor (ADR-007)."""
+
+    DIRETO = "direto"       # explicação direta, completa
+    PISTAS = "pistas"       # pistas progressivas (níveis 2-3)
+    SOCRATICO = "socratico"  # método socrático (perguntas guiadas)
+
+
+class ProfessorProfundidade(str, Enum):
+    """Nível de profundidade do professor (ADR-007)."""
+
+    BASICO = "basico"
+    MEDIO = "medio"
+    AVANCADO = "avancado"
+
+
+class Professor(Base):
+    """Professor configurável por matéria (ADR-007).
+
+    Cada professor tem:
+    - instruções pedagógicas (prompt template em JSON)
+    - profundidade (básico/médio/avançado)
+    - estilo (direto/pistas/socrático)
+    - documentos vinculados (via ProfessorDocument)
+    """
+
+    __tablename__ = "professor"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    nome: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    materia: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    instrucoes_pedagogicas: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    profundidade: Mapped[str] = mapped_column(
+        String(20), default=ProfessorProfundidade.MEDIO, nullable=False
+    )
+    estilo_explicacao: Mapped[str] = mapped_column(
+        String(20), default=ProfessorEstilo.DIRETO, nullable=False
+    )
+    ativo: Mapped[bool] = mapped_column(default=True, nullable=False)
+    limit_chunks: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
+    max_tokens: Mapped[int] = mapped_column(Integer, default=3000, nullable=False)
+    criado_em: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime, default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    # Relacionamentos
+    documentos: Mapped[list["ProfessorDocument"]] = relationship(
+        "ProfessorDocument", back_populates="professor", cascade="all, delete-orphan", lazy="dynamic"
+    )
+
+    __table_args__ = (
+        Index("ix_professor_materia_ativo", "materia", "ativo"),
+    )
+
+
+class ProfessorDocument(Base):
+    """Vinculação muitos-para-muitos Professor ↔ Document (ADR-007).
+
+    Permite que cada professor tenha seu próprio conjunto de documentos
+    de referência, isolando o contexto por matéria.
+    """
+
+    __tablename__ = "professor_document"
+
+    professor_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("professor.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("document.id", ondelete="CASCADE"), primary_key=True
+    )
+    criado_em: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+
+    # Relacionamentos
+    professor: Mapped[Professor] = relationship("Professor", back_populates="documentos")
+    document: Mapped[Document] = relationship("Document")
