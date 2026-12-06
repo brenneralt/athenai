@@ -921,6 +921,158 @@ def cmd_plano(
     return 0
 
 
+# ---------- Ciclo contínuo de estudos (ADR-010, Etapa 1) ----------
+
+
+def _resolver_posicao_ciclo(db, args) -> int:
+    """Escolhe o cargo do ciclo pela chave do edital — o usuário não lida com ID."""
+    from athenai.contests import ciclo as mod_ciclo
+
+    posicoes = mod_ciclo.posicoes_do_edital(
+        db, args.chave, getattr(args, "versao", None)
+    )
+    if not posicoes:
+        raise mod_ciclo.ErroCiclo(
+            f"edital não encontrado ou sem cargo materializado: {args.chave}"
+        )
+    nome = getattr(args, "cargo", None)
+    if nome:
+        alvo = [p for p in posicoes if nome.lower() in p.nome.lower()]
+        if not alvo:
+            disponiveis = ", ".join(p.nome for p in posicoes)
+            raise mod_ciclo.ErroCiclo(
+                f"cargo '{nome}' não encontrado neste edital. Disponíveis: {disponiveis}"
+            )
+        if len(alvo) > 1:
+            ambiguos = ", ".join(p.nome for p in alvo)
+            raise mod_ciclo.ErroCiclo(
+                f"cargo '{nome}' é ambíguo ({ambiguos}) — especifique mais"
+            )
+        return alvo[0].id
+    if len(posicoes) == 1:
+        return posicoes[0].id
+    disponiveis = ", ".join(p.nome for p in posicoes)
+    raise mod_ciclo.ErroCiclo(
+        f"este edital tem mais de um cargo — use --cargo. Disponíveis: {disponiveis}"
+    )
+
+
+def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None) -> None:
+    """Mostra o estado do ciclo (JSON para a interface, texto para o terminal)."""
+    from athenai.contests import ciclo as mod_ciclo
+
+    estado = mod_ciclo.estado_ciclo(db)
+    if getattr(args, "json", False):
+        if mensagem:
+            estado = {"mensagem": mensagem, **estado}
+        escrever(json.dumps(estado, ensure_ascii=False, indent=2))
+        return
+    if mensagem:
+        escrever(mensagem)
+    escrever(mod_ciclo.resumo_texto(estado))
+
+
+def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> int:
+    """Conduz o ciclo contínuo: criar, ver estado e executar blocos (ADR-010)."""
+    from athenai.contests import ciclo as mod_ciclo
+    from athenai.questions.models import StudyBlock
+
+    Sessao = Sessao or _abrir_db()
+    sub = args.subcomando
+
+    with Sessao() as db:
+        try:
+            if sub == "iniciar":
+                pos_id = _resolver_posicao_ciclo(db, args)
+                plano = mod_ciclo.criar_ciclo(
+                    db, pos_id, duracao_padrao_min=args.duracao
+                )
+                db.commit()
+                total = len(plano.sequencia)
+                _imprimir_ciclo(
+                    db,
+                    args,
+                    escrever,
+                    f"Ciclo criado com {total} bloco(s) de {args.duracao} min.",
+                )
+                return 0
+
+            if sub == "status":
+                _imprimir_ciclo(db, args, escrever)
+                return 0
+
+            if sub == "bloco-iniciar":
+                sessao = mod_ciclo.iniciar_bloco(db, getattr(args, "bloco", None))
+                db.commit()
+                bloco = db.get(StudyBlock, sessao.block_id)
+                _imprimir_ciclo(
+                    db, args, escrever,
+                    f"Sessão iniciada: {mod_ciclo._rotulo(bloco)}",
+                )
+                return 0
+
+            if sub == "bloco-encerrar":
+                bloco = mod_ciclo.encerrar_bloco(
+                    db,
+                    getattr(args, "bloco", None),
+                    resultado=args.resultado,
+                    motivo=getattr(args, "motivo", None),
+                )
+                db.commit()
+                if args.resultado == "concluido":
+                    proximo = mod_ciclo.proximo_bloco(
+                        db, mod_ciclo.plano_ativo(db)
+                    )
+                    msg = f"Bloco concluído: {mod_ciclo._rotulo(bloco)}."
+                    if proximo is not None:
+                        msg += f" Próximo: {mod_ciclo._rotulo(proximo)}."
+                    else:
+                        msg += " Não há próximo bloco em aberto."
+                else:
+                    msg = (
+                        f"Sessão interrompida em {mod_ciclo._rotulo(bloco)} — "
+                        "o ciclo continua exatamente neste bloco."
+                    )
+                _imprimir_ciclo(db, args, escrever, msg)
+                return 0
+
+            if sub == "bloco-adiar":
+                bloco = mod_ciclo.adiar_bloco(
+                    db, getattr(args, "bloco", None),
+                    motivo=getattr(args, "motivo", None),
+                )
+                db.commit()
+                _imprimir_ciclo(
+                    db, args, escrever,
+                    f"Bloco adiado: {mod_ciclo._rotulo(bloco)}.",
+                )
+                return 0
+
+            if sub == "bloco-pular":
+                bloco = mod_ciclo.pular_bloco(
+                    db, getattr(args, "bloco", None), motivo=args.motivo
+                )
+                db.commit()
+                _imprimir_ciclo(
+                    db, args, escrever,
+                    f"Bloco pulado: {mod_ciclo._rotulo(bloco)}.",
+                )
+                return 0
+
+            if sub == "concluir":
+                mod_ciclo.concluir_ciclo(db)
+                db.commit()
+                _imprimir_ciclo(db, args, escrever, "Ciclo encerrado.")
+                return 0
+
+        except mod_ciclo.ErroCiclo as erro:
+            escrever(f"Erro: {erro}")
+            return 2
+
+    escrever(f"Subcomando de ciclo desconhecido: {sub}")
+    return 2
+
+
 def cmd_vault_exportar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -1190,6 +1342,44 @@ def main(argv: list[str] | None = None) -> int:
     plano.add_argument("chave", help="chave do edital")
     plano.add_argument("--versao", type=int, default=None, help="versão específica")
     plano.add_argument("--com-conhecimento", action="store_true", help="incluir referências de material do Knowledge Engine (Fase 3)")
+
+    # Ciclo contínuo de estudos (ADR-010, Etapa 1)
+    ciclo = sub.add_parser("ciclo", help="ciclo contínuo de estudos: sequência, retomada e execução (ADR-010)")
+    sub_ciclo = ciclo.add_subparsers(dest="subcomando", required=True)
+
+    c_iniciar = sub_ciclo.add_parser("iniciar", help="criar o ciclo para um edital")
+    c_iniciar.add_argument("chave", help="chave do edital")
+    c_iniciar.add_argument("--versao", type=int, default=None, help="versão específica")
+    c_iniciar.add_argument("--cargo", default=None, help="nome do cargo (quando o edital tem mais de um)")
+    c_iniciar.add_argument("--duracao", type=int, default=45, help="duração padrão do bloco em minutos")
+    c_iniciar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_status = sub_ciclo.add_parser("status", help="mostrar ciclo, próximo bloco e sequência")
+    c_status.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_bloco_iniciar = sub_ciclo.add_parser("bloco-iniciar", help="iniciar sessão de estudo no próximo bloco")
+    c_bloco_iniciar.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o próximo)")
+    c_bloco_iniciar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_bloco_encerrar = sub_ciclo.add_parser("bloco-encerrar", help="concluir ou interromper o bloco atual")
+    c_bloco_encerrar.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o atual)")
+    c_bloco_encerrar.add_argument("--resultado", required=True, choices=["concluido", "interrompido"],
+                                  help="concluido avança; interrompido NÃO avança")
+    c_bloco_encerrar.add_argument("--motivo", default=None, help="justificativa (obrigatória na prática para interromper)")
+    c_bloco_encerrar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_bloco_adiar = sub_ciclo.add_parser("bloco-adiar", help="adiar o bloco (volta para a fila depois dos pendentes)")
+    c_bloco_adiar.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o atual)")
+    c_bloco_adiar.add_argument("--motivo", default=None, help="justificativa do adiamento")
+    c_bloco_adiar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_bloco_pular = sub_ciclo.add_parser("bloco-pular", help="pular o bloco (exige justificativa)")
+    c_bloco_pular.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o atual)")
+    c_bloco_pular.add_argument("--motivo", required=True, help="justificativa obrigatória")
+    c_bloco_pular.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_concluir = sub_ciclo.add_parser("concluir", help="encerrar o ciclo (exige todos os blocos resolvidos)")
+    c_concluir.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     # Biblioteca de editais históricos (para comparação)
     sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")
@@ -1491,6 +1681,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.comando == "plano":
         return cmd_plano(args)
+
+    if args.comando == "ciclo":
+        return cmd_ciclo(args)
 
     if args.comando == "biblioteca":
         if args.subcomando == "listar":
