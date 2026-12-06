@@ -312,6 +312,38 @@ ESTADO_PLANO: tuple[str, ...] = (
 )
 EstadoPlano = Literal["rascunho", "ativo", "concluido", "arquivado"]
 
+# --- Ciclo de estudos adaptativo (ADR-010) ---
+# Estado de um BLOCO do ciclo (execução). Não confundir com o estado
+# pedagógico de um tópico (novo/em desenvolvimento/consolidado/atenção):
+# concluir um bloco registra que a atividade foi feita, não que o assunto
+# foi aprendido.
+ESTADOS_BLOCO: tuple[str, ...] = (
+    "pendente",       # ainda não iniciado
+    "em_andamento",   # sessão aberta
+    "concluido",      # atividade finalizada
+    "interrompido",   # parado no meio — retoma exatamente daqui
+    "adiado",         # sai da frente, volta para a fila depois dos pendentes
+    "pulado",         # descartado com justificativa (histórico preservado)
+)
+EstadoBloco = Literal[
+    "pendente", "em_andamento", "concluido", "interrompido", "adiado", "pulado"
+]
+
+# Tipos de atividade — distinguem o que o estudante está fazendo (seção 7)
+TIPOS_ATIVIDADE: tuple[str, ...] = (
+    "estudo",     # conteúdo novo
+    "revisao",    # revisão de conteúdo já estudado
+    "questoes",   # resolução de questões
+    "reforco",    # reforço de pré-requisito não dominado
+    "simulado",   # simulado ou avaliação
+)
+TipoAtividade = Literal["estudo", "revisao", "questoes", "reforco", "simulado"]
+
+# Sessão de estudo (seção 3 — iniciar, pausar, retomar, concluir)
+ESTADOS_SESSAO: tuple[str, ...] = ("em_andamento", "encerrada")
+RESULTADOS_SESSAO: tuple[str, ...] = ("concluido", "interrompido")
+ResultadoSessao = Literal["concluido", "interrompido"]
+
 
 class PreparationPlan(Base):
     """Plano de preparação por prova-alvo (GEMINI 8, 9.7, Apêndice D).
@@ -339,6 +371,12 @@ class PreparationPlan(Base):
     deficit_horas: Mapped[bool] = mapped_column(Boolean, default=False)
     aviso_deficit: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # Ciclo contínuo (ADR-010): ponteiro para o bloco recomendado AGORA.
+    # É o que permite retomar exatamente de onde o estudante parou, mesmo
+    # depois de reiniciar a aplicação. Sem FK (aponta para `study_block`,
+    # criado na mesma migração 0012): coluna simples, recalculada a cada ação.
+    bloco_atual_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
@@ -346,6 +384,12 @@ class PreparationPlan(Base):
 
     blocos: Mapped[list["PlanBlock"]] = relationship(
         back_populates="plano", cascade="all, delete-orphan", order_by="PlanBlock.data_inicio"
+    )
+    sequencia: Mapped[list["StudyBlock"]] = relationship(
+        back_populates="plano",
+        cascade="all, delete-orphan",
+        order_by="StudyBlock.ordem",
+        foreign_keys="StudyBlock.plano_id",
     )
 
 
@@ -379,3 +423,91 @@ class PlanBlock(Base):
     )
 
     plano: Mapped[PreparationPlan] = relationship(back_populates="blocos")
+
+
+class StudyBlock(Base):
+    """Bloco de um ciclo contínuo de estudos (ADR-010, seção 3 do pedido).
+
+    Unidade da SEQUÊNCIA: uma atividade sobre um tópico, com posição fixa.
+    Diferente de `plan_block` (agregado semanal de horas), este modelo é o
+    que o estudante executa bloco a bloco.
+
+    - `disciplina_nome`/`topico_texto` são desnormalizados de propósito: a
+      revisão de um edital recria `discipline`/`topic` (`revisao.py`), e o
+      histórico do ciclo não pode sumir com isso. Os FKs são `SET NULL`.
+    - `duracao_planejada_min` vs `duracao_realizada_min` separam o que foi
+      prometido do que foi efetivamente estudado (seção 3).
+    - `justificativa` registra o porquê de interrupção/adiamento/pulo.
+    """
+
+    __tablename__ = "study_block"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plano_id: Mapped[int] = mapped_column(
+        ForeignKey("preparation_plan.id", ondelete="CASCADE"), index=True
+    )
+    ordem: Mapped[int] = mapped_column(Integer, index=True)  # 1, 2, 3... na sequência
+
+    tipo: Mapped[str] = mapped_column(String(20), default="estudo")  # TipoAtividade
+    disciplina_nome: Mapped[str] = mapped_column(String(200))
+    topico_texto: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Referências opcionais — `SET NULL` preserva o bloco ao rematerializar o edital
+    discipline_id: Mapped[int | None] = mapped_column(
+        ForeignKey("discipline.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    topico_id: Mapped[int | None] = mapped_column(
+        ForeignKey("topic.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    duracao_planejada_min: Mapped[int] = mapped_column(Integer, default=0)
+    duracao_realizada_min: Mapped[int] = mapped_column(Integer, default=0)
+
+    estado: Mapped[str] = mapped_column(String(20), default="pendente")  # EstadoBloco
+    justificativa: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    plano: Mapped["PreparationPlan"] = relationship(
+        back_populates="sequencia", foreign_keys=[plano_id]
+    )
+    sessoes: Mapped[list["StudySession"]] = relationship(
+        back_populates="bloco",
+        cascade="all, delete-orphan",
+        order_by="StudySession.inicio",
+        foreign_keys="StudySession.block_id",
+    )
+
+
+class StudySession(Base):
+    """Sessão de estudo de um bloco: quando começou, quando e como terminou.
+
+    Uma sessão aberta (`em_andamento`) existe no máximo uma por ciclo —
+    encerrá-la é o que decide se o bloco avança (concluído) ou não
+    (interrompido). Interromper NUNCA avança a sequência em silêncio.
+    """
+
+    __tablename__ = "study_session"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    block_id: Mapped[int] = mapped_column(
+        ForeignKey("study_block.id", ondelete="CASCADE"), index=True
+    )
+
+    inicio: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    fim: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    estado: Mapped[str] = mapped_column(String(20), default="em_andamento")  # ESTADOS_SESSAO
+    resultado: Mapped[str | None] = mapped_column(String(20), nullable=True)  # RESULTADOS_SESSAO
+    motivo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    minutos: Mapped[int] = mapped_column(Integer, default=0)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    bloco: Mapped[StudyBlock] = relationship(
+        back_populates="sessoes", foreign_keys=[block_id]
+    )

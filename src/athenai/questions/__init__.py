@@ -9,6 +9,8 @@ from athenai.questions.models import (
     ExamStage,
     PreparationPlan,
     PlanBlock,
+    StudyBlock,
+    StudySession,
     ORIGEM_QUESTAO,
     NIVEL_ASSISTENCIA,
     CAUSA_ERRO,
@@ -16,6 +18,10 @@ from athenai.questions.models import (
     TIPO_SESSAO,
     ESTADO_ETAPA,
     ESTADO_PLANO,
+    ESTADOS_BLOCO,
+    TIPOS_ATIVIDADE,
+    ESTADOS_SESSAO,
+    RESULTADOS_SESSAO,
 )
 from athenai.questions.importador import importar_questoes_json, ErroImportacao
 from athenai.questions.tentativas import (
