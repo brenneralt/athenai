@@ -1,0 +1,166 @@
+{# Partial do ciclo (ADR-010): estado + ações + sequência.
+   Toda ação HTMX devolve este fragmento com hx-target="#ciclo-painel". #}
+<div id="ciclo-painel">
+
+{% if mensagem %}
+<div class="chip chip-ok mb-3" role="status"><i class="bi bi-check-circle"></i> {{ mensagem }}</div>
+{% endif %}
+{% if erro %}
+<div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
+{% endif %}
+
+{% if not ciclo.ciclo %}
+<div class="vazio">
+    <i class="bi bi-arrow-repeat"></i>
+    <strong>Nenhum ciclo ativo</strong>
+    <p>
+        O ciclo é a sequência contínua de blocos que você executa até a prova —
+        ele fica salvo e retoma exatamente de onde você parou.
+    </p>
+</div>
+
+{% if ciclo.posicoes_disponiveis %}
+<form class="grid grid-3 mt-3" hx-post="/ciclo/iniciar" hx-target="#ciclo-painel" hx-swap="outerHTML">
+    <div>
+        <label class="form-label" for="ciclo-cargo">Cargo</label>
+        <select class="form-select" name="edital_chave" id="ciclo-cargo">
+            {% for p in ciclo.posicoes_disponiveis %}
+            <option value="{{ p.edital }}" data-cargo="{{ p.cargo }}">{{ p.rotulo }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div>
+        <label class="form-label" for="ciclo-nome-cargo">Nome do cargo (quando o edital tem mais de um)</label>
+        <input type="text" class="form-control" name="cargo" id="ciclo-nome-cargo" placeholder="ex.: Recenseador">
+    </div>
+    <div>
+        <label class="form-label" for="ciclo-duracao">Duração do bloco (min)</label>
+        <input type="number" class="form-control" name="duracao" id="ciclo-duracao" value="45" min="5" step="5">
+    </div>
+    <div class="d-flex align-items-end">
+        <button class="btn btn-primary" type="submit">
+            <i class="bi bi-play-circle"></i> Iniciar ciclo
+        </button>
+    </div>
+</form>
+{% else %}
+<p class="form-text">Nenhum edital conferido com disciplinas — importe e revise um edital primeiro.</p>
+{% endif %}
+
+{% else %}
+{# ---------- Ciclo ativo ---------- #}
+{% set c = ciclo.ciclo %}
+<section class="panel mb-4">
+    <h2 class="panel-titulo"><i class="bi bi-arrow-repeat"></i> {{ c.edital_identificacao }} — {{ c.cargo }}</h2>
+    <p class="panel-sub">
+        Estado <strong>{{ c.estado }}</strong> · início {{ c.data_inicio }} · prova {{ c.data_prova }}
+        ({{ c.dias_restantes }} dia(s) restante(s)) ·
+        <strong>{{ c.concluidos }}/{{ c.total_blocos }}</strong> concluído(s)
+        ({{ c.percentual }}%) · {{ c.pulados }} pulado(s)<br>
+        Tempo: {{ c.tempo_realizado_min }} min realizados de {{ c.tempo_planejado_min }} min planejados
+        {% if c.horas_revisao %} · revisão prevista {{ c.horas_revisao }}h{% endif %}
+        {% if c.horas_simulados %} · simulados {{ c.horas_simulados }}h{% endif %}
+    </p>
+
+    {% for aviso in ciclo.avisos %}
+    <div class="chip chip-warn mb-2"><i class="bi bi-exclamation-triangle"></i> {{ aviso }}</div>
+    {% endfor %}
+
+    {% if ciclo.sessao_em_andamento %}
+    <div class="foco-item mb-3">
+        <span class="foco-marca"><i class="bi bi-stopwatch"></i></span>
+        <span class="foco-corpo">
+            <strong>Sessão em andamento</strong>
+            <span>{{ ciclo.sessao_em_andamento.rotulo }} — desde {{ ciclo.sessao_em_andamento.inicio }}</span>
+        </span>
+    </div>
+    {% endif %}
+
+    {% if ciclo.proximo %}
+    <div class="foco-item mb-3">
+        <span class="foco-marca"><i class="bi bi-signpost"></i></span>
+        <span class="foco-corpo">
+            <strong>Próximo: {{ ciclo.proximo.rotulo }}</strong>
+            <span>
+                {{ ciclo.proximo.duracao_planejada_min }} min planejados ·
+                {{ ciclo.proximo.duracao_realizada_min }} min já feitos ·
+                {{ ciclo.proximo.tipo }} · {{ ciclo.proximo.estado }}<br>
+                {{ ciclo.proximo.motivo }}
+            </span>
+        </span>
+    </div>
+    {% else %}
+    <p class="form-text">Todos os blocos foram resolvidos.</p>
+    {% endif %}
+
+    <div class="d-flex flex-wrap gap-2">
+        {% if not ciclo.sessao_em_andamento and ciclo.proximo %}
+        <button class="btn btn-primary" hx-post="/ciclo/bloco/iniciar" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <i class="bi bi-play-fill"></i> Iniciar sessão
+        </button>
+        {% endif %}
+
+        {% if ciclo.sessao_em_andamento %}
+        <button class="btn btn-primary" hx-post="/ciclo/bloco/encerrar"
+                hx-vals='{"resultado": "concluido"}' hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <i class="bi bi-check2-circle"></i> Concluir bloco
+        </button>
+        <form class="d-flex gap-2" hx-post="/ciclo/bloco/encerrar" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <input type="hidden" name="resultado" value="interrompido">
+            <input type="text" class="form-control" name="motivo" placeholder="motivo da interrupção" style="max-width:16rem">
+            <button class="btn btn-outline" type="submit">
+                <i class="bi bi-pause-fill"></i> Interromper (não avança)
+            </button>
+        </form>
+        {% endif %}
+
+        {% if ciclo.proximo and not ciclo.sessao_em_andamento %}
+        <form class="d-flex gap-2" hx-post="/ciclo/bloco/adiar" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <input type="text" class="form-control" name="motivo" placeholder="motivo do adiamento (opcional)" style="max-width:16rem">
+            <button class="btn btn-outline" type="submit">
+                <i class="bi bi-clock-history"></i> Adiar
+            </button>
+        </form>
+        <form class="d-flex gap-2" hx-post="/ciclo/bloco/pular" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <input type="text" class="form-control" name="motivo" placeholder="justificativa (obrigatória)" style="max-width:16rem" required>
+            <button class="btn btn-outline-danger" type="submit">
+                <i class="bi bi-skip-forward"></i> Pular
+            </button>
+        </form>
+        {% endif %}
+
+        <button class="btn btn-outline" hx-post="/ciclo/concluir" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <i class="bi bi-box-arrow-right"></i> Encerrar ciclo
+        </button>
+    </div>
+</section>
+
+<section class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-list-ol"></i> Sequência do ciclo</h2>
+    <p class="panel-sub">
+        A ordem é a do bloco, não do dia da semana — a sequência sobrevive a reinícios
+        e é retomada exatamente de onde parou.
+    </p>
+    <ul class="list-group">
+        {% for b in ciclo.sequencia %}
+        <li class="list-group-item d-flex justify-content-between align-items-center{% if b.estado == 'em_andamento' %} active{% endif %}">
+            <span>
+                <strong>[{{ b.ordem }}]</strong>
+                {{ b.rotulo }}
+                {% if b.justificativa and b.estado in ('interrompido', 'adiado', 'pulado') %}
+                <span class="form-text"> — {{ b.justificativa }}</span>
+                {% endif %}
+            </span>
+            <span class="d-flex gap-2 align-items-center">
+                <span class="form-text">{{ b.duracao_realizada_min }}/{{ b.duracao_planejada_min }} min</span>
+                <span class="chip {% if b.estado == 'concluido' %}chip-ok{% elif b.estado in ('interrompido', 'adiado') %}chip-warn{% else %}chip{% endif %}">
+                    {{ b.estado }}
+                </span>
+            </span>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
+
+</div>

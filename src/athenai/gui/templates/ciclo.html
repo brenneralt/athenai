@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% set pagina = 'ciclo' %}
+{% block title %}Ciclo - AthenAI{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Ciclo de estudos</h1>
+        <p class="subtitulo">
+            Sequência contínua de blocos até a prova: posição salva no banco,
+            retomada automática e sem grade semanal fixa.
+        </p>
+    </div>
+</div>
+
+{% include "_ciclo_painel.html" %}
+{% endblock %}

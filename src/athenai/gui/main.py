@@ -773,6 +773,106 @@ async def plano_gerar(
     return cmd_result(run_cli(args))
 
 
+# ===== Ciclo de estudos (ADR-010) =====
+
+def _ciclo_status() -> dict[str, Any]:
+    """Estado do ciclo via `athenai ciclo status --json` (fonte única: o CLI)."""
+    result = run_cli(["ciclo", "status", "--json"])
+    if result["stdout"].strip():
+        try:
+            dados = json.loads(result["stdout"])
+            if isinstance(dados, dict):
+                return dados
+        except json.JSONDecodeError:
+            pass
+    return {
+        "erro": _texto(result),
+        "ciclo": None,
+        "proximo": None,
+        "sessao_em_andamento": None,
+        "sequencia": [],
+        "posicoes_disponiveis": [],
+        "avisos": [],
+    }
+
+
+def _painel_ciclo(request: Request, *, mensagem: str | None = None,
+                  erro: str | None = None) -> HTMLResponse:
+    """Fragmento do ciclo — é o que as ações HTMX devolvem."""
+    return templates.TemplateResponse(
+        request,
+        "_ciclo_painel.html",
+        {"ciclo": _ciclo_status(), "mensagem": mensagem, "erro": erro},
+    )
+
+
+def _acao_ciclo(request: Request, args: list[str]) -> HTMLResponse:
+    """Executa uma ação do ciclo e devolve o painel atualizado.
+
+    O CLI devolve JSON com a mensagem da ação; quando recusa (exit 2) o
+    motivo vem como texto simples e vira alerta de erro — nada é engolido.
+    """
+    result = run_cli([*args, "--json"])
+    stdout = result["stdout"].strip()
+    if result["success"] and stdout:
+        try:
+            dados = json.loads(stdout)
+            return _painel_ciclo(request, mensagem=dados.get("mensagem"))
+        except json.JSONDecodeError:
+            pass
+    return _painel_ciclo(request, erro=_texto(result))
+
+
+@app.get("/ciclo", response_class=HTMLResponse)
+async def ciclo_page(request: Request):
+    return templates.TemplateResponse(request, "ciclo.html", {"ciclo": _ciclo_status()})
+
+
+@app.post("/ciclo/iniciar")
+async def ciclo_iniciar(
+    request: Request,
+    edital_chave: str = Form(...),
+    cargo: str = Form(""),
+    duracao: int = Form(45),
+):
+    args = ["ciclo", "iniciar", edital_chave, "--duracao", str(duracao)]
+    if cargo.strip():
+        args += ["--cargo", cargo.strip()]
+    return _acao_ciclo(request, args)
+
+
+@app.post("/ciclo/bloco/iniciar")
+async def ciclo_bloco_iniciar(request: Request):
+    return _acao_ciclo(request, ["ciclo", "bloco-iniciar"])
+
+
+@app.post("/ciclo/bloco/encerrar")
+async def ciclo_bloco_encerrar(request: Request, resultado: str = Form(...),
+                               motivo: str = Form("")):
+    args = ["ciclo", "bloco-encerrar", "--resultado", resultado]
+    if motivo.strip():
+        args += ["--motivo", motivo.strip()]
+    return _acao_ciclo(request, args)
+
+
+@app.post("/ciclo/bloco/adiar")
+async def ciclo_bloco_adiar(request: Request, motivo: str = Form("")):
+    args = ["ciclo", "bloco-adiar"]
+    if motivo.strip():
+        args += ["--motivo", motivo.strip()]
+    return _acao_ciclo(request, args)
+
+
+@app.post("/ciclo/bloco/pular")
+async def ciclo_bloco_pular(request: Request, motivo: str = Form("")):
+    return _acao_ciclo(request, ["ciclo", "bloco-pular", "--motivo", motivo.strip()])
+
+
+@app.post("/ciclo/concluir")
+async def ciclo_concluir(request: Request):
+    return _acao_ciclo(request, ["ciclo", "concluir"])
+
+
 # ===== Conhecimento =====
 
 @app.get("/conhecimento", response_class=HTMLResponse)
