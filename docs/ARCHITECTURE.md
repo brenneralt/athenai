@@ -43,6 +43,7 @@ athenai/
 │   ├── profile/            # ✅ profile_fact (origem/estado), goal, availability_slot (2)
 │   ├── contests/           # ✅ oportunidades (9.1), adaptador do monitor, Telegram (3), \\
 │   │                       #    edital/pydantic (tarefa 4), revisão humana |
+│   │                       #    ciclo.py (ADR-010 — sequência contínua de blocos)
 │   ├── planning/           # ✅ planejamento reverso (F1, tarefa 8)
 │   ├── questions/          # ✅ banco de questões (F2 — GEMINI 10.1–10.3): Question, Attempt,
 │   │                       #    ErrorAnalysis, SpacedRepetitionCard, DiagnosticSession, DiagnosticItem
@@ -58,7 +59,7 @@ athenai/
 │   │   └── static/vendor/  # ✅ htmx, bootstrap-icons, fontes — locais, zero CDN
 │   └── llm/                # ✅ Model Gateway: erros, gateway (fallback + validação
 │                           #    Pydantic), adaptador Gemini REST, registro em llm_usage (1b)
-├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|vault|questoes|diagnostico|conhecimento|professor|simulado|gui`
+├── cli.py                  # ✅ `athenai entrevista|oportunidade|monitor|edital|biblioteca|elegibilidade|disciplinas|compatibilidade|plano|ciclo|vault|questoes|diagnostico|conhecimento|professor|simulado|gui`
 ├── scripts/                # ✅ monitor_concursos.py (cópia íntegra do original, sem alterações)
 ├── api/                    # ⬜ FastAPI (adiado: sem consumidor — decisão registrada)
 ├── migrations/             # ✅ Alembic: env.py com Settings + backup pré-migração
@@ -66,14 +67,17 @@ athenai/
 │                           #    0003 opportunity + fontes + histórico; 0004 position/requirement;
 │                           #    0005 question/attempt/error/sr_card/diagnostic/exam/prep;
 │                           #    0006 document/document_chunk/knowledge_source + FTS5 virtual table
-├── tests/{unit,integration,fixtures}/  # ✅ 358 testes (config, backup, auditoria, migração,
+│                           #    0007–0011 backup, simulados, revisões de edital, professores;
+│                           #    0012 study_block/study_session + preparation_plan.bloco_atual_id (ADR-010)
+├── tests/{unit,integration,fixtures}/  # ✅ 568 testes (config, backup, auditoria, migração,
 │                                       #    gateway, catálogo, perfil, motor, oportunidades,
 │                                       #    monitor, Telegram, CLI ponta a ponta, revisão,
 │                                       #    elegibilidade, disciplinas, compatibilidade,
 │                                       #    planejamento, exportação Obsidian, questões F2,
 │                                       #    knowledge F3: ingestion, chunking, search, Q&A,
-│                                       #    simulados, grafo, professor, gui, chat do Professor)
-├── docs/decisions/         # ✅ ADR-001, ADR-002, ADR-003, ADR-004, ADR-005
+│                                       #    simulados, grafo, professor, gui, chat do Professor,
+│                                       #    ciclo de estudos — Etapa 1 (ADR-010))
+├── docs/decisions/         # ✅ ADR-001 a ADR-010 (010 = ciclo de estudos adaptativo)
 ├── storage/                # ✅ fora do Git: athenai.db (WAL) + backups/ com rotação + biblioteca_editais/
 ├── GEMINI.md               # ✅ especificação mestra v4.0 congelada
 ├── AGENTS.md               # ✅ ponteiro para GEMINI.md
@@ -182,6 +186,39 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Dashboard:** `athenai resumo` (saída JSON por padrão) — números reais com estados vazios honestos.
 - **Front-end:** `static/app.css` (design system em tokens), `static/app.js` (vanilla, delegado, `prefers-reduced-motion`), assets locais em `static/vendor/` — **zero CDN**; navegação utilizável com JS desligado.
 - **Testes:** `tests/unit/test_gui.py` (páginas, ordem da navegação, ausência de URLs externas, fragmento HX vs página inteira, estados de erro, escaping) e `tests/unit/test_professor_chat.py` (4 estados do chat, fontes condicionais, prompt com contexto/histórico, códigos de saída do CLI) — **358 testes no total**.
+
+### **Existe (Ciclo de estudos adaptativo — Etapa 1, ADR-010, 06/12/2026):**
+
+- `contests/ciclo.py`: serviço do **ciclo contínuo** — `criar_ciclo` (sequência
+  por rodízio entre disciplinas do cargo, reaproveitando `gerar_plano_semanal`
+  para horas/dias/reservas), `iniciar_bloco`, `encerrar_bloco`
+  (`concluido` avança / `interrompido` **nunca avança**), `adiar_bloco`,
+  `pular_bloco` (justificativa obrigatória), `concluir_ciclo`,
+  `proximo_bloco` determinístico e explicável, `estado_ciclo` para a
+  interface (rótulos legíveis — sem ID técnico).
+- **Persistência (migração `0012ciclo`, somente aditiva):** `study_block`
+  (sequência ordenada com disciplina/tópico desnormalizados, duração
+  planejada × realizada, estado, justificativa), `study_session` (início,
+  fim, resultado, minutos) e `preparation_plan.bloco_atual_id` (ponteiro de
+  posição que sobrevive a reinício). `plan_block` (grade semanal) permanece
+  como agregado de horas do planejamento reverso.
+- **CLI:** `athenai ciclo iniciar|status|bloco-iniciar|bloco-encerrar|bloco-adiar|bloco-pular|concluir`
+  (entrada pela chave do edital + nome do cargo; `--json` para a interface).
+- **GUI:** `GET /ciclo` + `POST /ciclo/*` como camada fina sobre `run_cli`,
+  partial `_ciclo_painel.html`, item "Ciclo" na navegação lateral.
+- **Regras centrais:** uma sessão aberta por ciclo; interromper preserva o
+  tempo estudado e mantém o mesmo bloco como próximo; pular exige
+  justificativa e preserva o histórico; a ordem é do bloco, não do dia
+  (nenhuma grade semanal fixa).
+- **Testes (Etapa 1):** cenários 1–6, 15 e 17 — 13 unitários
+  (`tests/unit/test_ciclo.py`), 11 integração CLI/migração
+  (`tests/integration/test_ciclo_cli.py`, inclui migração sobre dados
+  legados em banco temporário + downgrade) e 4 GUI (`test_gui.py`) —
+  **568 testes no total**.
+- **Pendências (Etapas 2 e 3, ADR-010):** estado pedagógico de `Topic` com
+  revisões integradas (cenários 7–9) e prioridade por pontuação
+  explicável (cenários 10–14), incluindo o risco `DOMINIO_PADRAO = 0.5`
+  em `planejamento.py` (ausência de dados **não** é domínio 50%).
 
 ## 9. Experiência e interface
 
