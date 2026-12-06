@@ -32,6 +32,7 @@ ROTAS = [
     "/simulado",
     "/questoes",
     "/plano",
+    "/ciclo",
     "/conhecimento",
     "/editais",
     "/trilhas",
@@ -50,6 +51,7 @@ ORDEM_MENU = [
     "/professores",
     "/simulado",
     "/questoes",
+    "/ciclo",
     "/plano",
     "/conhecimento",
     "/editais",
@@ -357,3 +359,133 @@ def test_parse_historico_filtra_e_trunca():
     assert all(len(i["texto"]) <= 800 for i in limpo)
     assert _parse_historico("não é json") == []
     assert _parse_historico("") == []
+
+
+# ===== Ciclo de estudos (ADR-010, Etapa 1) =====
+
+
+def _payload_ciclo(**trocas) -> dict:
+    """Estado do ciclo como o CLI devolve em `athenai ciclo status --json`."""
+    base = {
+        "mensagem": None,
+        "ciclo": {
+            "estado": "ativo",
+            "edital": "ibge-teste-2027",
+            "edital_identificacao": "IBGE — Teste 2027",
+            "cargo": "Recenseador",
+            "data_inicio": "2026-12-06",
+            "data_prova": "2027-02-04",
+            "dias_restantes": 40,
+            "horas_liquidas_total": 0.0,
+            "horas_revisao": 0.0,
+            "horas_simulados": 0.0,
+            "deficit_horas": False,
+            "total_blocos": 5,
+            "concluidos": 1,
+            "pulados": 0,
+            "em_aberto": 4,
+            "percentual": 20.0,
+            "tempo_planejado_min": 225,
+            "tempo_realizado_min": 45,
+            "bloco_atual": "Matemática — Porcentagem",
+        },
+        "proximo": {
+            "id": 2,
+            "ordem": 2,
+            "tipo": "estudo",
+            "disciplina": "Matemática",
+            "topico": "Porcentagem",
+            "rotulo": "Matemática — Porcentagem",
+            "estado": "pendente",
+            "duracao_planejada_min": 45,
+            "duracao_realizada_min": 0,
+            "motivo": "Próximo bloco da sequência do ciclo.",
+        },
+        "sessao_em_andamento": None,
+        "sequencia": [
+            {
+                "id": 1,
+                "ordem": 1,
+                "tipo": "estudo",
+                "disciplina": "Língua Portuguesa",
+                "topico": "Interpretação de texto",
+                "rotulo": "Língua Portuguesa — Interpretação de texto",
+                "estado": "concluido",
+                "duracao_planejada_min": 45,
+                "duracao_realizada_min": 45,
+                "justificativa": None,
+            },
+            {
+                "id": 2,
+                "ordem": 2,
+                "tipo": "estudo",
+                "disciplina": "Matemática",
+                "topico": "Porcentagem",
+                "rotulo": "Matemática — Porcentagem",
+                "estado": "pendente",
+                "duracao_planejada_min": 45,
+                "duracao_realizada_min": 0,
+                "justificativa": None,
+            },
+        ],
+        "posicoes_disponiveis": [],
+        "avisos": [],
+    }
+    base.update(trocas)
+    return base
+
+
+def test_ciclo_pagina_mostra_estado_real_sem_ciclo(gui):
+    """Rota /ciclo abre com o CLI real (banco temporário vazio) e é honesta."""
+    _m, client = gui
+    resposta = client.get("/ciclo")
+    assert resposta.status_code == 200
+    assert "Ciclo de estudos" in resposta.text
+    assert "Nenhum ciclo ativo" in resposta.text
+    # a sidebar oferece o acesso ao ciclo
+    home = client.get("/")
+    assert 'href="/ciclo"' in home.text
+
+
+def test_ciclo_estado_ativo_renderiza_sequencia_e_acoes(gui, monkeypatch):
+    """Com ciclo ativo, a página mostra sequência, próximo e botões de ação."""
+    _m, client = gui
+    _falso_cli(monkeypatch, gui[0], _payload_ciclo())
+
+    resposta = client.get("/ciclo")
+    assert resposta.status_code == 200
+    assert "IBGE — Teste 2027" in resposta.text
+    assert "Língua Portuguesa — Interpretação de texto" in resposta.text
+    assert "Próximo: Matemática — Porcentagem" in resposta.text
+    assert "Iniciar sessão" in resposta.text
+    assert "Interromper (não avança)" not in resposta.text  # sem sessão aberta
+
+
+def test_ciclo_acao_htmx_devolve_mensagem_e_painel(gui, monkeypatch):
+    """POST da ação devolve o painel atualizado com a mensagem do CLI."""
+    _m, client = gui
+    payload = _payload_ciclo(mensagem="Ciclo criado com 5 bloco(s) de 45 min.")
+    chamadas = _falso_cli(monkeypatch, gui[0], payload)
+
+    resposta = client.post("/ciclo/iniciar", data={"edital_chave": "ibge-teste-2027"})
+    assert resposta.status_code == 200
+    assert "Ciclo criado com 5 bloco(s) de 45 min." in resposta.text
+    assert chamadas and chamadas[0][:2] == ["ciclo", "iniciar"]
+    assert chamadas[0][-1] == "--json"
+    # o painel devolvido continua mostrando o estado
+    assert "Matemática — Porcentagem" in resposta.text
+
+
+def test_ciclo_erro_do_cli_aparece_como_alerta(gui, monkeypatch):
+    """Quando o CLI recusa a ação (exit 2), o motivo aparece — nada é engolido."""
+    _m, client = gui
+    _falso_cli(
+        monkeypatch,
+        gui[0],
+        {"erro": "já há uma sessão em andamento", "ciclo": None, "sequencia": []},
+        exit_code=2,
+    )
+
+    resposta = client.post("/ciclo/bloco/iniciar")
+    assert resposta.status_code == 200
+    assert "já há uma sessão em andamento" in resposta.text
