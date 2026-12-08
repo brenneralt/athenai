@@ -167,5 +167,6 @@ Alvo: Intel i5-1235U, 8 GB RAM, SSD ~256 GB. Banco em SQLite (WAL + FTS5, ADR-00
 | `GEMINI.md` | Especificação Mestra v4.0 (fonte normativa) |
 | `docs/ARCHITECTURE.md` | Arquitetura, stack e fluxo de dados |
 | `docs/INTEGRACAO_CONCURSANDO.md` | Roadmap de sincronização unidirecional, biblioteca de recursos e limites para ingestão externa |
-| `docs/PROJECT_STATUS.md` | Status da sessão, testes, medições, plano da Fase 1 |
+| `docs/PROJECT_STATUS.md` | Status da sessão, testes, medições e pendências |
+| `docs/ROADMAP_ORGANIZADOR_ADAPTATIVO.md` | Proposta futura do Organizador Central: priorização adaptativa para concursos e faculdade |
 | `docs/decisions/` | ADR-001 (orquestração), ADR-002 (SQLite), ADR-003 (questões), ADR-004 (AMI), ADR-005 (UX visual) |
