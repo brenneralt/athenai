@@ -169,4 +169,5 @@ Alvo: Intel i5-1235U, 8 GB RAM, SSD ~256 GB. Banco em SQLite (WAL + FTS5, ADR-00
 | `docs/INTEGRACAO_CONCURSANDO.md` | Roadmap de sincronização unidirecional, biblioteca de recursos e limites para ingestão externa |
 | `docs/PROJECT_STATUS.md` | Status da sessão, testes, medições e pendências |
 | `docs/ROADMAP_ORGANIZADOR_ADAPTATIVO.md` | Proposta futura do Organizador Central: priorização adaptativa para concursos e faculdade |
-| `docs/decisions/` | ADR-001 (orquestração), ADR-002 (SQLite), ADR-003 (questões), ADR-004 (AMI), ADR-005 (UX visual) |
+| `docs/decisions/ADR-011-coordenador-de-estudos.md` | Proposta futura do Coordenador: tick determinístico, caixa de entrada, perguntas e autonomia governada |
+| `docs/decisions/` | ADR-001 (orquestração), ADR-002 (SQLite), ADR-003 (questões), ADR-004 (AMI), ADR-005 (UX visual), ADR-011 (Coordenador — proposta) |
