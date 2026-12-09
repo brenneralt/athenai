@@ -1529,12 +1529,19 @@ def main(argv: list[str] | None = None) -> int:
     mostrar.add_argument("nome", help="nome da trilha")
     mostrar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    editar = sub_trilha.add_parser("editar", help="editar trilha (nome e/ou escolaridade)")
+    editar.add_argument("nome", help="nome atual da trilha")
+    editar.add_argument("--nome", dest="novo_nome", default=None, help="novo nome da trilha")
+    editar.add_argument("--escolaridade", default=None, help="nova escolaridade (vazio para limpar)")
+
     pos = sub_trilha.add_parser("posicoes", help="listar posições disponíveis para associar (ADR-006)")
     pos.add_argument("--json", action="store_true", help="saída estruturada para a interface")
     criar.set_defaults(func=cmd_trilha_criar)
     listar_t.set_defaults(func=cmd_trilha_listar)
     add_pos.set_defaults(func=cmd_trilha_adicionar_posicao)
     rem_pos.set_defaults(func=cmd_trilha_remover_posicao)
+    mostrar.set_defaults(func=cmd_trilha_mostrar)
+    editar.set_defaults(func=cmd_trilha_editar)
     pos.set_defaults(func=cmd_trilha_posicoes)
 
     # Exportação para o Obsidian (GEMINI 5.7 e 11, tarefa 9)
@@ -1871,6 +1878,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_trilha_listar(args)
         if args.subcomando == "mostrar":
             return cmd_trilha_mostrar(args)
+        if args.subcomando == "editar":
+            return cmd_trilha_editar(args)
         if args.subcomando == "posicoes":
             return cmd_trilha_posicoes(args)
         if args.subcomando == "adicionar-posicao":
@@ -3131,6 +3140,45 @@ def cmd_trilha_mostrar(
                 + (" — arquivada" if trilha.arquivada else "")
                 + f"\nPosições: {total}"
             )
+    return 0
+
+
+def cmd_trilha_editar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Edita nome e/ou escolaridade de uma trilha."""
+    from sqlalchemy import select
+    from athenai.contests import trilhas
+    from athenai.contests.models import CargoTrack
+
+    Sessao = Sessao or _sessao()
+    with Sessao() as db:
+        # Busca a trilha pelo nome atual
+        trilha = db.scalars(
+            select(CargoTrack).where(CargoTrack.nome.ilike(args.nome))
+        ).first()
+        if trilha is None:
+            escrever(f"Erro: trilha '{args.nome}' não encontrada")
+            return 2
+
+        # Verifica se há algo para editar
+        if args.novo_nome is None and args.escolaridade is None:
+            escrever("Erro: informe --nome e/ou --escolaridade para editar")
+            return 2
+
+        try:
+            trilha = trilhas.editar_trilha(
+                db,
+                trilha,
+                nome=args.novo_nome,
+                escolaridade=args.escolaridade,
+            )
+            db.commit()
+            escrever(f"Trilha editada: {trilha.nome}"
+                     + (f" (escolaridade: {trilha.escolaridade})" if trilha.escolaridade else ""))
+        except trilhas.ErroTrilha as e:
+            escrever(f"Erro: {e}")
+            return 2
     return 0
 
 

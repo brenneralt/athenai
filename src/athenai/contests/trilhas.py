@@ -148,6 +148,54 @@ def arquivar_trilha(db: Session, trilha: CargoTrack) -> None:
     )
 
 
+def editar_trilha(
+    db: Session,
+    trilha: CargoTrack,
+    *,
+    nome: str | None = None,
+    escolaridade: str | None = None,
+) -> CargoTrack:
+    """Edita campos de uma trilha.
+    
+    Campos editáveis: nome, escolaridade.
+    O estado 'arquivada' é controlado via arquivar_trilha/desarquivar_trilha.
+    """
+    alteracoes = {}
+    
+    if nome is not None:
+        nome = nome.strip()
+        if not nome:
+            raise ErroTrilha("Nome da trilha é obrigatório")
+        # Verifica unicidade do novo nome (exceto a própria trilha)
+        from sqlalchemy import select, or_
+        padrao = f"%{_escapar_curingas(nome)}%"
+        existente = db.scalars(
+            select(CargoTrack).where(
+                CargoTrack.id != trilha.id,
+                or_(CargoTrack.nome == nome, CargoTrack.nome.ilike(padrao, escape="\\"))
+            )
+        ).first()
+        if existente:
+            raise ErroTrilha(f"Já existe trilha com nome similar: {existente.nome}")
+        alteracoes["nome"] = trilha.nome
+        trilha.nome = nome
+    
+    if escolaridade is not None:
+        alteracoes["escolaridade"] = trilha.escolaridade
+        trilha.escolaridade = escolaridade if escolaridade.strip() else None
+    
+    if alteracoes:
+        registrar_auditoria(
+            db,
+            ator="usuario",
+            acao="trilha_editada",
+            entrada={"trilha_id": trilha.id, "alteracoes": alteracoes},
+            reversivel=True,
+        )
+    
+    return trilha
+
+
 def adicionar_posicao(
     db: Session,
     trilha: CargoTrack,
