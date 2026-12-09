@@ -78,6 +78,13 @@ Trilhas de Cargo - AthenAI
             <div class="panel-acoes">
                 <span class="chip chip-info">{{ trilha_detalhe.escolaridade or 'Sem escolaridade' }}</span>
                 <span class="chip">{{ trilha_detalhe.total_posicoes }} posições</span>
+                <button class="btn btn-sm btn-outline"
+                        hx-get="/trilhas/_form-editar/{{ trilha_detalhe.nome }}"
+                        hx-target="#criar-trilha"
+                        hx-swap="innerHTML"
+                        title="Editar trilha">
+                    <i class="bi bi-pencil"></i>
+                </button>
             </div>
         </div>
         
@@ -165,6 +172,13 @@ Trilhas de Cargo - AthenAI
             <div class="panel-acoes">
                 <span class="chip chip-info">{{ trilha.escolaridade or 'Sem escolaridade' }}</span>
                 <span class="chip">{{ trilha.total_posicoes }} posições</span>
+                <button class="btn btn-sm btn-outline"
+                        hx-get="/trilhas/_form-editar/{{ trilha.nome }}"
+                        hx-target="#criar-trilha"
+                        hx-swap="innerHTML"
+                        title="Editar trilha">
+                    <i class="bi bi-pencil"></i>
+                </button>
             </div>
         </div>
         

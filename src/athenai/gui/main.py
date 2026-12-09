@@ -1458,6 +1458,15 @@ async def trilhas_form_criar(request: Request):
     return templates.TemplateResponse(request, "_trilha_form_criar.html", {"csrf_token": ""})
 
 
+@app.get("/trilhas/_form-editar/{nome}", response_class=HTMLResponse)
+async def trilhas_form_editar(request: Request, nome: str):
+    """Formulário de edição de trilha (para carregar via HTMX)."""
+    dados, erro = _dados_trilha_json(nome)
+    if erro:
+        return templates.TemplateResponse(request, "_trilha_form_editar.html", {"trilha": {"nome": nome, "escolaridade": ""}, "mensagem": "erro", "tipo": "erro", "icone": "alert-triangle", "texto": erro, "csrf_token": ""})
+    return templates.TemplateResponse(request, "_trilha_form_editar.html", {"trilha": dados, "csrf_token": ""})
+
+
 @app.get("/trilhas/posicoes")
 async def trilhas_posicoes(q: str | None = None):
     """API para buscar posições disponíveis (para autocompletar)."""
@@ -1530,6 +1539,23 @@ async def trilhas_criar(
     contexto["icone"] = "alert-triangle"
     contexto["texto"] = texto
     return templates.TemplateResponse(request, "trilhas.html", contexto)
+
+
+@app.post("/trilhas/{nome}/editar", response_class=HTMLResponse)
+async def trilhas_editar(
+    request: Request,
+    nome: str,
+    nome_atual: str = Form(...),
+    escolaridade: str | None = Form(None),
+):
+    """Editar uma trilha existente."""
+    args = ["trilha", "editar", nome_atual]
+    if nome != nome_atual:
+        args += ["--nome", nome]
+    if escolaridade is not None:
+        args += ["--escolaridade", escolaridade]
+    result = run_cli(args)
+    return cmd_result(result)
 
 
 @app.post("/trilhas/{nome}/posicoes/associar")
