@@ -125,6 +125,56 @@ class TestImportacaoQuestoes:
         finally:
             temp_path.unlink()
 
+    def test_importar_envelope_com_metadados(self, db_session):
+        """Formato envelope do fixture do IBGE (padrão do card de importar da GUI).
+
+        O arquivo tem {"banca": ..., "questoes": [...]}: os metadados do topo
+        viram padrão para as questões, que não os declaram individualmente.
+        """
+        dados = {
+            "banca": "Cebraspe",
+            "ano": 2026,
+            "orgao": "IBGE",
+            "cargo": "Recenseador",
+            "questoes": [
+                {
+                    "disciplina": "Língua Portuguesa",
+                    "assunto": "Concordância",
+                    "enunciado": "Assinale a opção correta:",
+                    "gabarito": "A",
+                }
+            ],
+        }
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(dados, f)
+            temp_path = Path(f.name)
+
+        try:
+            resultado = importar_questoes_json(db_session, temp_path, origem="importado")
+            db_session.commit()
+
+            assert resultado["importadas"] == 1
+            assert resultado["erros"] == []
+            questao = db_session.query(Question).first()
+            assert questao.banca == "Cebraspe"
+            assert questao.ano == 2026
+            assert questao.orgao == "IBGE"
+            assert questao.cargo == "Recenseador"
+        finally:
+            temp_path.unlink()
+
+    def test_importar_envelope_sem_lista_erro_claro(self, db_session):
+        """Envelope sem a chave 'questoes' falha com mensagem orientando o formato."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump({"banca": "Cebraspe"}, f)
+            temp_path = Path(f.name)
+
+        try:
+            with pytest.raises(ErroImportacao, match="chave 'questoes'"):
+                importar_questoes_json(db_session, temp_path, origem="importado")
+        finally:
+            temp_path.unlink()
+
     def test_importar_duplicata_ignora(self, db_session, questoes_exemplo):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(questoes_exemplo, f)

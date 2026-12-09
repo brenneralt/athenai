@@ -8,8 +8,9 @@
     <div>
         <h1 class="titulo">Configuração</h1>
         <p class="subtitulo">
-            Credenciais vivem no <code>.env</code> (fora do Git). Esta página apenas
-            <strong>testa</strong> — ela não persiste segredo nenhum.
+            Credenciais vivem no <code>.env</code> (fora do Git). Cole a chave e use
+            <strong>Salvar e testar</strong> — a página grava no <code>.env</code> e
+            valida com uma chamada real ao provedor.
         </p>
     </div>
 </div>
@@ -42,8 +43,11 @@
     </div>
     <div class="card-body">
         <p class="text-muted">
-            Defina as credenciais no arquivo <code>.env</code> do projeto. Esta página apenas
-            <strong>testa</strong> as configurações; não as persiste.
+            Defina as credenciais no arquivo <code>.env</code> do projeto — ou cole a
+            chave abaixo e clique em <strong>Salvar Gemini no .env e testar</strong>:
+            a página grava no <code>.env</code> (fora do Git, preserva as outras
+            linhas) e valida com uma <strong>chamada real</strong> ao Gemini.
+            O botão "Testar Configurações" só testa; não persiste nada.
         </p>
         <div class="row g-3">
             <div class="col-md-6">
@@ -65,6 +69,9 @@
         </div>
         <button class="btn btn-primary mt-3" hx-post="/config/testar" hx-include="#cfg-vault,#cfg-telegram-token,#cfg-telegram-chat,#cfg-gemini" hx-target="#cfg-result">
             <i class="bi bi-check-circle"></i> Testar Configurações
+        </button>
+        <button class="btn btn-success mt-3" hx-post="/config/salvar" hx-include="#cfg-gemini" hx-target="#cfg-result">
+            <i class="bi bi-save"></i> Salvar Gemini no .env e testar
         </button>
     </div>
 </div>

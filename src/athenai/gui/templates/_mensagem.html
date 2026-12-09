@@ -1,23 +1,30 @@
 {# Balão de conversa do Professor. `m` = {papel, texto, resp?}.
-   O texto chega escapado do servidor (plain text) — nunca HTML do modelo. #}
+   O texto chega como plain text do servidor (nunca HTML do modelo) e é
+   renderizado aqui pelo filtro `markdown_safe`: ele ESCAPA o HTML primeiro e
+   só então converte negrito, itálico, títulos, listas, citação, código e
+   links http/https. A saída já é Markup, então o Jinja não re-escapa. #}
 {% if m.papel == 'aluno' %}
 <div class="msg msg-aluno">
     <span class="msg-avatar" aria-hidden="true"><i class="bi bi-person-fill"></i></span>
-    <div class="msg-balao"><div class="msg-corpo">{{ m.texto }}</div></div>
+    <div class="msg-balao"><div class="msg-corpo">{{ m.texto|markdown_safe }}</div></div>
 </div>
 {% else %}
 {% set resp = m.resp|default({}) %}
 <div class="msg msg-professor{% if resp.status in ('erro', 'sem_provedor') %} msg-erro{% elif resp.status == 'sem_documentos' %} msg-aviso{% endif %}">
     <span class="msg-avatar" aria-hidden="true"><i class="bi bi-mortarboard-fill"></i></span>
     <div class="msg-balao">
-        <div class="msg-corpo">{{ m.texto }}</div>
+        <div class="msg-corpo">{{ m.texto|markdown_safe }}</div>
         {% if resp %}
         <div class="msg-meta">
             {% if resp.provedor %}
             <span class="fonte"><i class="bi bi-cpu"></i> {{ resp.provedor }}/{{ resp.modelo }} · {{ resp.tokens }} tokens · {{ resp.latencia_ms }} ms</span>
             {% endif %}
             {% for f in resp.fontes %}
-            <span class="fonte"><i class="bi bi-file-earmark-text"></i> {{ f.documento }} — Pág. {{ f.pagina_inicio }}–{{ f.pagina_fim }}</span>
+            {# Nome pode ser um SHA-256 de 64 chars (upload sem identificação):
+               trunca o miolo, preservando começo e extensão — legível. #}
+            {% set nome = f.documento %}
+            {% set nome_curto = nome if nome|length <= 34 else nome[:22] ~ '…' ~ nome[-9:] %}
+            <span class="fonte"><i class="bi bi-file-earmark-text"></i> {{ nome_curto }} — Pág. {{ f.pagina_inicio }}–{{ f.pagina_fim }}</span>
             {% endfor %}
             {% if resp.status == 'sem_documentos' %}
             <span class="fonte"><i class="bi bi-shield-exclamation"></i> nenhum documento do acervo foi consultado</span>

@@ -49,6 +49,21 @@ def importar_questoes_json(
     except json.JSONDecodeError as e:
         raise ErroImportacao(f"JSON inválido: {e}")
 
+    if isinstance(dados, dict):
+        # Envelope com metadados (ex.: fixture do IBGE usada como padrão na GUI):
+        # {"banca": ..., "ano": ..., "questoes": [...]} — os metadados do topo
+        # viram padrão para as questões que não os declaram individualmente.
+        lista = dados.get("questoes")
+        if not isinstance(lista, list):
+            raise ErroImportacao(
+                "JSON deve ser uma lista de questões (ou objeto com a chave 'questoes')"
+            )
+        banca_default = banca_default or dados.get("banca")
+        ano_default = ano_default or dados.get("ano")
+        orgao_default = orgao_default or dados.get("orgao")
+        cargo_default = cargo_default or dados.get("cargo")
+        dados = lista
+
     if not isinstance(dados, list):
         raise ErroImportacao("JSON deve ser uma lista de questões")
 

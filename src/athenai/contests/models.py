@@ -318,10 +318,40 @@ class Discipline(Base):
     )
 
 
+# Estados pedagógicos de um TÓPICO (ADR-010, Etapa 2): estado do estudo,
+# não do edital. `consolidado` não vem de "estudou" nem de "não errou" —
+# só de evidência de domínio (Etapa 3). Nunca é inferido por ausência de dados.
+# 
+# Semântica:
+# - `novo`: tópico ainda não iniciado no AthenAI (default para inserts futuros).
+# - `nao_avaliado`: evidências insuficientes para estimar o domínio (tópicos legados
+#   sem sessões, tentativas ou cartões SM-2 vinculados). Não implica que o
+#   estudante nunca estudou o assunto fora do AthenAI.
+# - `em_desenvolvimento`: aprendizagem iniciada por estudo (sessão concluída)
+#   ou dificuldade registrada no sistema.
+# - `consolidado`: domínio sustentado por evidências suficientes (Etapa 3).
+ESTADOS_PEDAGOGICOS: tuple[str, ...] = (
+    "novo", "nao_avaliado", "em_desenvolvimento", "consolidado"
+)
+EstadoPedagogico = Literal["novo", "nao_avaliado", "em_desenvolvimento", "consolidado"]
+
+
 class Topic(Base):
     """Tópico do conteúdo programático de uma disciplina (GEMINI 9.2, tarefa 6).
 
     Um item individual do conteúdo programático, ligado à disciplina.
+
+    `estado_pedagogico` (ADR-010, Etapa 2) é **estado do estudo**, não do
+    edital. Semântica dos estados:
+    - `novo`: tópico ainda não iniciado no AthenAI (default para inserts futuros).
+    - `nao_avaliado`: evidências insuficientes para estimar o domínio (tópicos
+      legados sem sessões, tentativas ou cartões SM-2 vinculados). Não implica
+      que o estudante nunca estudou o assunto fora do AthenAI.
+    - `em_desenvolvimento`: aprendizagem iniciada por estudo (sessão concluída)
+      ou dificuldade registrada no sistema.
+    - `consolidado`: domínio sustentado por evidências suficientes (Etapa 3).
+    `consolidado` NUNCA é definido por ter estudado ou por não ter erros —
+    só por evidência de domínio (Etapa 3).
     """
 
     __tablename__ = "topic"
@@ -332,6 +362,7 @@ class Topic(Base):
     )
     texto: Mapped[str] = mapped_column(Text)
     pagina: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estado_pedagogico: Mapped[str] = mapped_column(String(30), default="novo")  # EstadoPedagogico
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow

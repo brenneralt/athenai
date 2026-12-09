@@ -462,6 +462,15 @@ class StudyBlock(Base):
     duracao_planejada_min: Mapped[int] = mapped_column(Integer, default=0)
     duracao_realizada_min: Mapped[int] = mapped_column(Integer, default=0)
 
+    # Etapa 2 (ADR-010): quando o bloco é uma REVISÃO do ciclo, aponta para o
+    # cartão SM-2 que a originou (`spaced_repetition_card`) — é o que torna a
+    # sincronização idempotente sem inventar um segundo mecanismo de revisão.
+    card_id: Mapped[int | None] = mapped_column(
+        ForeignKey("spaced_repetition_card.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     estado: Mapped[str] = mapped_column(String(20), default="pendente")  # EstadoBloco
     justificativa: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -510,4 +519,37 @@ class StudySession(Base):
 
     bloco: Mapped[StudyBlock] = relationship(
         back_populates="sessoes", foreign_keys=[block_id]
+    )
+
+
+class StudyDifficulty(Base):
+    """Dificuldade registrada durante a sessão de um bloco (ADR-010, Etapa 2).
+
+    Fica associada ao BLOCO e à SESSÃO em que ocorreu (cenário 7) e ao
+    TÓPICO (FK + cópias desnormalizadas). É **histórico**: nada a apaga —
+    uma retomada posterior preserva o registro anterior.
+
+    Ela nunca marca o tópico como consolidado; no máximo o move de `novo`
+    para `em_desenvolvimento`.
+    """
+
+    __tablename__ = "study_difficulty"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    block_id: Mapped[int] = mapped_column(
+        ForeignKey("study_block.id", ondelete="CASCADE"), index=True
+    )
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("study_session.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    topico_id: Mapped[int | None] = mapped_column(
+        ForeignKey("topic.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    disciplina_nome: Mapped[str] = mapped_column(String(200))
+    topico_texto: Mapped[str | None] = mapped_column(Text, nullable=True)
+    motivo: Mapped[str] = mapped_column(Text)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )

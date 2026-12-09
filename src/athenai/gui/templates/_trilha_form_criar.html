@@ -4,10 +4,9 @@
 </div>
 {% endif %}
 
-<form class="formulario" hx-post="/trilhas" 
-      hx-target="#criar-trilha" 
-      hx-swap="innerHTML"
-      hx-on="afterSwap: clearForm()">
+{# POST é um submit normal: a rota /trilhas devolve a página inteira com o
+   aviso e a lista atualizada (era assim que a rota já foi escrita). #}
+<form class="formulario" method="post" action="/trilhas">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     
     <div class="mb-3">
@@ -33,17 +32,9 @@
         <button type="submit" class="btn btn-primaria">
             <i class="bi bi-save"></i> Criar Trilha
         </button>
-        <button type="button" class="btn btn-secundaria" data-bs-dismiss="modal">
+        <button type="button" class="btn btn-secundaria"
+                onclick="document.getElementById('criar-trilha').innerHTML=''">
             Cancelar
         </button>
     </div>
 </form>
-
-<script>
-function clearForm() {
-    const form = document.querySelector('#criar-trilha form');
-    if (form) {
-        form.reset();
-    }
-}
-</script>

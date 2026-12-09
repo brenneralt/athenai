@@ -11,6 +11,7 @@ from athenai.questions.models import (
     PlanBlock,
     StudyBlock,
     StudySession,
+    StudyDifficulty,
     ORIGEM_QUESTAO,
     NIVEL_ASSISTENCIA,
     CAUSA_ERRO,

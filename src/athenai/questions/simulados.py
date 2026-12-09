@@ -268,6 +268,11 @@ def responder_item_simulado(
     confianca_declarada: int | None = None,
 ) -> SimuladoItem:
     """Registra a resposta do usuário para um item do simulado."""
+    # Normaliza em um lugar só (a CLI envia `.upper()`, a GUI envia o texto
+    # digitado): "pulei"/"PULEI" vira sempre `pulei` minúsculo e as letras
+    # viram maiúsculas — contrato de gravação do modelo inalterado.
+    resposta = resposta.strip()
+    resposta = "pulei" if resposta.upper() == "PULEI" else resposta.upper()
     if resposta not in ("A", "B", "C", "D", "E", "pulei"):
         raise ErroSimulado("Resposta deve ser A, B, C, D, E ou 'pulei'")
 

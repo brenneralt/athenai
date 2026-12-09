@@ -7,6 +7,7 @@ em `llm_usage` (GEMINI 8).
 """
 
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -124,6 +125,64 @@ def test_sem_documentos_avisa_que_nada_foi_consultado(sessao, monkeypatch):
     assert r.resposta.startswith("Nenhum documento do seu acervo foi recuperado")
     assert r.provedor == "ok"
     assert r.tokens == 15
+
+
+def test_sem_documentos_traz_motivo_e_acao_de_recuperacao(sessao, monkeypatch):
+    """Toda mensagem `sem_documentos` diz o motivo E o que o aluno pode fazer."""
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db, "o que é concordância?", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+    # ação de recuperação: reformular ou indexar mais documentos
+    assert "Reformule a pergunta" in r.resposta
+    assert "indexe mais documentos" in r.resposta
+
+
+def test_fontes_vazias_traz_motivo_e_acao(sessao, monkeypatch):
+    """Seleção de fontes sem documentos: motivo + ação, sem cair no acervo."""
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        r = chat.conversar(
+            db,
+            "o que é cota?",
+            document_ids=[],
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+    assert r.status == "sem_documentos"
+    assert r.detalhe == "fontes_selecionadas_sem_documentos"
+    assert "Confira os IDs das fontes" in r.resposta
+    assert "remova a seleção" in r.resposta
+
+
+def test_falha_de_busca_vira_mensagem_amigavel_e_vai_para_os_logs(
+    sessao, monkeypatch, caplog
+):
+    """Falha de infraestrutura na busca: etapa indicada, motivo nos logs."""
+    def quebra(db, q, limit=5, document_ids=None):
+        raise RuntimeError("no such table: document_chunk_fts")
+
+    monkeypatch.setattr(chat, "search_chunks", quebra)
+    # Testes anteriores rodam `alembic upgrade` in-process; o fileConfig do
+    # Alembic (disable_existing_loggers=True) desliga este logger para o
+    # resto da sessão. O produto nunca faz isso em processo, então o teste
+    # reabilita o estado normal antes de observar a saída.
+    chat_logger = logging.getLogger("athenai.questions.teaching.chat")
+    chat_logger.disabled = False
+    with caplog.at_level(logging.WARNING, logger="athenai.questions.teaching.chat"):
+        with sessao() as db:
+            r = chat.conversar(
+                db, "o que é concordância?", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+            )
+    # status reflete a realidade e a etapa falhada está indicada
+    assert r.status == "sem_documentos"
+    assert "etapa de busca" in r.resposta
+    assert "Tente novamente" in r.resposta
+    # a resposta não vaza a exceção crua para o aluno
+    assert "no such table" not in r.resposta
+    # o motivo fica nos logs
+    assert any("busca FTS5" in rec.message for rec in caplog.records)
+    assert any("no such table" in rec.message for rec in caplog.records)
 
 
 def test_com_documentos_responde_com_status_ok_e_fontes(sessao, monkeypatch):
@@ -355,3 +414,102 @@ def test_cmd_professor_conversar_saida_json_e_exit_code(sessao, monkeypatch, cap
     monkeypatch.setattr(chat, "conversar", sem_provedor)
     codigo = cmd_professor_conversar(args, Sessao=sessao)
     assert codigo == 3
+
+
+# ===== Dedupe, orçamento de contexto e busca multi-disciplina =====
+
+
+def _chunk(cid: int, texto: str) -> SearchResult:
+    return SearchResult(
+        chunk_id=cid,
+        document_id=1,
+        document_filename="edital-ibge.pdf",
+        chunk_index=cid,
+        page_start=1,
+        page_end=1,
+        snippet=texto[:80],
+        rank=1.0,
+        text_clean=texto,
+    )
+
+
+def test_dedupe_remove_trechos_repetidos_preservando_ordem():
+    """Acervo com o mesmo PDF indexado duas vezes não gasta o orçamento."""
+    chunks = [
+        _chunk(1, "o cargo exige ensino médio completo"),
+        _chunk(2, "as inscrições vão de 05 a 25 de novembro"),
+        _chunk(3, "  o cargo exige ensino médio completo  "),
+        _chunk(4, "a prova será no dia 31 de janeiro"),
+    ]
+
+    unicos = chat._deduplicar_chunks(chunks)
+
+    assert [c.chunk_id for c in unicos] == [1, 2, 4]
+
+
+def test_dedupe_nao_remove_textos_diferentes():
+    chunks = [_chunk(1, "português"), _chunk(2, "matemática")]
+    assert len(chat._deduplicar_chunks(chunks)) == 2
+
+
+def test_orcamento_do_contexto_e_separado_do_max_tokens():
+    """`max_tokens` do professor limita a RESPOSTA; o contexto tem piso e teto."""
+    assert chat._orcamento_contexto(3000) == 12000   # 3000 tokens ≈ 12k chars
+    assert chat._orcamento_contexto(100) == 4000     # piso: nunca contexto minúsculo
+    assert chat._orcamento_contexto(99999) == 16000  # teto: contexto nunca gigante
+
+
+def test_contexto_com_max_tokens_padrao_cabe_mais_que_5_trechos(sessao, monkeypatch):
+    """Antes `max_chars=max_tokens` (3000) cortava os trechos; agora não."""
+    chunks = [_chunk(i, f"trecho {i} " + "conteúdo " * 60) for i in range(1, 9)]
+    monkeypatch.setattr(chat, "search_chunks", lambda db, q, limit=5, document_ids=None: chunks)
+
+    with sessao() as db:
+        r = chat.conversar(
+            db, "o que o edital diz?", gateway_factory=lambda: _gateway({"ok": ProvedorOk()})
+        )
+
+    assert r.status == "ok"
+    assert len(r.fontes) == 8  # todos os trechos distintos entram no prompt
+
+
+def test_busca_adiciona_disciplina_quando_a_pergunta_nao_acha(sessao, monkeypatch):
+    """3ª tentativa inclui disciplina/assunto na consulta relaxada (multi-disciplina)."""
+    chamadas: list[str] = []
+    chunk = _chunk(1, "a crase é regida pela regra da palavra rectora")
+
+    def busca(db, q, limit=5, document_ids=None):
+        chamadas.append(q)
+        # 1ª (pergunta) e 2ª (relaxada) vazias; só a 3ª (com disciplina) acha
+        return [chunk] if len(chamadas) >= 3 else []
+
+    monkeypatch.setattr(chat, "search_chunks", busca)
+
+    with sessao() as db:
+        r = chat.conversar(
+            db,
+            "como funciona a regra?",
+            disciplina="Língua Portuguesa",
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+
+    assert len(chamadas) == 3
+    assert "Língua" in chamadas[2]
+    assert r.consultou_documentos is True
+    assert r.status == "ok"
+
+
+def test_sem_disciplina_a_3a_tentativa_nao_ocorre(sessao, monkeypatch):
+    chamadas: list[str] = []
+    monkeypatch.setattr(
+        chat, "search_chunks", lambda db, q, limit=5, document_ids=None: chamadas.append(q) or []
+    )
+
+    with sessao() as db:
+        chat.conversar(
+            db,
+            "como funciona a concordância verbal?",
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+
+    assert len(chamadas) == 2  # pergunta + relaxada; sem disciplina, sem 3ª

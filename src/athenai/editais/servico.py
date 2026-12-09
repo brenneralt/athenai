@@ -16,6 +16,7 @@ Contrato honesto (ADR-006):
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -29,6 +30,8 @@ from athenai.contests import edital as mod_edital
 from athenai.contests.models import NoticeVersion
 from athenai.knowledge.ingestion import ingest_file
 from athenai.knowledge.models import Document, DocumentStatus
+
+logger = logging.getLogger(__name__)
 
 # Estados do acervo (Knowledge Engine) reportados ao usuário.
 ACEVRO_INDEXADO = "indexado"
@@ -198,8 +201,9 @@ def enviar_edital(
                     registrar_extracao,
                 )
                 from athenai.llm.gateway import ModelGateway
+                from athenai.llm.provedores import criar_provedores_padrao
 
-                gateway = ModelGateway()
+                gateway = ModelGateway(provedores=criar_provedores_padrao())
                 extracao, resposta = extrair_edital(gateway, versao)
                 registrar_extracao(db, versao, extracao, origem="gateway")
                 db.commit()
@@ -212,9 +216,40 @@ def enviar_edital(
             except Exception as erro:  # noqa: BLE001 - provedor ausente é estado, não erro fatal
                 db.rollback()
                 db.refresh(versao)
+                motivo = str(erro)[:300]
+                logger.warning(
+                    "extração falhou (etapa: edital_analyzer) %s v%s: %s",
+                    versao.chave, versao.versao, erro,
+                )
                 resultado_out.extracao = EXTRACAO_FALHOU
-                resultado_out.extracao_detalhe = str(erro)[:300]
-                mensagens.append(f"Extração: falhou — {resultado_out.extracao_detalhe}")
+                resultado_out.extracao_detalhe = motivo
+                # Estado vira `falhou` de verdade — nunca pendente eterno
+                # após timeout/queda. `conferido` é revisão humana e não é
+                # sobrescrito por falha do provedor. O motivo vai para a
+                # auditoria (GEMINI 8) junto com o estado.
+                if versao.extracao_estado != "conferido":
+                    from athenai.core.audit import registrar_auditoria
+
+                    versao.extracao_estado = EXTRACAO_FALHOU
+                    registrar_auditoria(
+                        db,
+                        ator="sistema",
+                        acao="edital_extracao_falhou",
+                        entrada={
+                            "chave": versao.chave,
+                            "versao": versao.versao,
+                            "etapa": "extracao",
+                            "motivo": motivo,
+                        },
+                        reversivel=True,
+                    )
+                    db.commit()
+                    mensagens.append(
+                        f"Extração: falhou — {motivo} "
+                        "(estado 'falhou' registrado; tentar de novo não duplica)"
+                    )
+                else:
+                    mensagens.append(f"Extração: falhou — {motivo}")
 
     for linha in mensagens:
         escrever(linha)

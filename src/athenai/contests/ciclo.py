@@ -23,6 +23,7 @@ Regras em código, não em prompts (GEMINI 4.3); sem LLM em nenhum ponto.
 """
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timezone
 
 from sqlalchemy import select
@@ -38,6 +39,7 @@ from athenai.questions.models import (
     RESULTADOS_SESSAO,
     PreparationPlan,
     StudyBlock,
+    StudyDifficulty,
     StudySession,
 )
 
@@ -54,6 +56,9 @@ _PRIORIDADE_BLOCO: dict[str, int] = {
 }
 
 _ESTADOS_FINALIZADOS = ("concluido", "pulado")
+
+# Duração padrão de um bloco de REVISÃO incluído no ciclo (Etapa 2)
+DURACAO_REVISAO_MIN = 30
 
 
 class ErroCiclo(Exception):
@@ -112,13 +117,16 @@ def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
 def posicoes_do_edital(
     db: Session, chave: str, versao: int | None = None
 ) -> list[Position]:
-    """Cargos do edital (versão informada ou mais recente)."""
-    query = db.query(NoticeVersion).filter_by(chave=chave)
-    if versao is not None:
-        query = query.filter_by(versao=versao)
-    else:
-        query = query.order_by(NoticeVersion.versao.desc())
-    nv = query.first()
+    """Cargos do edital — versão utilizável, não a mero mais recente.
+
+    Sem isto, a versão mais recente (`pendente`, sem `Position`) era escolhida
+    e o ciclo informava "cargo não encontrado" mesmo com o edital conferido.
+    """
+    from athenai.contests.edital import buscar_versao_util
+
+    nv = buscar_versao_util(
+        db, chave, versao=versao, exigir_posicoes=versao is None
+    )
     if nv is None:
         return []
     return list(db.query(Position).filter_by(notice_version_id=nv.id).order_by(Position.id))
@@ -418,6 +426,14 @@ def encerrar_bloco(
     if motivo:
         bloco.justificativa = motivo
 
+    if resultado == "concluido":
+        # Etapa 2: estudar move o tópico de `novo` para `em_desenvolvimento`
+        # — nunca para `consolidado` (aprender não é ter estudado).
+        _avancar_estado_topico(db, bloco)
+        # Dificuldade registrada aqui vira recomendação de retomada/reforço
+        # no fim da sequência (cenário 8), sem travar o ciclo no assunto.
+        _recomendar_reforco(db, plano, bloco)
+
     # Aqui está a regra que impede avanço silencioso: o ponteiro é sempre
     # recalculado a partir do estado real. Interrompido → o próprio bloco
     # continua sendo o próximo.
@@ -473,6 +489,228 @@ def pular_bloco(
     _atualizar_ponteiro(db, plano)
     db.flush()
     return bloco
+
+
+# ---------- Estados pedagógicos, dificuldades e revisões (Etapa 2) ----------
+
+
+def _avancar_estado_topico(db: Session, bloco: StudyBlock) -> None:
+    """`novo` ou `nao_avaliado` → `em_desenvolvimento` quando o tópico é estudado.
+
+    `consolidado` **nunca** é definido aqui: estudar não é ter aprendido
+    (cenário 7) — promover depende de evidência de domínio (Etapa 3).
+
+    Ambos `novo` (tópico nunca iniciado no AthenAI) e `nao_avaliado` (tópico
+    legado sem evidências no sistema) progridem para `em_desenvolvimento`
+    ao registrar estudo ou dificuldade.
+    """
+    if bloco.topico_id is None:
+        return
+    topico = db.get(Topic, bloco.topico_id)
+    if topico is None:
+        return
+    if topico.estado_pedagogico in ("novo", "nao_avaliado"):
+        topico.estado_pedagogico = "em_desenvolvimento"
+
+
+def registrar_dificuldade(
+    db: Session,
+    block_id: int | None = None,
+    *,
+    motivo: str,
+) -> StudyDifficulty:
+    """Registra dificuldade na sessão aberta do bloco (cenário 7).
+
+    A dificuldade fica ligada ao bloco, à sessão e ao tópico; é histórico
+    preservado (retomadas não apagam registros anteriores) e move o tópico
+    de `novo` ou `nao_avaliado` para `em_desenvolvimento` — nunca para
+    `consolidado`.
+    """
+    if not motivo or not motivo.strip():
+        raise ErroCiclo("registrar dificuldade exige um motivo")
+
+    plano = plano_ativo(db)
+    if plano is None:
+        raise ErroCiclo("nenhum ciclo ativo")
+    bloco = _bloco_alvo(db, plano, block_id)
+    if bloco.estado in _ESTADOS_FINALIZADOS:
+        raise ErroCiclo(f"bloco já finalizado com estado '{bloco.estado}'")
+    sessao = _sessao_aberta_do_bloco(db, bloco)
+    if sessao is None:
+        raise ErroCiclo(
+            "inicie uma sessão antes de registrar dificuldade neste bloco"
+        )
+
+    dificuldade = StudyDifficulty(
+        block_id=bloco.id,
+        session_id=sessao.id,
+        topico_id=bloco.topico_id,
+        disciplina_nome=bloco.disciplina_nome,
+        topico_texto=bloco.topico_texto,
+        motivo=motivo.strip(),
+    )
+    db.add(dificuldade)
+    _avancar_estado_topico(db, bloco)
+    db.flush()
+    return dificuldade
+
+
+def _dificuldades_do_bloco(db: Session, bloco: StudyBlock) -> list[StudyDifficulty]:
+    stmt = (
+        select(StudyDifficulty)
+        .where(StudyDifficulty.block_id == bloco.id)
+        .order_by(StudyDifficulty.id)
+    )
+    return list(db.execute(stmt).scalars())
+
+
+def _recomendar_reforco(
+    db: Session, plano: PreparationPlan, bloco: StudyBlock
+) -> StudyBlock | None:
+    """Com dificuldade registrada, acrescenta `reforco` no fim da sequência.
+
+    É a "recomendação de retomada ou reforço" do cenário 8: o assunto difícil
+    continua pendente (com um bloco próprio), mas o ciclo avança — o
+    estudante não é obrigado a permanecer no mesmo assunto.
+    """
+    if not _dificuldades_do_bloco(db, bloco):
+        return None
+    # um reforço em aberto para o mesmo tópico já é a recomendação — não duplica
+    for b in plano.sequencia:
+        if (
+            b.tipo == "reforco"
+            and b.estado not in _ESTADOS_FINALIZADOS
+            and b.topico_texto == bloco.topico_texto
+            and b.disciplina_nome == bloco.disciplina_nome
+        ):
+            return None
+
+    recomendado = StudyBlock(
+        plano=plano,
+        ordem=max((b.ordem for b in plano.sequencia), default=0) + 1,
+        tipo="reforco",
+        disciplina_nome=bloco.disciplina_nome,
+        topico_texto=bloco.topico_texto,
+        discipline_id=bloco.discipline_id,
+        topico_id=bloco.topico_id,
+        duracao_planejada_min=DURACAO_PADRAO_MIN,
+        estado="pendente",
+        justificativa=(
+            "Retomada recomendada: dificuldade registrada em "
+            f"{date.today().isoformat()} em «{bloco.disciplina_nome}»"
+            + (f" — {bloco.topico_texto}" if bloco.topico_texto else "")
+        ),
+    )
+    db.add(recomendado)
+    db.flush()
+    return recomendado
+
+
+def _normalizar(texto: str) -> str:
+    """Minúsculas e sem acento — casa 'Porcentagem' com 'porcentagem'."""
+    sem_acento = "".join(
+        c for c in unicodedata.normalize("NFD", texto)
+        if unicodedata.category(c) != "Mn"
+    )
+    return " ".join(sem_acento.casefold().split())
+
+
+def _interpretar_cartao(card) -> tuple[str | None, str | None]:
+    """`(disciplina, assunto)` de um cartão SM-2 (`assunto:Disciplina:Assunto`)."""
+    if card.escopo_tipo != "assunto":
+        return None, None
+    partes = (card.escopo_chave or "").split(":", 2)
+    if len(partes) != 3:
+        return None, None
+    _, disciplina, assunto = partes
+    disciplina, assunto = disciplina.strip(), assunto.strip()
+    if not disciplina or not assunto:
+        return None, None
+    return disciplina, assunto
+
+
+def _topic_para_assunto(
+    db: Session, disciplina: str, topico: str
+) -> Topic | None:
+    """Casa o assunto do cartão com um `Topic` real (normalizado)."""
+    alvo_disciplina = _normalizar(disciplina)
+    alvo_topico = _normalizar(topico)
+    for t in db.scalars(select(Topic)):
+        if _normalizar(t.texto) != alvo_topico:
+            continue
+        if t.disciplina is not None and _normalizar(t.disciplina.nome) == alvo_disciplina:
+            return t
+    return None
+
+
+def _revisao_coberta(db: Session, plano: PreparationPlan, card) -> bool:
+    """Idempotência da sincronização: este cartão já tem atividade?
+
+    - bloco em aberto (pendente/em andamento/interrompido/adiado) → coberto;
+    - bloco concluído criado **na vigência atual** da revisão (mesma data
+      de vencimento) → coberto (não refaz a cada chamada);
+    - revisão vencida de novo mais tarde → não coberto → nova atividade,
+      preservando a anterior no histórico.
+    """
+    for b in plano.sequencia:
+        if b.card_id != card.id or b.estado == "pulado":
+            continue
+        if b.estado not in _ESTADOS_FINALIZADOS:
+            return True
+        if b.criado_em is not None:
+            if _como_utc(b.criado_em).date() >= card.proxima_revisao:
+                return True
+    return False
+
+
+def sincronizar_revisoes(db: Session) -> list[StudyBlock]:
+    """Inclui revisões SM-2 vencidas como atividades próprias (cenário 9).
+
+    Reaproveita `obter_revisoes_pendentes` (mecanismo de revisão já
+    existente) — não cria um segundo. Idempotente; só acrescenta o que
+    ainda não está na sequência e nunca mexe no cartão nem no histórico.
+    """
+    from athenai.questions.tentativas import obter_revisoes_pendentes
+
+    plano = plano_ativo(db)
+    if plano is None:
+        raise ErroCiclo("nenhum ciclo ativo")
+
+    criados: list[StudyBlock] = []
+    proxima_ordem = max((b.ordem for b in plano.sequencia), default=0) + 1
+
+    for card in obter_revisoes_pendentes(db):
+        if _revisao_coberta(db, plano, card):
+            continue
+        disciplina, assunto = _interpretar_cartao(card)
+        if disciplina is None:
+            continue  # cartão sem chave interpretável: sem atividade a criar
+        topico = _topic_para_assunto(db, disciplina, assunto)
+        bloco = StudyBlock(
+            plano=plano,
+            ordem=proxima_ordem,
+            tipo="revisao",
+            disciplina_nome=disciplina,
+            topico_texto=assunto,
+            discipline_id=topico.discipline_id if topico is not None else None,
+            topico_id=topico.id if topico is not None else None,
+            card_id=card.id,
+            duracao_planejada_min=DURACAO_REVISAO_MIN,
+            estado="pendente",
+            justificativa=(
+                f"Revisão espaçada vencida em "
+                f"{card.proxima_revisao.isoformat()} (SM-2 — mecanismo existente)"
+            ),
+        )
+        db.add(bloco)
+        criados.append(bloco)
+        proxima_ordem += 1
+
+    db.flush()
+    # sem blocos em aberto, a revisão passa a ser o próximo
+    _atualizar_ponteiro(db, plano)
+    db.flush()
+    return criados
 
 
 def concluir_ciclo(db: Session) -> PreparationPlan:

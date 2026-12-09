@@ -489,3 +489,221 @@ def test_ciclo_erro_do_cli_aparece_como_alerta(gui, monkeypatch):
     resposta = client.post("/ciclo/bloco/iniciar")
     assert resposta.status_code == 200
     assert "já há uma sessão em andamento" in resposta.text
+
+
+def test_ciclo_acoes_etapa2_dificuldade_e_revisoes(gui, monkeypatch):
+    """Etapa 2: rotas /ciclo/dificuldade e /ciclo/revisoes passam pelo CLI."""
+    _m, client = gui
+    chamadas = _falso_cli(
+        monkeypatch, gui[0],
+        _payload_ciclo(mensagem="Dificuldade registrada em «Porcentagem» — "
+                               "recomendação de reforço adicionada ao fim da sequência."),
+    )
+
+    resposta = client.post("/ciclo/dificuldade", data={"motivo": "não entendi"})
+    assert resposta.status_code == 200
+    assert "recomendação de reforço" in resposta.text
+    # a ação foi o CLI (o painel em seguida consulta `status`)
+    assert ["ciclo", "dificuldade", "--motivo", "não entendi", "--json"] in chamadas
+    assert all(c[-1] == "--json" for c in chamadas)
+
+    segunda = _falso_cli(
+        monkeypatch, gui[0],
+        _payload_ciclo(mensagem="1 revisão(ões) SM-2 vencida(s) incluída(s) no ciclo."),
+    )
+    resposta = client.post("/ciclo/revisoes")
+    assert resposta.status_code == 200
+    assert "revisão(ões) SM-2" in resposta.text
+    assert ["ciclo", "revisoes", "--json"] in segunda
+
+
+# ===== Plano: versão utilizável, nunca fixada no formulário =====
+
+
+def test_pagina_plano_mostra_a_versao_utilizavel_sem_fixar_no_form(gui, monkeypatch):
+    """O campo `versao` fica em branco: o resolvedor escolhe (conferido, com cargos)."""
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        payload={
+            "plano": None,
+            "concurso": {
+                "chave": "ibge-03-2026",
+                "versao": 11,
+                "estado": "conferido",
+                "origem": "edital",
+            },
+        },
+    )
+
+    html = cliente.get("/plano").text
+
+    assert "ibge-03-2026" in html
+    assert "v11" in html  # o usuário vê qual versão será usada
+    assert "melhor utilizável" in html
+    campo = re.search(r'<input[^>]*name="versao"[^>]*>', html)
+    assert campo is not None
+    assert 'value="11"' not in campo.group(0)  # sem versão cravada no formulário
+
+
+def test_plano_gerar_sem_versao_deixa_o_resolvedor_escolher(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, payload={"plano": None})
+
+    resposta = cliente.post("/plano/gerar", data={"edital_chave": "ibge-03-2026"})
+
+    assert resposta.status_code == 200
+    assert chamadas[-1] == ["plano", "ibge-03-2026"]  # sem --versao
+
+
+def test_plano_gerar_com_versao_vazia_nao_passa_flag(gui, monkeypatch):
+    """Input número limpo pelo usuário vira string vazia: não pode quebrar."""
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, payload={"plano": None})
+
+    resposta = cliente.post(
+        "/plano/gerar", data={"edital_chave": "ibge-03-2026", "versao": ""}
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas[-1] == ["plano", "ibge-03-2026"]
+
+
+def test_plano_gerar_com_versao_exata_passa_a_escolha_explicita(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, payload={"plano": None})
+
+    resposta = cliente.post(
+        "/plano/gerar", data={"edital_chave": "ibge-03-2026", "versao": "11"}
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas[-1] == ["plano", "ibge-03-2026", "--versao", "11"]
+
+
+# ===== Markdown do Professor no servidor (escape primeiro, Markup depois) =====
+
+
+def test_professor_renderiza_markdown_como_html_de_verdade(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        _payload_ok(
+            resposta="Use **negrito** e veja [o site](https://exemplo.com).",
+            consultou_documentos=True,
+            fontes=[],
+        ),
+    )
+
+    resposta = cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "Como escrevo?"},
+    )
+
+    html = resposta.text
+    assert "<strong>negrito</strong>" in html  # renderizado de verdade
+    assert "&lt;strong&gt;" not in html  # não re-escapado pelo Jinja
+    assert '<a href="https://exemplo.com"' in html
+
+
+def test_professor_escapa_html_que_venha_do_modelo(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        _payload_ok(resposta="<script>alert('x')</script> e <img src=x onerror=y>"),
+    )
+
+    resposta = cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "Olá"},
+    )
+
+    html = resposta.text
+    assert "<script>" not in html
+    assert "<img src=x" not in html
+    assert "&lt;script&gt;" in html
+
+
+def test_professor_historico_restaura_escapando_e_nao_injeta_html(gui):
+    """localStorage: texto antigo é escapado; HTML do servidor é o único aceito."""
+    _, cliente = gui
+
+    html = cliente.get("/professor").text
+
+    assert "escaparTexto(item.texto" in html
+    assert "item.renderado && typeof item.html === 'string'" in html
+    # rótulo do autocomplete é dado, não marcação
+    assert "rotulo.textContent = item.label" in html
+    assert "el.innerHTML = `<span>${item.label}</span>`" not in html
+
+
+# ===== Configuração: salvar chave Gemini no .env e validar de verdade =====
+
+
+def test_config_salvar_grava_no_env_e_valida_com_chamada_real(gui, monkeypatch, tmp_path):
+    """`POST /config/salvar` persiste a chave no .env e devolve a validação."""
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)  # nunca tocar no .env real
+    monkeypatch.setattr(
+        m, "_validar_gemini", lambda chave: "chave válida — gemini-2.5-flash respondeu em 1,2s"
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "")  # registra o original p/ restaurar
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "AIzaFake123"})
+
+    assert resposta.status_code == 200
+    assert "chave válida" in resposta.text
+    assert "AIzaFake123" not in resposta.text  # a chave nunca é ecoada na resposta
+    env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=AIzaFake123" in env  # persistiu de verdade
+    assert os.environ["GEMINI_API_KEY"] == "AIzaFake123"  # run_cli herda na hora
+
+
+def test_config_salvar_sem_chave_avisa_sem_inventar(gui, monkeypatch, tmp_path):
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "   "})
+
+    assert "nenhuma chave informada" in resposta.text
+    assert not (tmp_path / ".env").exists()  # nada gravado sem chave
+
+
+def test_config_salvar_com_chave_recusa_mostra_o_motivo_exato(gui, monkeypatch, tmp_path):
+    """401 do Gemini vira mensagem honesta (não 'ok' genérico)."""
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        m,
+        "_validar_gemini",
+        lambda chave: "chave recusada pelo Gemini: gemini HTTP 401: API key not valid",
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "AQ.Ab8Invalida"})
+
+    assert "chave recusada pelo Gemini" in resposta.text
+    assert "401" in resposta.text
+    assert "AQ.Ab8Invalida" not in resposta.text  # nem em erro, a chave aparece
+
+
+def test_validar_gemini_trata_erro_do_provedor_honestamente(monkeypatch):
+    """O validador real nunca lança: recusa/erro de rede viram texto claro."""
+    from athenai.llm.erros import ErroProvedor
+    from athenai.llm import provedores
+
+    def recusar(self, *, modelo, prompt, sistema, timeout_s):
+        raise ErroProvedor("gemini HTTP 401: API key not valid")
+
+    monkeypatch.setattr(provedores.GeminiProvedor, "gerar", recusar)
+
+    m = __import__("athenai.gui.main", fromlist=["main"])
+    texto = m._validar_gemini("AQ.Ab8Qualquer")
+
+    assert texto.startswith("chave recusada pelo Gemini:")
+    assert "401" in texto

@@ -3,6 +3,7 @@
 {% block title %}Questões - AthenAI{% endblock %}
 
 {% block content %}
+{% set aviso = aviso|default(none) %}
 <div class="page-head revelar">
     <div>
         <h1 class="titulo">Banco de questões</h1>
@@ -12,6 +13,10 @@
         </p>
     </div>
 </div>
+
+{% if aviso %}
+<div class="chip chip-warn mb-3"><i class="bi bi-exclamation-triangle"></i> {{ aviso }}</div>
+{% endif %}
 
 <div class="card mb-4">
     <div class="card-header"><h5 class="mb-0"><i class="bi bi-upload"></i> Importar Questões (JSON)</h5></div>
@@ -35,8 +40,22 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-pencil"></i> Responder Questão</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-4"><input type="number" class="form-control" name="questao_id" id="resp-qid" placeholder="ID questão"></div>
-                    <div class="col-4"><input type="text" class="form-control" name="resposta" id="resp-resposta" placeholder="A/B/C/D" maxlength="1"></div>
+                    <div class="col-6">
+                        <select class="form-select" name="questao_id" id="resp-qid">
+                            {% if questoes %}
+                            <option value="" selected>Selecione a questão…</option>
+                            {% for q in questoes %}
+                            <option value="{{ q.id }}">{{ q.label }}</option>
+                            {% endfor %}
+                            {% else %}
+                            <option value="" selected>Nenhuma questão no banco</option>
+                            {% endif %}
+                        </select>
+                        {% if not questoes %}
+                        <div class="form-text">Importe um JSON no card acima para responder.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-2"><input type="text" class="form-control" name="resposta" id="resp-resposta" placeholder="A/B/C/D" maxlength="1"></div>
                     <div class="col-4">
                         <select class="form-select" name="assistencia" id="resp-assistencia">
                             <option value="independente">Independente</option>
@@ -58,8 +77,22 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-x-circle"></i> Registrar Erro</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-4"><input type="number" class="form-control" name="attempt_id" id="erro-aid" placeholder="ID tentativa"></div>
-                    <div class="col-4">
+                    <div class="col-6">
+                        <select class="form-select" name="attempt_id" id="erro-aid">
+                            {% if tentativas %}
+                            <option value="" selected>Selecione a tentativa…</option>
+                            {% for t in tentativas %}
+                            <option value="{{ t.id }}">{{ t.label }}</option>
+                            {% endfor %}
+                            {% else %}
+                            <option value="" selected>Nenhuma resposta errada registrada</option>
+                            {% endif %}
+                        </select>
+                        {% if not tentativas %}
+                        <div class="form-text">Responda uma questão acima primeiro; erros aparecem aqui.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-3">
                         <select class="form-select" name="causa" id="erro-causa">
                             <option value="desconhecimento">Desconhecimento</option>
                             <option value="leitura">Leitura</option>
@@ -69,7 +102,7 @@
                             <option value="tempo">Tempo</option>
                         </select>
                     </div>
-                    <div class="col-4">
+                    <div class="col-3">
                         <select class="form-select" name="origem" id="erro-origem">
                             <option value="confirmada">Confirmada</option>
                             <option value="hipotese">Hipótese</option>
@@ -149,7 +182,14 @@
                 </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6"><input type="text" class="form-control" name="assunto" id="prof-assunto" placeholder="Assunto (opcional)"></div>
-                    <div class="col-6"><input type="number" class="form-control" name="questao" id="prof-questao" placeholder="ID Questão (opcional)"></div>
+                    <div class="col-6">
+                        <select class="form-select" name="questao" id="prof-questao">
+                            <option value="">Questão (opcional)</option>
+                            {% for q in questoes %}
+                            <option value="{{ q.id }}">{{ q.label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
                 </div>
                 <div class="row g-2 mb-2">
                     <div class="col-12">

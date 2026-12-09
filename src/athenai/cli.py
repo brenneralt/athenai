@@ -387,6 +387,33 @@ def _dados_edital(ev) -> dict[str, Any]:
     }
 
 
+def _agregar_acervo_por_chave(linhas: list[dict]) -> None:
+    """Acervo da **chave**, não de uma versão isolada (item de estabilização).
+
+    O documento indexado pode estar numa versão anterior à mais recente — no
+    banco real a v25 está `pendente` sem documento e a v11 tem 775 trechos.
+    Mostrar "sem acervo" seria mentira. Prioridade: `indexado` > `pendente` >
+    `falhou` > `ausente`; empate decide o maior número de trechos.
+    """
+    prioridade = {"indexado": 3, "pendente": 2, "falhou": 1, "ausente": 0}
+    melhor: dict[str, dict] = {}
+    for linha in linhas:
+        acervo = linha.get("acervo") or {"estado": "ausente", "trechos": 0}
+        atual = melhor.get(linha["chave"])
+        if atual is None or (
+            prioridade.get(acervo.get("estado"), 0),
+            int(acervo.get("trechos") or 0),
+        ) > (
+            prioridade.get(atual.get("estado"), 0),
+            int(atual.get("trechos") or 0),
+        ):
+            melhor[linha["chave"]] = dict(acervo)
+    for linha in linhas:
+        linha["acervo_chave"] = melhor.get(
+            linha["chave"], {"estado": "ausente", "trechos": 0}
+        )
+
+
 def cmd_edital_listar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -404,6 +431,7 @@ def cmd_edital_listar(
                 dados = _dados_edital(ev)
                 dados["acervo"] = _dados_acervo(db, ev.id)
                 linhas.append(dados)
+            _agregar_acervo_por_chave(linhas)
             escrever(json.dumps(linhas, ensure_ascii=False))
             return 0
         for ev in editais:
@@ -482,10 +510,37 @@ def cmd_edital_extrair(
                 gateway = ModelGateway(provedores=criar_provedores_padrao())
                 extracao, resposta = extrair_edital(gateway, ev)
             except Exception as erro:  # noqa: BLE001 - provedor ausente/queda é estado
-                escrever(f"Erro na extração: {erro}")
+                import logging
+
+                from athenai.core.audit import registrar_auditoria
+
+                motivo = str(erro)[:300]
+                logging.getLogger(__name__).warning(
+                    "extração falhou (etapa: edital_analyzer) %s v%s: %s",
+                    ev.chave, ev.versao, erro,
+                )
+                # Estado real: `falhou`, nunca pendente eterno. O motivo vai
+                # para a auditoria; repetir é seguro — a extração regrava a
+                # MESMA versão (só `conferido` é bloqueado), sem duplicar.
+                ev.extracao_estado = "falhou"
+                registrar_auditoria(
+                    db,
+                    ator="sistema",
+                    acao="edital_extracao_falhou",
+                    entrada={
+                        "chave": ev.chave,
+                        "versao": ev.versao,
+                        "etapa": "extracao",
+                        "motivo": motivo,
+                    },
+                    reversivel=True,
+                )
+                db.commit()
+                escrever(f"Erro na extração: {motivo}")
                 escrever(
-                    "O edital continua importado e a extração segue 'pendente'; "
-                    "configure um provedor (GEMINI_API_KEY ou FreeLLMAPI) e tente de novo."
+                    "Estado registrado como 'falhou' (nada fica pendente). "
+                    "Configure um provedor (GEMINI_API_KEY ou FreeLLMAPI) e "
+                    "tente de novo — repetir não duplica nada."
                 )
                 return 3
             origem = "gateway"
@@ -759,12 +814,13 @@ def cmd_elegibilidade(
     """Avalia elegibilidade do usuário para um edital (tarefa 5)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
-        from athenai.contests import elegibilidade as mod_eleg
-        from athenai.contests.models import NoticeVersion
+        from athenai.contests import edital as mod_edital
+        # nome real do módulo: `eligibilidade` (o import antigo dizia
+        # "elegibilidade" e derrubava o comando com ImportError)
+        from athenai.contests import eligibilidade as mod_eleg
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Versão utilizável: conferida e com os cargos materializados
+        nv = mod_edital.buscar_versao_util(db, args.chave, exigir_posicoes=True)
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -794,12 +850,12 @@ def cmd_disciplinas_listar(
     """Lista disciplinas e tópicos do conteúdo programático de um edital (tarefa 6)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
-        from athenai.contests.models import Discipline, NoticeVersion, Topic
+        from athenai.contests import edital as mod_edital
+        from athenai.contests.models import Discipline, Topic
         from sqlalchemy.orm import joinedload
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Versão utilizável: conferida e com os cargos materializados
+        nv = mod_edital.buscar_versao_util(db, args.chave, exigir_posicoes=True)
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -832,11 +888,10 @@ def cmd_compatibilidade(
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         from athenai.contests import compatibilidade as mod_comp
-        from athenai.contests.models import NoticeVersion
+        from athenai.contests import edital as mod_edital
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Versão utilizável: conferida e com os cargos materializados
+        nv = mod_edital.buscar_versao_util(db, args.chave, exigir_posicoes=True)
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -877,24 +932,35 @@ def cmd_plano(
     """Gera plano semanal reverso até a prova (tarefa 8)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
+        from athenai.contests import edital as mod_edital
         from athenai.contests import planejamento as mod_plan
         from athenai.contests.integracao_conhecimento import (
             gerar_plano_com_conhecimento,
             imprimir_plano_com_conhecimento,
         )
-        from athenai.contests.models import NoticeVersion
 
-        # Respeita --versao se informado, senão pega a mais recente
-        query = db.query(NoticeVersion).filter_by(chave=args.chave)
-        if getattr(args, "versao", None) is not None:
-            query = query.filter_by(versao=args.versao)
-        else:
-            query = query.order_by(NoticeVersion.versao.desc())
-        nv = query.first()
-        
+        # Versão utilizável: prefere `conferido` COM os cargos materializados
+        # (sem isso a v18 — conferida, sem `Position` — vencia a v11).
+        nv = mod_edital.buscar_versao_util(
+            db, args.chave, versao=getattr(args, "versao", None), exigir_posicoes=True
+        )
+
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
+
+        # Avisa quando não está usando a versão mais recente (ela pode estar
+        # pendente): o usuário precisa saber qual versão gerou o plano.
+        mais_recente = db.query(mod_edital.NoticeVersion).filter_by(chave=args.chave).order_by(
+            mod_edital.NoticeVersion.versao.desc()
+        ).first()
+        if mais_recente is not None and mais_recente.versao > nv.versao:
+            escrever(
+                f"Usando {nv.chave} v{nv.versao} ({nv.extracao_estado}) — "
+                f"a mais recente (v{mais_recente.versao}) está "
+                f"{mais_recente.extracao_estado}."
+            )
+
         if nv.extracao_estado != "conferido":
             escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
             return 2
@@ -904,16 +970,22 @@ def cmd_plano(
             from athenai.contests.models import Position
             posicoes = db.query(Position).filter_by(notice_version_id=nv.id).all()
             if not posicoes:
-                escrever("Nenhuma posição materializada neste edital.")
+                escrever(
+                    f"Nenhuma posição materializada em {nv.chave} v{nv.versao} — "
+                    "extraia e revise o edital antes de gerar o plano."
+                )
                 return 0
-            
+
             for pos in posicoes:
                 plano = gerar_plano_com_conhecimento(db, pos, notice_version_id=nv.id)
                 imprimir_plano_com_conhecimento(plano, escrever, mostrar_materiais=True)
         else:
             planos = mod_plan.gerar_plano_para_edital(db, nv.id)
             if not planos:
-                escrever("Nenhuma posição materializada neste edital.")
+                escrever(
+                    f"Nenhuma posição materializada em {nv.chave} v{nv.versao} — "
+                    "extraia e revise o edital antes de gerar o plano."
+                )
                 return 0
 
             for plano in planos:
@@ -1063,6 +1135,31 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 mod_ciclo.concluir_ciclo(db)
                 db.commit()
                 _imprimir_ciclo(db, args, escrever, "Ciclo encerrado.")
+                return 0
+
+            if sub == "dificuldade":
+                dificuldade = mod_ciclo.registrar_dificuldade(
+                    db, getattr(args, "bloco", None), motivo=args.motivo
+                )
+                db.commit()
+                alvo = dificuldade.topico_texto or dificuldade.disciplina_nome
+                _imprimir_ciclo(
+                    db,
+                    args,
+                    escrever,
+                    f"Dificuldade registrada em «{alvo}» — recomendação de "
+                    "reforço adicionada ao fim da sequência.",
+                )
+                return 0
+
+            if sub == "revisoes":
+                criados = mod_ciclo.sincronizar_revisoes(db)
+                db.commit()
+                if criados:
+                    msg = f"{len(criados)} revisão(ões) SM-2 vencida(s) incluída(s) no ciclo."
+                else:
+                    msg = "Nenhuma revisão vencida a incluir."
+                _imprimir_ciclo(db, args, escrever, msg)
                 return 0
 
         except mod_ciclo.ErroCiclo as erro:
@@ -1381,6 +1478,18 @@ def main(argv: list[str] | None = None) -> int:
     c_concluir = sub_ciclo.add_parser("concluir", help="encerrar o ciclo (exige todos os blocos resolvidos)")
     c_concluir.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    c_dificuldade = sub_ciclo.add_parser(
+        "dificuldade", help="registrar dificuldade na sessão aberta do bloco (Etapa 2)"
+    )
+    c_dificuldade.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o atual)")
+    c_dificuldade.add_argument("--motivo", required=True, help="o que o estudante não entendeu")
+    c_dificuldade.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_revisoes = sub_ciclo.add_parser(
+        "revisoes", help="inclui revisões SM-2 vencidas como atividades do ciclo (Etapa 2)"
+    )
+    c_revisoes.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     # Biblioteca de editais históricos (para comparação)
     sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")
     sub_bib_sub = sub_bib.add_subparsers(dest="subcomando", required=True)
@@ -1476,6 +1585,16 @@ def main(argv: list[str] | None = None) -> int:
     imp_q.add_argument("--ano-default", type=int, default=None)
     imp_q.add_argument("--orgao-default", default=None)
     imp_q.add_argument("--cargo-default", default=None)
+
+    lst_q = sub_quest.add_parser("listar", help="listar questões do banco (a GUI consome --json)")
+    lst_q.add_argument("--limite", type=int, default=50)
+    lst_q.add_argument("--disciplina", default=None)
+    lst_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    tent_q = sub_quest.add_parser("tentativas", help="listar tentativas recentes (a GUI consome --json)")
+    tent_q.add_argument("--limite", type=int, default=20)
+    tent_q.add_argument("--apenas-erros", action="store_true", help="somente respostas erradas")
+    tent_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     # Conhecimento / Knowledge Engine (Fase 3, GEMINI 14.4)
     conhec = sub.add_parser("conhecimento", help="Knowledge Engine: ingestão, busca, Q&A (Fase 3)")
@@ -1714,6 +1833,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "questoes":
         if args.subcomando == "importar":
             return cmd_questoes_importar(args)
+        if args.subcomando == "listar":
+            return cmd_questoes_listar(args)
+        if args.subcomando == "tentativas":
+            return cmd_questoes_tentativas(args)
         if args.subcomando == "responder":
             return cmd_questoes_responder(args)
         if args.subcomando == "erro":
@@ -1750,6 +1873,127 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_trilha_remover_posicao(args)
 
     return 2
+
+
+def _rotulo_questao(q) -> str:
+    """Rótulo legível da questão: disciplina/assunto, contexto da banca e enunciado.
+
+    A GUI exibe este rótulo no lugar do ID numérico (o ID continua sendo o
+    valor enviado; só quem lê a página não precisa saber que ele existe).
+    """
+    enunciado = " ".join((q.enunciado or "").split())
+    if len(enunciado) > 70:
+        enunciado = enunciado[:70] + "…"
+    contexto = " · ".join(
+        p for p in (q.banca, str(q.ano) if q.ano else None, q.orgao) if p
+    )
+    base = " · ".join(p for p in (q.disciplina, q.assunto) if p) or "questão sem disciplina"
+    if contexto:
+        base += f" — {contexto}"
+    return f"{base}: {enunciado}" if enunciado else base
+
+
+def cmd_questoes_listar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista questões do banco (somente leitura; a GUI consome --json)."""
+    from sqlalchemy import select
+
+    from athenai.questions.models import Question
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        stmt = select(Question).order_by(Question.id.desc()).limit(args.limite)
+        if args.disciplina:
+            stmt = stmt.where(Question.disciplina.ilike(args.disciplina))
+        questoes = db.execute(stmt).scalars().all()
+        linhas = [
+            {
+                "id": q.id,
+                "label": _rotulo_questao(q),
+                "disciplina": q.disciplina,
+                "assunto": q.assunto,
+                "banca": q.banca,
+                "ano": q.ano,
+                "orgao": q.orgao,
+                "cargo": q.cargo,
+            }
+            for q in questoes
+        ]
+
+    if args.json:
+        escrever(json.dumps(linhas, ensure_ascii=False))
+        return 0
+    if not linhas:
+        escrever("Nenhuma questão no banco.")
+        escrever("Importe um JSON: athenai questoes importar <arquivo>.json")
+        return 0
+    escrever(f"Questões ({len(linhas)}):")
+    for linha in linhas:
+        escrever(f"  #{linha['id']} {linha['label']}")
+    return 0
+
+
+def cmd_questoes_tentativas(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista tentativas recentes (somente leitura; a GUI consome --json)."""
+    from sqlalchemy import select
+
+    from athenai.questions.models import Attempt
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        stmt = select(Attempt).order_by(Attempt.id.desc()).limit(args.limite)
+        if args.apenas_erros:
+            stmt = stmt.where(Attempt.acerto.is_(False))
+        tentativas = db.execute(stmt).scalars().all()
+        linhas = []
+        for t in tentativas:
+            resultado = "PULEI" if t.acerto is None else ("ACERTO" if t.acerto else "ERRO")
+            quando = t.data.strftime("%d/%m/%Y %H:%M") if t.data else ""
+            rotulo_q = (
+                _rotulo_questao(t.questao)
+                if t.questao is not None
+                else f"questão #{t.question_id}"
+            )
+            erro = t.erro
+            if t.acerto is not False:
+                # acerto e pulo não têm análise de causa (só erros têm)
+                causa_txt, causa, origem_causa = "", None, None
+            elif erro is None:
+                causa_txt, causa, origem_causa = " · causa pendente", None, None
+            else:
+                causa, origem_causa = erro.causa, erro.origem_causa
+                causa_txt = f" · causa: {causa} ({origem_causa})"
+            linhas.append(
+                {
+                    "id": t.id,
+                    "questao_id": t.question_id,
+                    "questao_label": rotulo_q,
+                    "label": (
+                        f"#{t.id} · {resultado}"
+                        + (f" · {quando}" if quando else "")
+                        + causa_txt
+                        + f" · {rotulo_q}"
+                    ),
+                    "resultado": resultado,
+                    "causa": causa,
+                    "origem_causa": origem_causa,
+                    "data": quando,
+                }
+            )
+
+    if args.json:
+        escrever(json.dumps(linhas, ensure_ascii=False))
+        return 0
+    if not linhas:
+        escrever("Nenhuma tentativa registrada.")
+        return 0
+    escrever(f"Tentativas ({len(linhas)}):")
+    for linha in linhas:
+        escrever(f"  {linha['label']}")
+    return 0
 
 
 def cmd_questoes_importar(
@@ -2125,7 +2369,15 @@ def _leitura(fn, padrao, erros: list[str], rotulo: str):
     try:
         return fn()
     except Exception as erro:  # tabela ausente, consulta inválida
-        erros.append(f"{rotulo}: {erro}")
+        # Extrair mensagem amigável sem SQL/parâmetros internos
+        msg = str(erro)
+        # SQLAlchemy OperationalError costuma vir com formato: "(sqlite3.OperationalError) mensagem\n[SQL: ...]\n[parameters: ...]"
+        if "\n[SQL:" in msg:
+            msg = msg.split("\n[SQL:")[0]
+        # Remover prefixo do driver se houver
+        if ") " in msg and msg.startswith("("):
+            msg = msg.split(") ", 1)[1]
+        erros.append(f"{rotulo}: {msg}")
         return padrao
 
 
@@ -2176,16 +2428,24 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
                 )
                 return {
                     "chave": edital.chave if edital is not None else None,
+                    "versao": edital.versao if edital is not None else None,
+                    "estado": edital.extracao_estado if edital is not None else None,
                     "cargo": pos.nome if pos is not None else None,
                     "data_prova": plano.data_prova.isoformat(),
                     "dias_restantes": plano.dias_restantes,
                     "origem": "plano",
                 }
-            ultimo = db.query(NoticeVersion).order_by(NoticeVersion.criado_em.desc()).first()
-            if ultimo is None:
+            # Edital conhecido = versão UTILIZÁVEL (conferida e com cargos),
+            # nunca a última importada — que pode ser um duplicado pendente.
+            from athenai.contests import edital as mod_edital
+
+            nv = mod_edital.melhor_versao_util(db, exigir_posicoes=True)
+            if nv is None:
                 return None
             return {
-                "chave": ultimo.chave,
+                "chave": nv.chave,
+                "versao": nv.versao,
+                "estado": nv.extracao_estado,
                 "cargo": None,
                 "data_prova": None,
                 "dias_restantes": None,
@@ -2381,22 +2641,33 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
 
 def _obter_composicao_edital(db, edital_chave: str, versao: int | None, cargo: str) -> list[DisciplinaComposicao]:
     """Obtém a composição da prova a partir do edital materializado."""
-    from athenai.contests.models import Discipline, NoticeVersion, Position
+    from athenai.contests import edital as mod_edital
+    from athenai.contests.models import Discipline, Position
 
-    # Buscar edital (NoticeVersion)
-    query = db.query(NoticeVersion).filter_by(chave=edital_chave)
-    if versao:
-        query = query.filter_by(versao=versao)
-    else:
-        query = query.order_by(NoticeVersion.versao.desc())
-    edital = query.first()
+    # Versão utilizável: conferida e com os cargos materializados — a simples
+    # "mais recente" (v25, pendente) não tem `Position` e o cargo não aparecia.
+    edital = mod_edital.buscar_versao_util(
+        db, edital_chave, versao=versao or None, exigir_posicoes=True
+    )
     if not edital:
         raise ErroSimulado(f"Edital '{edital_chave}' não encontrado")
 
     # Buscar disciplinas do cargo
     posicao = db.query(Position).filter_by(notice_version_id=edital.id, nome=cargo).first()
     if not posicao:
-        raise ErroSimulado(f"Cargo '{cargo}' não encontrado no edital '{edital_chave}'")
+        disponiveis = [
+            p.nome
+            for p in db.query(Position).filter_by(notice_version_id=edital.id).all()
+        ]
+        if not disponiveis:
+            raise ErroSimulado(
+                f"Cargo '{cargo}' não encontrado: {edital_chave} v{edital.versao} "
+                f"({edital.extracao_estado}) não tem cargos materializados"
+            )
+        raise ErroSimulado(
+            f"Cargo '{cargo}' não encontrado no edital '{edital_chave}' "
+            f"(disponíveis: {', '.join(disponiveis)})"
+        )
 
     disciplinas = db.query(Discipline).filter_by(position_id=posicao.id).all()
     if not disciplinas:
@@ -2507,8 +2778,10 @@ def cmd_simulado_responder(
             escrever(f"Erro: {e}")
             return 2
 
-        status = "✅" if item.acerto else ("⏭️" if item.resposta == "PULEI" else "❌")
-        gab = f" (gabarito: {item.gabarito})" if item.resposta != "PULEI" else ""
+        # O banco guarda "pulei" minúsculo (contrato do serviço); a comparação
+        # anterior com "PULEI" nunca batia e o pulo saía como erro (❌).
+        status = "✅" if item.acerto else ("⏭️" if item.resposta == "pulei" else "❌")
+        gab = f" (gabarito: {item.gabarito})" if item.resposta != "pulei" else ""
         escrever(f"{status} Questão {item.ordem}/{item.simulado.total_questoes}: {item.resposta}{gab}")
         if item.tempo_segundos:
             escrever(f"   ⏱️  {item.tempo_segundos}s")
