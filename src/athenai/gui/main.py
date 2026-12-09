@@ -1544,14 +1544,15 @@ async def trilhas_criar(
 @app.post("/trilhas/{nome}/editar", response_class=HTMLResponse)
 async def trilhas_editar(
     request: Request,
-    nome: str,
-    nome_atual: str = Form(...),
+    nome: str,  # path parameter (nome atual da URL)
+    nome_atual: str = Form(...),  # hidden field com nome atual
+    novo_nome: str = Form(..., alias="nome"),  # campo do form com novo nome
     escolaridade: str | None = Form(None),
 ):
     """Editar uma trilha existente."""
     args = ["trilha", "editar", nome_atual]
-    if nome != nome_atual:
-        args += ["--nome", nome]
+    if novo_nome != nome_atual:
+        args += ["--nome", novo_nome]
     if escolaridade is not None:
         args += ["--escolaridade", escolaridade]
     result = run_cli(args)
