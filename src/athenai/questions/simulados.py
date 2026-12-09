@@ -16,6 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, Session
 
 from athenai.core.database import Base
 from athenai.questions.models import Question, NivelAssistencia, TipoSessao
+from athenai.questions.tentativas import registrar_tentativa
 
 
 # --- Estados do simulado ---
@@ -305,7 +306,10 @@ def responder_item_simulado(
 
 
 def concluir_simulado(db: Session, simulado_id: int) -> Simulado:
-    """Finaliza o simulado, calcula resultados e atualiza agregados."""
+    """Finaliza o simulado, calcula resultados e atualiza agregados.
+
+    Atômico: um único commit após registrar tudo (simulado + tentativas).
+    """
     simulado = db.get(Simulado, simulado_id)
     if not simulado:
         raise ErroSimulado(f"Simulado {simulado_id} não encontrado")
@@ -348,11 +352,9 @@ def concluir_simulado(db: Session, simulado_id: int) -> Simulado:
     simulado.taxa_acerto = round(taxa, 2)
     simulado.nota_ponderada = round(nota_ponderada, 2) if peso_total > 0 else None
 
-    db.commit()
-
-    # Também registrar tentativas no banco de questões (nível "avaliacao")
+    # Registrar tentativas no banco de questões (nível "avaliacao")
+    # registrar_tentativa faz apenas flush; commit único ao final
     for item in respondidos:
-        from athenai.questions.tentativas import registrar_tentativa
         if item.resposta != "pulei":
             registrar_tentativa(
                 db,
@@ -440,3 +442,28 @@ def listar_simulados(db: Session, edital_chave: str | None = None) -> list[Simul
 def obter_simulado(db: Session, simulado_id: int) -> Simulado | None:
     """Obtém simulado por ID."""
     return db.get(Simulado, simulado_id)
+
+
+def arquivar_simulado(db: Session, simulado_id: int, *, desarquivar: bool = False) -> Simulado:
+    """Arquiva ou desarquiva um simulado.
+
+    Transições permitidas:
+    - rascunho -> arquivado
+    - concluido -> arquivado
+    - arquivado -> rascunho (desarquivar)
+    """
+    simulado = db.get(Simulado, simulado_id)
+    if not simulado:
+        raise ErroSimulado(f"Simulado {simulado_id} não encontrado")
+
+    if desarquivar:
+        if simulado.estado != "arquivado":
+            raise ErroEstadoInvalido(f"Simulado está em '{simulado.estado}', não está arquivado")
+        simulado.estado = "rascunho"
+    else:
+        if simulado.estado not in ("rascunho", "concluido"):
+            raise ErroEstadoInvalido(f"Simulado está em '{simulado.estado}', só pode arquivar rascunho ou concluído")
+        simulado.estado = "arquivado"
+
+    db.commit()
+    return simulado

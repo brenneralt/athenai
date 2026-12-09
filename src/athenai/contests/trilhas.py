@@ -71,16 +71,19 @@ def criar_trilha(
     return trilha
 
 
-def listar_trilhas(db: Session, *, arquivadas: bool = False) -> list[CargoTrack]:
+def listar_trilhas(db: Session, *, arquivadas: bool | str = False) -> list[CargoTrack]:
     """Lista trilhas ativas (por padrão) ou todas.
-    
+
     Quando arquivadas=False: retorna apenas trilhas ativas.
     Quando arquivadas=True: retorna todas (ativas + arquivadas).
-    Para listar apenas arquivadas: use arquivadas='only' (não implementado ainda).
+    Quando arquivadas='only': retorna apenas trilhas arquivadas.
     """
     query = db.query(CargoTrack).options(joinedload(CargoTrack.posicoes))
-    if not arquivadas:
+    if arquivadas == 'only':
+        query = query.filter_by(arquivada=True)
+    elif not arquivadas:
         query = query.filter_by(arquivada=False)
+    # arquivadas=True sem filtro = todas (ativa + arquivada)
     return query.order_by(CargoTrack.criado_em.desc()).all()
 
 

@@ -1508,7 +1508,7 @@ def main(argv: list[str] | None = None) -> int:
     criar.add_argument("--arquivada", action="store_true", default=False, help="criar como arquivada")
 
     listar_t = sub_trilha.add_parser("listar", help="listar trilhas")
-    listar_t.add_argument("--arquivadas", action="store_true", default=False, help="incluir trilhas arquivadas")
+    listar_t.add_argument("--arquivadas", nargs="?", const="true", default="false", choices=["false", "true", "only"], help="filtrar arquivadas: (sem valor/true)=todas, false=ativas, only=só arquivadas")
     listar_t.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     add_pos = sub_trilha.add_parser("adicionar-posicao", help="associar posição a uma trilha")
@@ -1573,6 +1573,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sim_listar = sub_sim.add_parser("listar", help="listar simulados")
     sim_listar.add_argument("--edital", default=None, help="filtrar por edital")
+
+    sim_arquivar = sub_sim.add_parser("arquivar", help="arquivar simulado (concluído ou rascunho)")
+    sim_arquivar.add_argument("simulado_id", type=int)
+    sim_arquivar.add_argument("--desarquivar", action="store_true", help="restaurar simulado arquivado")
 
     # Questões, tentativas, erros, revisão espaçada (Fase 2, GEMINI 10)
     quest = sub.add_parser("questoes", help="banco de questões, tentativas, erros, revisão (Fase 2)")
@@ -1829,6 +1833,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_simulado_relatorio(args)
         if args.subcomando == "listar":
             return cmd_simulado_listar(args)
+        if args.subcomando == "arquivar":
+            return cmd_simulado_arquivar(args)
 
     if args.comando == "questoes":
         if args.subcomando == "importar":
@@ -2868,6 +2874,36 @@ def cmd_simulado_listar(
     return 0
 
 
+def cmd_simulado_arquivar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Arquiva ou desarquiva um simulado."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.questions.simulados import Simulado, ErroSimulado, ErroEstadoInvalido
+
+        simulado = db.get(Simulado, args.simulado_id)
+        if not simulado:
+            escrever(f"Simulado {args.simulado_id} não encontrado")
+            return 2
+
+        if args.desarquivar:
+            if simulado.estado != "arquivado":
+                escrever(f"Simulado está em '{simulado.estado}', não está arquivado")
+                return 2
+            simulado.estado = "rascunho"
+            db.commit()
+            escrever(f"Simulado #{args.simulado_id} restaurado (rascunho)")
+        else:
+            if simulado.estado not in ("rascunho", "concluido"):
+                escrever(f"Simulado está em '{simulado.estado}', só pode arquivar rascunho ou concluído")
+                return 2
+            simulado.estado = "arquivado"
+            db.commit()
+            escrever(f"Simulado #{args.simulado_id} arquivado")
+    return 0
+
+
 def cmd_diagnostico(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -2928,7 +2964,9 @@ def cmd_diagnostico(
             escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
 
             # Buscar questões
-            questoes = buscar_questoes_para_diagnostico(db, disciplinas, args.qtd)
+            questoes, avisos = buscar_questoes_para_diagnostico(db, disciplinas, args.qtd)
+            for aviso in avisos:
+                escrever(f"Aviso: {aviso}")
             if not questoes:
                 escrever("Aviso: nenhuma questão encontrada para estas disciplinas no banco.")
                 return 0
@@ -2948,8 +2986,43 @@ def cmd_diagnostico(
             return 0
 
         if args.continuar is not None:
-            # Implementação futura: continuar sessão existente
-            escrever("Continuar sessão existente — implementar")
+            # Continuar sessão existente de diagnóstico
+            from athenai.questions.models import DiagnosticSession, DiagnosticItem
+            from sqlalchemy import select
+
+            sessao = db.get(DiagnosticSession, args.continuar)
+            if not sessao:
+                escrever(f"Sessão {args.continuar} não encontrada")
+                return 2
+            if sessao.estado != "em_andamento":
+                escrever(f"Sessão #{args.continuar} está em '{sessao.estado}', não pode continuar")
+                return 2
+
+            # Obter IDs das questões já respondidas
+            stmt = select(DiagnosticItem.question_id).where(DiagnosticItem.sessao_id == args.continuar)
+            respondidos = set(db.execute(stmt).scalars().all())
+
+            # Buscar novas questões excluindo as já respondidas
+            questoes, avisos = buscar_questoes_para_diagnostico(
+                db, sessao.disciplinas, sessao.questoes_por_disciplina, excluir_ids=list(respondidos)
+            )
+            for aviso in avisos:
+                escrever(f"Aviso: {aviso}")
+            if not questoes:
+                escrever("Nenhuma questão nova disponível para esta sessão.")
+                return 0
+
+            escrever(f"Continuando sessão #{args.continuar} — {len(questoes)} questão(ões) nova(s):")
+            for q in questoes:
+                escrever(f"\n--- Questão #{q.id} [{q.disciplina} / {q.assunto}] ---")
+                escrever(q.enunciado[:500] + ("..." if len(q.enunciado) > 500 else ""))
+                resp = input("Resposta (A/B/C/D/E/PULEI): ").strip().upper()
+                tempo = None
+                conf = None
+                registrar_item_diagnostico(db, sessao.id, q.id, resp, tempo_segundos=tempo, confianca_declarada=conf)
+
+            db.commit()
+            escrever("\nRespostas registradas. Use --relatorio para ver o resultado ou --continuar para mais.")
             return 0
 
         escrever("Use --iniciar para nova sessão, --listar para ver, --relatorio ID para resultado")
@@ -2994,8 +3067,19 @@ def cmd_trilha_listar(
 
     Sessao = Sessao or _sessao()
     como_json = bool(getattr(args, "json", False))
+    # args.arquivadas pode ser: bool (testes), "false"/"true"/"only" (CLI)
+    arquivadas_arg = args.arquivadas
+    if isinstance(arquivadas_arg, bool):
+        arquivadas_val = arquivadas_arg  # True=todas, False=ativas
+    elif arquivadas_arg == "true":
+        arquivadas_val = True
+    elif arquivadas_arg == "only":
+        arquivadas_val = "only"
+    else:
+        arquivadas_val = False
+
     with Sessao() as db:
-        trilhas_lista = trilhas.listar_trilhas(db, arquivadas=args.arquivadas)
+        trilhas_lista = trilhas.listar_trilhas(db, arquivadas=arquivadas_val)
         if como_json:
             linhas = [trilhas._dados_trilha(t) for t in trilhas_lista]
             escrever(json.dumps(linhas, ensure_ascii=False))
@@ -3003,8 +3087,8 @@ def cmd_trilha_listar(
 
         if not trilhas_lista:
             escrever("Nenhuma trilha encontrada.")
-            if not args.arquivadas:
-                escrever("Use --arquivadas para incluir trilhas arquivadas.")
+            if arquivadas_val is False:
+                escrever("Use --arquivadas true ou --arquivadas only para ver arquivadas.")
             return 0
 
         for t in trilhas_lista:

@@ -433,12 +433,17 @@ def buscar_questoes_para_diagnostico(
     questoes_por_disciplina: int,
     *,
     excluir_ids: list[int] | None = None,
-) -> list[Question]:
-    """Busca questões do banco para o diagnóstico, balanceadas por disciplina."""
+) -> tuple[list[Question], list[str]]:
+    """Busca questões do banco para o diagnóstico, balanceadas por disciplina.
+
+    Returns:
+        tuple: (lista de questões, lista de avisos sobre déficit por disciplina)
+    """
     from sqlalchemy import select, func
 
     excluir = excluir_ids or []
     resultado = []
+    avisos = []
 
     for disc in disciplinas:
         stmt = (
@@ -450,11 +455,14 @@ def buscar_questoes_para_diagnostico(
         )
         questoes = list(db.execute(stmt).scalars())
         if len(questoes) < questoes_por_disciplina:
-            # Aviso: poucas questões disponíveis
-            pass
+            deficit = questoes_por_disciplina - len(questoes)
+            avisos.append(
+                f"Disciplina '{disc}': apenas {len(questoes)} de {questoes_por_disciplina} "
+                f"questões disponíveis (déficit de {deficit})"
+            )
         resultado.extend(questoes)
 
-    return resultado
+    return resultado, avisos
 
 
 def registrar_item_diagnostico(

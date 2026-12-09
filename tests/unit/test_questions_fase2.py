@@ -740,9 +740,11 @@ class TestDiagnostico:
 
     def test_buscar_questoes_para_diagnostico(self):
         with self.Sessao() as db:
-            questoes = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
             assert len(questoes) == 4  # 2 por disciplina
             assert all(q.disciplina in ["Dir", "Port"] for q in questoes)
+            # Fixture tem questões suficientes, sem avisos
+            assert avisos == []
 
     def test_registrar_item_diagnostico(self):
         with self.Sessao() as db:
@@ -776,7 +778,7 @@ class TestDiagnostico:
             db.commit()
 
             # Responder itens
-            questoes = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
+            questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
             for q in questoes:
                 # Acertar Dir, errar Port
                 resp = q.gabarito if q.disciplina == "Dir" else "X"

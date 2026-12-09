@@ -979,9 +979,16 @@ async def questoes_erro(
 
 
 @app.post("/questoes/revisao")
-async def questoes_revisao(listar: bool = Form(True)):
-    # O CLI usa --listar para listar pendentes.
-    return cmd_result(run_cli(["questoes", "revisao", "--listar"]))
+async def questoes_revisao(listar: bool = Form(True), registrar: int | None = Form(None), qualidade: int | None = Form(None)):
+    """Lista revisões pendentes (--listar) ou registra revisão (--registrar ID --qualidade 0-5)."""
+    args = ["questoes", "revisao"]
+    if listar:
+        args.append("--listar")
+    if registrar is not None:
+        args.extend(["--registrar", str(registrar)])
+        if qualidade is not None:
+            args.extend(["--qualidade", str(qualidade)])
+    return cmd_result(run_cli(args))
 
 
 @app.post("/questoes/grafo")
