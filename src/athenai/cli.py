@@ -1756,6 +1756,7 @@ def main(argv: list[str] | None = None) -> int:
     prof_cmd.add_argument("--tipo-desafio", default="tentar_antes",
                           choices=["tentar_antes", "variacao", "inversao", "sem_pista"],
                           help="tipo de desafio deliberado")
+    prof_cmd.add_argument("--edital", default="ibge-03-2026", help="chave do edital-alvo (padrão: ibge-03-2026)")
 
     # Diagnóstico de entrada (Fase 2, GEMINI 5.3, 10.1)
     diag = sub.add_parser("diagnostico", help="diagnóstico de entrada por disciplina dos editais-alvo")
@@ -2251,7 +2252,7 @@ def cmd_questoes_professor(
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         contexto = ProfessorContext(
-            edital_chave="ibge-03-2026",
+            edital_chave=args.edital,
             disciplinas=[args.disciplina],
             prioridades={},
             data_atual=None,
