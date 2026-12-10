@@ -513,6 +513,17 @@ def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
     return sessao
 
 
+def obter_item_diagnostico(db: Session, sessao_id: int, ordem: int):
+    """Obtém um item específico do diagnóstico pela ordem (1-based)."""
+    from sqlalchemy import select
+    return db.execute(
+        select(DiagnosticItem).where(
+            DiagnosticItem.sessao_id == sessao_id,
+            DiagnosticItem.id == ordem  # DiagnosticItem.id é autoincrement, serve como ordem
+        )
+    ).scalar_one_or_none()
+
+
 def gerar_relatorio_diagnostico(db: Session, sessao_id: int) -> dict:
     """Gera relatório do diagnóstico: lacunas por disciplina com nível de evidência."""
     sessao = db.get(DiagnosticSession, sessao_id)

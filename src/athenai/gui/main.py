@@ -898,6 +898,66 @@ async def simulado_relatorio(simulado_id: int = Form(...)):
     return cmd_result(run_cli(["simulado", "relatorio", str(simulado_id)]))
 
 
+@app.get("/simulado/{simulado_id}/item/{ordem}", response_class=HTMLResponse)
+async def simulado_item(request: Request, simulado_id: int, ordem: int):
+    """Obtém questão específica do simulado para navegação questão-a-questão."""
+    resultado = run_cli(["simulado", "item", str(simulado_id), str(ordem), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_simulado_item.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    item = json.loads(_texto(resultado))
+    return templates.TemplateResponse(request, "_simulado_item.html", {"item": item})
+
+
+# ===== Diagnóstico =====
+
+@app.get("/diagnostico", response_class=HTMLResponse)
+async def diagnostico_page(request: Request):
+    lista = run_cli(["diagnostico", "--listar"])
+    return templates.TemplateResponse(
+        request,
+        "diagnostico.html",
+        {"sessoes": {"raw": _texto(lista) if lista["success"] else ""}},
+    )
+
+
+@app.post("/diagnostico/iniciar")
+async def diagnostico_iniciar(
+    edital_chave: str = Form(...),
+    disciplinas: str = Form("[]"),
+    qtd: int = Form(5),
+):
+    import json
+    disc_list = json.loads(disciplinas) if disciplinas else []
+    args = ["diagnostico", edital_chave, "--iniciar", "--qtd", str(qtd)]
+    if disc_list:
+        args += ["--disciplinas"] + disc_list
+    return cmd_result(run_cli(args))
+
+
+@app.get("/diagnostico/{sessao_id}/item/{item_id}", response_class=HTMLResponse)
+async def diagnostico_item(request: Request, sessao_id: int, item_id: int):
+    """Obtém item específico do diagnóstico para navegação questão-a-questão."""
+    resultado = run_cli(["diagnostico", "--sessao", str(sessao_id), "--item", str(item_id), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_diagnostico_item.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    item = json.loads(_texto(resultado))
+    return templates.TemplateResponse(request, "_diagnostico_item.html", {"item": item})
+
+
 # ===== Questões =====
 
 @app.get("/questoes", response_class=HTMLResponse)

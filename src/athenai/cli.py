@@ -1585,6 +1585,11 @@ def main(argv: list[str] | None = None) -> int:
     sim_arquivar.add_argument("simulado_id", type=int)
     sim_arquivar.add_argument("--desarquivar", action="store_true", help="restaurar simulado arquivado")
 
+    sim_item = sub_sim.add_parser("item", help="ver questão específica do simulado (navegação questão-a-questão)")
+    sim_item.add_argument("simulado_id", type=int, help="ID do simulado")
+    sim_item.add_argument("ordem", type=int, help="ordem da questão no simulado (1, 2, 3...)")
+    sim_item.add_argument("--json", action="store_true", help="saída JSON para GUI")
+
     # Questões, tentativas, erros, revisão espaçada (Fase 2, GEMINI 10)
     quest = sub.add_parser("questoes", help="banco de questões, tentativas, erros, revisão (Fase 2)")
     sub_quest = quest.add_subparsers(dest="subcomando", required=True)
@@ -1760,7 +1765,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Diagnóstico de entrada (Fase 2, GEMINI 5.3, 10.1)
     diag = sub.add_parser("diagnostico", help="diagnóstico de entrada por disciplina dos editais-alvo")
-    diag.add_argument("chave", help="chave do edital-alvo (ex.: ibge-03-2026)")
+    diag.add_argument("chave", nargs="?", default=None, help="chave do edital-alvo (ex.: ibge-03-2026)")
     diag.add_argument("--versao", type=int, default=None, help="versão específica")
     diag.add_argument("--disciplinas", nargs="+", default=None, help="disciplinas (padrão: todas do edital)")
     diag.add_argument("--qtd", type=int, default=5, help="questões por disciplina")
@@ -1768,6 +1773,9 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--continuar", type=int, default=None, help="continuar sessão pelo ID")
     diag.add_argument("--relatorio", type=int, default=None, help="gerar relatório da sessão pelo ID")
     diag.add_argument("--listar", action="store_true", help="listar sessões")
+    diag.add_argument("--sessao", type=int, default=None, help="ID da sessão (para --item)")
+    diag.add_argument("--item", type=int, default=None, help="ver item específico do diagnóstico (navegação questão-a-questão)")
+    diag.add_argument("--json", action="store_true", help="saída JSON para GUI")
 
     args = parser.parse_args(argv)
 
@@ -1843,6 +1851,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_simulado_listar(args)
         if args.subcomando == "arquivar":
             return cmd_simulado_arquivar(args)
+        if args.subcomando == "item":
+            return cmd_simulado_item(args)
 
     if args.comando == "questoes":
         if args.subcomando == "importar":
@@ -2914,6 +2924,81 @@ def cmd_simulado_arquivar(
     return 0
 
 
+def cmd_simulado_item(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra questão específica do simulado (navegação questão-a-questão)."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.questions.simulados import obter_item_simulado, Simulado, ErroSimulado
+
+        simulado = db.get(Simulado, args.simulado_id)
+        if not simulado:
+            escrever(f"Simulado {args.simulado_id} não encontrado")
+            return 2
+
+        item = obter_item_simulado(db, args.simulado_id, args.ordem)
+        if not item:
+            escrever(f"Questão {args.ordem} não encontrada no simulado {args.simulado_id} (total: {simulado.total_questoes})")
+            return 2
+
+        if args.json:
+            import json
+            resposta_usuario = item.resposta if item.resposta else ""
+            acerto = item.acerto
+            if acerto is None:
+                acerto_str = "pendente"
+            elif acerto:
+                acerto_str = "acerto"
+            else:
+                acerto_str = "erro"
+
+            dados = {
+                "simulado_id": simulado.id,
+                "simulado_nome": simulado.nome,
+                "ordem": item.ordem,
+                "total": simulado.total_questoes,
+                "disciplina": item.disciplina,
+                "assunto": item.assunto,
+                "peso": item.peso,
+                "enunciado": item.enunciado,
+                "gabarito": item.gabarito,
+                "texto_apoio": item.texto_apoio,
+                "resposta_usuario": resposta_usuario,
+                "acerto": acerto_str,
+                "tempo_segundos": item.tempo_segundos,
+                "confianca_declarada": item.confianca_declarada,
+            }
+            escrever(json.dumps(dados, ensure_ascii=False))
+        else:
+            # Formato texto legível
+            status = "⏳ pendente"
+            if item.resposta:
+                if item.acerto is True:
+                    status = "✅ acerto"
+                elif item.acerto is False:
+                    status = "❌ erro"
+                elif item.resposta == "pulei":
+                    status = "⏭️ pulou"
+            escrever(f"Simulado: {simulado.nome} (#{simulado.id})")
+            escrever(f"Questão {item.ordem}/{simulado.total_questoes} — {item.disciplina} / {item.assunto} (peso {item.peso})")
+            escrever(f"Status: {status}")
+            escrever(f"")
+            escrever(item.enunciado)
+            if item.texto_apoio:
+                escrever(f"")
+                escrever(f"[Apoio] {item.texto_apoio}")
+            if item.resposta:
+                if item.resposta != "pulei":
+                    escrever(f"")
+                    escrever(f"Gabarito: {item.gabarito}")
+                    if item.tempo_segundos:
+                        escrever(f"Tempo: {item.tempo_segundos}s")
+                    if item.confianca_declarada is not None:
+                        escrever(f"Confiança: {item.confianca_declarada}%")
+    return 0
+
+
 def cmd_diagnostico(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -3033,6 +3118,80 @@ def cmd_diagnostico(
 
             db.commit()
             escrever("\nRespostas registradas. Use --relatorio para ver o resultado ou --continuar para mais.")
+            return 0
+
+        if args.item is not None:
+            # Ver item específico do diagnóstico (navegação questão-a-questão)
+            from athenai.questions.tentativas import obter_item_diagnostico
+            from athenai.questions.models import DiagnosticSession
+
+            sessao_id = args.sessao or args.chave
+            if sessao_id is None:
+                escrever("Erro: informe --sessao ID ou use o ID como argumento posicional")
+                return 2
+
+            sessao = db.get(DiagnosticSession, sessao_id)
+            if not sessao:
+                escrever(f"Sessão {sessao_id} não encontrada")
+                return 2
+
+            item = obter_item_diagnostico(db, sessao.id, args.item)
+            if not item:
+                escrever(f"Item {args.item} não encontrado na sessão {sessao.id}")
+                return 2
+
+            from athenai.questions.models import Question
+            questao = db.get(Question, item.question_id)
+            if not questao:
+                escrever(f"Questão {item.question_id} não encontrada")
+                return 2
+
+            if args.json:
+                import json
+                resposta_usuario = item.resposta if item.resposta else ""
+                acerto = item.acerto
+                if acerto is None:
+                    acerto_str = "pendente"
+                elif acerto:
+                    acerto_str = "acerto"
+                else:
+                    acerto_str = "erro"
+
+                dados = {
+                    "sessao_id": sessao.id,
+                    "edital_chave": sessao.edital_chave,
+                    "item_id": item.id,
+                    "disciplina": item.disciplina,
+                    "enunciado": questao.enunciado,
+                    "gabarito": questao.gabarito,
+                    "resposta_usuario": resposta_usuario,
+                    "acerto": acerto_str,
+                    "tempo_segundos": item.tempo_segundos,
+                    "confianca_declarada": item.confianca_declarada,
+                }
+                escrever(json.dumps(dados, ensure_ascii=False))
+            else:
+                status = "⏳ pendente"
+                if item.resposta:
+                    if item.acerto is True:
+                        status = "✅ acerto"
+                    elif item.acerto is False:
+                        status = "❌ erro"
+                    elif item.resposta == "PULEI":
+                        status = "⏭️ pulou"
+                escrever(f"Sessão diagnóstico: #{sessao.id} — {sessao.edital_chave}")
+                escrever(f"Item #{item.id} — {item.disciplina}")
+                escrever(f"Status: {status}")
+                escrever(f"")
+                escrever(questao.enunciado)
+                if item.resposta:
+                    if item.resposta != "PULEI":
+                        escrever(f"")
+                        escrever(f"Gabarito: {questao.gabarito}")
+                        if item.tempo_segundos:
+                            escrever(f"Tempo: {item.tempo_segundos}s")
+                        if item.confianca_declarada is not None:
+                            escrever(f"Confiança: {item.confianca_declarada}%")
             return 0
 
         escrever("Use --iniciar para nova sessão, --listar para ver, --relatorio ID para resultado")
