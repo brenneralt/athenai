@@ -53,7 +53,8 @@ def gui(tmp_path, monkeypatch):
 
 
 def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None,
-                        desempenho="", exit_code=0, stderr=""):
+                        desempenho="", importar="", revisao="", grafo="", professor="",
+                        exit_code=0, stderr=""):
     """Substitui o subprocesso do CLI por respostas fixas para questões."""
     chamadas: list[list[str]] = []
 
@@ -67,6 +68,14 @@ def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None,
             corpo = json.dumps(tentativas or [], ensure_ascii=False)
         elif args[:2] == ["questoes", "desempenho"]:
             corpo = desempenho
+        elif args[:2] == ["questoes", "importar"]:
+            corpo = importar
+        elif args[:2] == ["questoes", "revisao"]:
+            corpo = revisao
+        elif args[:2] == ["questoes", "grafo"]:
+            corpo = grafo
+        elif args[:2] == ["questoes", "professor"]:
+            corpo = professor
         else:
             corpo = ""
         return {
@@ -276,3 +285,260 @@ def test_professor_com_questao_escolhida_envia_id(gui, monkeypatch):
     assert len(professor) == 1
     assert "--questao" in professor[0]
     assert professor[0][professor[0].index("--questao") + 1] == "7"
+
+
+# ===== POST /questoes/desempenho =====
+
+
+def test_questoes_desempenho_chama_cli(gui, monkeypatch):
+    """POST /questoes/desempenho chama o CLI e retorna o resultado."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m, desempenho="Desempenho por disciplina:\nDir: 80%")
+
+    resposta = cliente.post("/questoes/desempenho")
+
+    assert resposta.status_code == 200
+    assert ["questoes", "desempenho"] in chamadas
+    assert "Desempenho por disciplina" in resposta.text
+    assert "Dir: 80%" in resposta.text
+
+
+def test_questoes_desempenho_cli_falha_mostra_erro(gui, monkeypatch):
+    """Erro do CLI em desempenho aparece na resposta."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, exit_code=1, stderr="Sem dados", desempenho="")
+
+    resposta = cliente.post("/questoes/desempenho")
+
+    assert resposta.status_code == 200
+    assert "Sem dados" in resposta.text
+    assert "erro" in resposta.text.lower() or "falhou" in resposta.text.lower()
+
+
+# ===== POST /questoes/importar =====
+
+
+def test_questoes_importar_sem_arquivo_retorna_422(gui, monkeypatch):
+    """Campo arquivo obrigatório vazio retorna 422."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m)
+
+    resposta = cliente.post("/questoes/importar", data={"arquivo": ""})
+
+    assert resposta.status_code == 422
+    assert not any(c[:2] == ["questoes", "importar"] for c in chamadas)
+
+
+def test_questoes_importar_com_arquivo_chama_cli(gui, monkeypatch):
+    """Com arquivo válido, o CLI recebe o comando correto."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m,
+        exit_code=0,
+        stderr="",
+        importar='{"importadas": 5, "ignoradas_duplicadas": 0}',
+    )
+
+    resposta = cliente.post(
+        "/questoes/importar",
+        data={"arquivo": "/tmp/questoes.json", "banca": "FGV", "ano": "2023", "orgao": "TCU", "cargo": "Analista"},
+    )
+
+    assert resposta.status_code == 200
+    chamada = [c for c in chamadas if c[:2] == ["questoes", "importar"]][0]
+    assert chamada[:3] == ["questoes", "importar", "/tmp/questoes.json"]
+    assert "--banca-default" in chamada
+    assert "FGV" in chamada
+    assert "--ano-default" in chamada
+    assert "2023" in chamada
+    assert "importadas" in resposta.text or "sucesso" in resposta.text.lower()
+
+
+def test_questoes_importar_cli_falha_mostra_erro(gui, monkeypatch):
+    """Erro do CLI ao importar aparece na resposta."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, exit_code=1, stderr="Arquivo não encontrado")
+
+    resposta = cliente.post(
+        "/questoes/importar",
+        data={"arquivo": "/tmp/inexistente.json"},
+    )
+
+    assert resposta.status_code == 200
+    assert "Arquivo não encontrado" in resposta.text
+
+
+# ===== POST /questoes/revisao =====
+
+
+def test_questoes_revisao_listar_chama_cli(gui, monkeypatch):
+    """POST /questoes/revisao com listar=true chama CLI --listar."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m,
+        exit_code=0,
+        stderr="",
+        revisao='[{"assunto": "Dir", "pendentes": 3}]',
+    )
+
+    resposta = cliente.post("/questoes/revisao", data={"listar": "true"})
+
+    assert resposta.status_code == 200
+    assert ["questoes", "revisao", "--listar"] in chamadas
+    assert "Dir" in resposta.text
+
+
+def test_questoes_revisao_registrar_sem_id_chama_cli_sem_registrar(gui, monkeypatch):
+    """Registrar com ID vazio é tratado como não informado (chama CLI só com --listar)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m, revisao='[{"assunto": "Dir", "pendentes": 3}]')
+
+    # Empty string para campo opcional int -> FastAPI trata como None
+    resposta = cliente.post("/questoes/revisao", data={"registrar": "", "qualidade": "3"})
+
+    assert resposta.status_code == 200
+    # Deve chamar CLI só com --listar (registrar vazio vira None)
+    assert ["questoes", "revisao", "--listar"] in chamadas
+    # Não deve ter --registrar
+    assert not any("--registrar" in c for c in chamadas)
+
+
+def test_questoes_revisao_registrar_com_id_chama_cli(gui, monkeypatch):
+    """Registrar revisão com ID válido chama CLI --registrar --qualidade."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m)
+
+    resposta = cliente.post("/questoes/revisao", data={"listar": "false", "registrar": "123", "qualidade": "4"})
+
+    assert resposta.status_code == 200
+    assert ["questoes", "revisao", "--registrar", "123", "--qualidade", "4"] in chamadas
+
+
+def test_questoes_revisao_cli_falha_mostra_erro(gui, monkeypatch):
+    """Erro do CLI em revisao aparece na resposta."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, exit_code=1, stderr="Card não encontrado")
+
+    resposta = cliente.post("/questoes/revisao", data={"listar": "true"})
+
+    assert resposta.status_code == 200
+    assert "Card não encontrado" in resposta.text
+
+
+# ===== POST /questoes/grafo =====
+
+
+def test_questoes_grafo_sem_parametros_chama_cli(gui, monkeypatch):
+    """POST /questoes/grafo sem parâmetros chama CLI padrão."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m,
+        exit_code=0,
+        stderr="",
+        grafo='{"nos": 10, "arestas": 15}',
+    )
+
+    resposta = cliente.post("/questoes/grafo")
+
+    assert resposta.status_code == 200
+    assert ["questoes", "grafo"] in chamadas
+    assert "nos" in resposta.text or "arestas" in resposta.text or "grafo" in resposta.text.lower()
+
+
+def test_questoes_grafo_com_exportar_chama_cli(gui, monkeypatch):
+    """POST /questoes/grafo com exportar=true chama CLI --exportar."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m)
+
+    resposta = cliente.post("/questoes/grafo", data={"exportar": "true"})
+
+    assert resposta.status_code == 200
+    chamada = [c for c in chamadas if c[:2] == ["questoes", "grafo"]][0]
+    assert "--exportar" in chamada
+
+
+def test_questoes_grafo_cli_falha_mostra_erro(gui, monkeypatch):
+    """Erro do CLI em grafo aparece na resposta."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, exit_code=1, stderr="Sem dados para grafo")
+
+    resposta = cliente.post("/questoes/grafo")
+
+    assert resposta.status_code == 200
+    assert "Sem dados para grafo" in resposta.text
+
+
+# ===== GET /api/fontes/buscar =====
+
+
+def test_api_fontes_buscar_vazio_retorna_lista_vazia(gui, monkeypatch):
+    """GET /api/fontes/buscar?q= retorna lista vazia sem chamar CLI."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m)
+
+    resposta = cliente.get("/api/fontes/buscar", params={"q": ""})
+
+    assert resposta.status_code == 200
+    assert resposta.json() == {"fontes": []}
+    assert not chamadas
+
+
+def test_api_fontes_buscar_com_query_chama_cli(gui, monkeypatch):
+    """GET /api/fontes/buscar?q=dir chama CLI conhecimento/edital/trilha listar."""
+    m, cliente, _ = gui
+
+    # Mock dos CLIs chamados por _buscar_fontes_autocomplete
+    chamadas: list[list[str]] = []
+
+    def fake(args, timeout=120):
+        chamadas.append(list(args))
+        if args[:2] == ["conhecimento", "listar"]:
+            return {"exit_code": 0, "stdout": '[{"id": 1, "filename": "Direito Civil.pdf"}]', "stderr": "", "success": True}
+        if args[:2] == ["edital", "listar"]:
+            return {"exit_code": 0, "stdout": '[{"id": 2, "chave": "ibge-2026"}]', "stderr": "", "success": True}
+        if args[:2] == ["trilha", "listar"]:
+            return {"exit_code": 0, "stdout": '[{"id": 3, "nome": "Trilha Direito"}]', "stderr": "", "success": True}
+        return {"exit_code": 0, "stdout": "[]", "stderr": "", "success": True}
+
+    monkeypatch.setattr(m, "run_cli", fake)
+
+    resposta = cliente.get("/api/fontes/buscar", params={"q": "dir"})
+
+    assert resposta.status_code == 200
+    data = resposta.json()
+    assert "fontes" in data
+    assert len(data["fontes"]) >= 1
+    # Deve ter chamado os 3 CLIs
+    assert any(c[:2] == ["conhecimento", "listar"] for c in chamadas)
+    assert any(c[:2] == ["edital", "listar"] for c in chamadas)
+    assert any(c[:2] == ["trilha", "listar"] for c in chamadas)
+
+
+def test_api_fontes_buscar_cli_falha_retorna_lista_parcial(gui, monkeypatch):
+    """Se um CLI falha, os outros ainda retornam resultados."""
+    m, cliente, _ = gui
+
+    chamadas: list[list[str]] = []
+
+    def fake(args, timeout=120):
+        chamadas.append(list(args))
+        if args[:2] == ["conhecimento", "listar"]:
+            return {"exit_code": 1, "stdout": "", "stderr": "erro db", "success": False}
+        if args[:2] == ["edital", "listar"]:
+            # "ibge" contém "ibge" -> match
+            return {"exit_code": 0, "stdout": '[{"id": 2, "chave": "ibge-2026"}]', "stderr": "", "success": True}
+        if args[:2] == ["trilha", "listar"]:
+            return {"exit_code": 0, "stdout": '[]', "stderr": "", "success": True}
+        return {"exit_code": 0, "stdout": "[]", "stderr": "", "success": True}
+
+    # Substituir run_cli ANTES de chamar o endpoint
+    monkeypatch.setattr(m, "run_cli", fake)
+
+    resposta = cliente.get("/api/fontes/buscar", params={"q": "ibge"})
+
+    assert resposta.status_code == 200
+    data = resposta.json()
+    assert "fontes" in data
+    # Apenas edital deve ter retornado resultado
+    assert len(data["fontes"]) == 1
+    assert data["fontes"][0]["tipo"] == "notice_version"

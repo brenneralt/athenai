@@ -115,8 +115,8 @@ def test_pagina_trilhas_mostra_estado_vazio(gui, monkeypatch):
     m, cliente, _ = gui
     _falso_cli_trilhas(monkeypatch, m, lista=[])
     html = cliente.get("/trilhas").text
-    # Quando não há trilhas, o template deve mostrar mensagem vazia
-    assert "Nenhuma trilha criada" in html or "criar trilha" in html.lower()
+    # Quando não há trilhas, o template deve mostrar mensagem vazia específica
+    assert "Nenhuma trilha criada" in html
 
 
 def test_pagina_trilhas_sem_recurso_remoto(gui, monkeypatch):
@@ -210,8 +210,10 @@ def test_detalhe_trilha_mostra_posicoes(gui, monkeypatch):
     resposta = cliente.get("/trilhas/BR Cidadã")
     assert resposta.status_code == 200
     html = resposta.text
-    # Verificar se os dados aparecem (ou mensagem de não encontrada)
-    assert "BR Cidadã" in html or "não encontrada" in html.lower() or "erro" in html.lower()
+    # Verificar se os dados da trilha e posições aparecem
+    assert "BR Cidadã" in html
+    assert "Analista" in html
+    assert "confirmado" in html
 
 
 # ===== Associar/Remover Posições =====
@@ -226,11 +228,18 @@ def test_associar_posicao_chama_cli_corretamente(gui, monkeypatch):
         "/trilhas/Teste Trilha/posicoes/associar",
         data={"posicao_id": "42", "papel": "principal", "estado": "pendente"},
     )
-    # O endpoint pode retornar 200 mesmo com erro HTMX
-    assert resposta.status_code in [200, 422]
+    assert resposta.status_code == 200
 
-    # Verificar se o CLI foi chamado (ou não, dependendo da resposta)
-    # O importante é que o endpoint existe e é chamado
+    # Verificar se o CLI foi chamado com os argumentos corretos
+    associar = [c for c in chamadas if c["args"][:2] == ["trilha", "adicionar-posicao"]]
+    assert len(associar) == 1
+    args = associar[0]["args"]
+    assert args[2] == "Teste Trilha"
+    assert args[3] == "42"
+    assert "--papel" in args
+    assert "principal" in args
+    assert "--estado" in args
+    assert "pendente" in args
 
 
 def test_remover_posicao_chama_cli_corretamente(gui, monkeypatch):
@@ -239,8 +248,14 @@ def test_remover_posicao_chama_cli_corretamente(gui, monkeypatch):
     chamadas = _falso_cli_trilhas(monkeypatch, m, lista=[], remover=True)
 
     resposta = cliente.delete("/trilhas/Teste Trilha/1/remover")
-    # O endpoint pode retornar 200
-    assert resposta.status_code in [200, 404, 422]
+    assert resposta.status_code == 200
+
+    # Verificar se o CLI foi chamado com os argumentos corretos
+    remover = [c for c in chamadas if c["args"][:2] == ["trilha", "remover-posicao"]]
+    assert len(remover) == 1
+    args = remover[0]["args"]
+    assert args[2] == "Teste Trilha"
+    assert args[3] == "1"
 
 
 # ===== Erros =====
@@ -253,22 +268,27 @@ def test_detalhe_trilha_inexistente_mostra_erro(gui, monkeypatch):
 
     resposta = cliente.get("/trilhas/Trilha Inexistente")
     assert resposta.status_code == 200
-    # Deve mostrar mensagem de trilha não encontrada
+    # Deve mostrar mensagem de erro do CLI (stderr)
     html = resposta.text
-    assert "não encontrada" in html.lower() or "erro" in html.lower()
+    assert "falhou de verdade" in html.lower() or "erro" in html.lower()
+    # Deve conter o elemento de erro
+    assert "saida-status erro" in html
 
 
 def test_formulario_criar_sem_nome_retorna_erro(gui, monkeypatch):
     """Formulário rejeita criação sem nome."""
     m, cliente, _ = gui
-    _falso_cli_trilhas(monkeypatch, m, lista=[])
+    chamadas = _falso_cli_trilhas(monkeypatch, m, lista=[])
 
     resposta = cliente.post(
         "/trilhas",
         data={"nome": "", "escolaridade": ""},
     )
-    # O formulário deve mostrar erro
+    # Deve retornar 422 (validação) ou 200 com erro no HTML
     assert resposta.status_code in [200, 422]
+    # CLI não deve ser chamado quando validação falha
+    criar = [c for c in chamadas if c["args"][:2] == ["trilha", "criar"]]
+    assert len(criar) == 0
 
 
 # ===== API de Posições =====
@@ -299,15 +319,11 @@ def test_api_posicoes_disponiveis_retorna_json(gui, monkeypatch):
     )
 
     resposta = cliente.get("/trilhas/posicoes")
-    # Pode retornar 200 ou erro se o mock não funcionar
-    if resposta.status_code == 200:
-        try:
-            dados = resposta.json()
-            assert "posicoes" in dados
-            assert dados["total"] == 1
-        except:
-            # Se não for JSON válido, o teste pode ser adaptado
-            pass
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert "posicoes" in dados
+    assert dados["total"] == 1
+    assert dados["posicoes"][0]["nome"] == "Analista"
 
 
 def test_api_busca_posicoes_com_filtro(gui, monkeypatch):
@@ -337,15 +353,10 @@ def test_api_busca_posicoes_com_filtro(gui, monkeypatch):
     monkeypatch.setattr(gui_main, "_posicoes_disponiveis", lambda: (posicoes, None))
 
     resposta = cliente.get("/trilhas/posicoes?q=sistema")
-    # Pode retornar 200 ou erro se o mock não funcionar
-    if resposta.status_code == 200:
-        try:
-            dados = resposta.json()
-            assert dados["total"] == 1
-            assert "Sistema" in dados["posicoes"][0]["nome"]
-        except:
-            # Se não for JSON válido, o teste pode ser adaptado
-            pass
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert dados["total"] == 1
+    assert "Sistema" in dados["posicoes"][0]["nome"]
 
 
 def test_posicoes_disponiveis_delega_a_cli(gui, monkeypatch):

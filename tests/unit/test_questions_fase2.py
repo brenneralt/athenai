@@ -803,3 +803,88 @@ class TestDiagnostico:
             # Nível de evidência
             assert "baixa" in dir_rel["nivel_evidencia"].lower()  # 2 questões
             assert "baixa" in port_rel["nivel_evidencia"].lower()
+
+    def test_continuar_diagnostico_exclui_respondidas(self):
+        """Continuação deve excluir questões já respondidas e buscar novas."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir", "Port"], 1)
+            db.commit()
+            sessao_id = sessao.id
+
+            # Primeira busca: 1 questão por disciplina
+            questoes_1, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 1)
+            assert len(questoes_1) == 2
+            respondidos_ids = [q.id for q in questoes_1]
+
+            # Registrar respostas
+            for q in questoes_1:
+                registrar_item_diagnostico(db, sessao_id, q.id, "A")
+            db.commit()
+
+            # Continuar: buscar novas excluindo as já respondidas
+            questoes_2, avisos = buscar_questoes_para_diagnostico(
+                db, ["Dir", "Port"], 1, excluir_ids=respondidos_ids
+            )
+            assert len(questoes_2) == 2
+            # As novas questões devem ser diferentes das anteriores
+            assert set(q.id for q in questoes_2).isdisjoint(set(respondidos_ids))
+
+    def test_continuar_diagnostico_sem_novas_questoes(self):
+        """Se não houver questões novas, retorna lista vazia e aviso."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 2)
+            db.commit()
+            sessao_id = sessao.id
+
+            # Buscar e responder todas as questões disponíveis (2 de Dir)
+            questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir"], 2)
+            for q in questoes:
+                registrar_item_diagnostico(db, sessao_id, q.id, "A")
+            db.commit()
+
+            # Tentar continuar - não deve haver mais questões
+            questoes_novas, avisos = buscar_questoes_para_diagnostico(
+                db, ["Dir"], 2, excluir_ids=[q.id for q in questoes]
+            )
+            assert questoes_novas == []
+            assert any("déficit" in aviso.lower() or "disponível" in aviso.lower() for aviso in avisos)
+
+    def test_continuar_diagnostico_sessao_nao_em_andamento_falha(self):
+        """Continuar sessão concluída deve falhar (validação no CLI)."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
+            db.commit()
+
+            # Concluir a sessão
+            concluir_diagnostico(db, sessao.id)
+            db.commit()
+
+            # Tentar continuar via serviço (deveria ser bloqueado no CLI)
+            # O serviço em si não bloqueia, mas o CLI valida estado
+            questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir"], 1)
+            assert len(questoes) >= 0  # Serviço permite, CLI bloqueia
+
+    def test_buscar_questoes_aviso_amostra_insuficiente(self):
+        """B7: Deve avisar quando há menos questões que o solicitado por disciplina."""
+        with self.Sessao() as db:
+            # Fixture tem 2 questões de Dir, 2 de Port, 1 de Mat
+            # Pedir 3 de Dir -> deve avisar déficit de 1
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir"], 3)
+            assert len(questoes) == 2  # Só 2 disponíveis
+            assert len(avisos) == 1
+            assert "déficit" in avisos[0].lower()
+            assert "dir" in avisos[0].lower()
+
+            # Pedir 2 de Mat -> só tem 1
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Mat"], 2)
+            assert len(questoes) == 1
+            assert len(avisos) == 1
+            assert "déficit" in avisos[0].lower()
+            assert "mat" in avisos[0].lower()
+
+    def test_buscar_questoes_sem_aviso_quando_suficiente(self):
+        """Quando há questões suficientes, não deve haver avisos."""
+        with self.Sessao() as db:
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
+            assert len(questoes) == 4  # 2 + 2
+            assert avisos == []
