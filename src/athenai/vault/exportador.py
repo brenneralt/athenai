@@ -8,9 +8,13 @@ links internos (`[[...]]`). Regras:
 - pastas e nomes previsíveis; o `id` no frontmatter é estável e não quebra
   com mudança de nome de arquivo.
 
-Notas exportadas (tipos iniciais da seção 11 com dados da Fase 1):
-perfil, edital, cargo, plano e disciplina. Assunto, erro recorrente e
-revisão semanal dependem do diagnóstico por questões (Fase 2).
+Notas exportadas (seção 11): perfil, edital, cargo, plano e disciplina
+(Fase 1) mais assunto, questão, erro e conceito fraco (Fase 2 — derivadas
+do banco de questões e do Knowledge Graph). Revisão semanal ainda não é
+exportada.
+
+O parâmetro `escopo` permite exportar só alguns tipos de nota (parcial,
+sem reescrever o resto); `None` exporta tudo.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -30,9 +35,70 @@ from athenai.contests import planejamento as mod_plan
 from athenai.contests.models import Discipline, NoticeVersion, Position, Topic
 from athenai.profile.metas import metas_ativas
 from athenai.profile.models import AvailabilitySlot, ProfileFact
+from athenai.questions.grafo import (
+    AMOSTRA_MINIMA_FRACO,
+    LIMIAR_CONCEITO_FRACO,
+    construir_grafo,
+)
+from athenai.questions.models import (
+    Attempt,
+    ErrorAnalysis,
+    Question,
+    SpacedRepetitionCard,
+)
+from athenai.questions.tentativas import calcular_desempenho_por_assunto
 from athenai.vault.notas import atualizar_nota
 
 PASTA_RAIZ = "AthenAI"
+
+# Tipos de nota (canônicos): valem para o frontmatter `tipo` e para o
+# parâmetro `escopo` de `exportar_vault`.
+TIPOS_NOTA: frozenset[str] = frozenset(
+    {
+        "perfil",
+        "edital",
+        "cargo",
+        "plano",
+        "disciplina",
+        "indice",
+        "assunto",
+        "questao",
+        "erro",
+        "conceito_fraco",
+    }
+)
+
+# Sinônimos aceitos no escopo (plural e "conceitos-fracos"), mapeados para
+# o tipo canônico — ex.: `escopo={"questoes", "erros"}`.
+_ALIASES_ESCOPO: dict[str, str] = {
+    "editais": "edital",
+    "cargos": "cargo",
+    "planos": "plano",
+    "disciplinas": "disciplina",
+    "assuntos": "assunto",
+    "questoes": "questao",
+    "erros": "erro",
+    "conceitos_fracos": "conceito_fraco",
+    "conceitos-fracos": "conceito_fraco",
+}
+
+
+def _normalizar_escopo(escopo: Iterable[str] | None) -> set[str] | None:
+    """Normaliza o escopo para tipos canônicos; `None` significa todos.
+
+    Tipo desconhecido levanta `ValueError`: um escopo com erro de digitação
+    não pode exportar em silêncio menos do que foi pedido.
+    """
+    if escopo is None:
+        return None
+    tipos: set[str] = set()
+    for item in escopo:
+        chave = str(item).strip().lower()
+        canonico = _ALIASES_ESCOPO.get(chave, chave)
+        if canonico not in TIPOS_NOTA:
+            raise ValueError(f"tipo de nota desconhecido no escopo: {item!r}")
+        tipos.add(canonico)
+    return tipos
 
 
 @dataclass
@@ -371,7 +437,242 @@ def _conteudo_disciplina(nome: str, ocorrencias: list[dict]) -> str:
     return "\n".join(linhas)
 
 
-def _conteudo_indice(editais: list[tuple[NoticeVersion, list[Position]]]) -> str:
+# ------------------------------------------------- conteúdo Fase 2 (questões)
+
+
+def _link_assunto(disciplina: str, assunto: str) -> str:
+    """Caminho (sem `.md`) da nota de assunto — alvo de links `[[...]]`."""
+    return f"{PASTA_RAIZ}/Assuntos/{slug(disciplina)}/{slug(assunto)}"
+
+
+def _link_questao(q: Question) -> str:
+    return (
+        f"{PASTA_RAIZ}/Questoes/{slug(q.disciplina)}/{slug(q.assunto)}"
+        f"/questao-{q.id}"
+    )
+
+
+def _link_erro(causa: str, disciplina: str, assunto: str) -> str:
+    return (
+        f"{PASTA_RAIZ}/Erros/{slug(causa)}"
+        f"/{slug(disciplina)}-{slug(assunto)}"
+    )
+
+
+def _link_conceito_fraco(disciplina: str, assunto: str) -> str:
+    return f"{PASTA_RAIZ}/Conceitos-Fracos/{slug(disciplina)}/{slug(assunto)}"
+
+
+def _topicos_relacionados(
+    dados: DadosFase2, disciplina: str, assunto: str
+) -> list[tuple[str, Topic]]:
+    """Tópicos do edital cujo texto casa com o assunto (slug contido).
+
+    A disciplina do tópico pode diferir do nome usado nas questões (ex.:
+    "Língua Portuguesa" no edital vs. "Português" no banco), então o
+    relacionamento é por texto do conteúdo programático, não por nome de
+    disciplina.
+    """
+    alvo = slug(assunto)
+    relacionados: list[tuple[str, Topic]] = []
+    for nome_disciplina, topico in dados.topicos:
+        texto = slug(topico.texto)
+        if alvo == texto or alvo in texto or texto in alvo:
+            relacionados.append((nome_disciplina, topico))
+    return relacionados
+
+
+def _conteudo_assunto(item: dict, dados: DadosFase2, fracos: list[dict]) -> str:
+    disciplina = item["disciplina"]
+    assunto = item["assunto"]
+    linhas = [
+        f"- Disciplina: [[{PASTA_RAIZ}/Disciplinas/{slug(disciplina)}|{disciplina}]]"
+    ]
+
+    desempenho = dados.desempenho.get((disciplina, assunto))
+    if desempenho:
+        linhas.append(
+            f"- Taxa de acerto: **{desempenho['taxa']}%** "
+            f"({desempenho['acertos']}/{desempenho['total']} — "
+            f"amostra {desempenho['amostra']}, tentativas independentes)"
+        )
+    else:
+        linhas.append("- Taxa de acerto: sem tentativas independentes registradas")
+    linhas.append(f"- Questões no banco: {len(item['questoes'])}")
+
+    relacionados = _topicos_relacionados(dados, disciplina, assunto)
+    linhas += ["", "## Tópicos do edital", ""]
+    if relacionados:
+        for nome_disciplina, topico in relacionados:
+            pagina = f", p. {topico.pagina}" if topico.pagina is not None else ""
+            linhas.append(
+                f"- {nome_disciplina}: {topico.texto} — estado pedagógico: "
+                f"**{topico.estado_pedagogico}**{pagina}"
+            )
+    else:
+        linhas.append("- Nenhum tópico do edital relacionado a este assunto.")
+
+    linhas += ["", "## Questões", ""]
+    if item["questoes"]:
+        for q in item["questoes"]:
+            linhas.append(
+                f"- [[{_link_questao(q)}|Questão {q.id}]] — {q.banca} {q.ano}"
+            )
+    else:
+        linhas.append("- Nenhuma questão classificada neste assunto.")
+
+    linhas += ["", "## Erros", ""]
+    erros = [
+        g
+        for g in dados.grupos_erro
+        if g["disciplina"] == disciplina and g["assunto"] == assunto
+    ]
+    if erros:
+        for g in erros:
+            linhas.append(
+                f"- [[{_link_erro(g['causa'], disciplina, assunto)}|{g['causa']}]] "
+                f"— {len(g['ocorrencias'])} ocorrência(s)"
+            )
+    else:
+        linhas.append("- Nenhum erro registrado para este assunto.")
+
+    fraco = next(
+        (
+            f
+            for f in fracos
+            if f["disciplina"] == disciplina and f["assunto"] == assunto
+        ),
+        None,
+    )
+    if fraco is not None:
+        linhas += [
+            "",
+            "## Conceito fraco",
+            "",
+            f"- [[{_link_conceito_fraco(disciplina, assunto)}|"
+            f"{assunto} ({disciplina})]] — {fraco['taxa_acerto']}% "
+            f"em {fraco['amostra']} tentativas",
+        ]
+    return "\n".join(linhas)
+
+
+def _conteudo_questao(q: Question, tentativas: list[Attempt]) -> str:
+    linhas = [
+        f"- Assunto: [[{_link_assunto(q.disciplina, q.assunto)}|"
+        f"{q.disciplina} — {q.assunto}]]",
+        f"- Banca: {q.banca} ({q.ano})",
+        f"- Órgão: {q.orgao} — cargo {q.cargo}",
+        f"- Origem: {q.origem}",
+    ]
+    if q.fonte_arquivo:
+        fonte = f"- Fonte: `{q.fonte_arquivo}`"
+        if q.pagina_fonte is not None:
+            fonte += f", p. {q.pagina_fonte}"
+        if q.questao_numero is not None:
+            fonte += f", questão nº {q.questao_numero}"
+        linhas.append(fonte)
+    linhas.append(f"- Gabarito: **{q.gabarito}**")
+
+    linhas += ["", "## Enunciado", "", q.enunciado]
+    if q.texto_apoio:
+        linhas += ["", "## Texto de apoio", "", q.texto_apoio]
+
+    linhas += ["", "## Tentativas", ""]
+    if tentativas:
+        for t in tentativas:
+            if t.acerto is None:
+                resultado = "não avaliado"
+            else:
+                resultado = "acertou" if t.acerto else "errou"
+            detalhes = [f"resposta **{t.resposta}**", resultado]
+            if t.tempo_segundos is not None:
+                detalhes.append(f"{t.tempo_segundos}s")
+            if t.confianca_declarada is not None:
+                detalhes.append(f"confiança {t.confianca_declarada}%")
+            detalhes.append(f"assistência {t.nivel_assistencia}")
+            detalhes.append(f"sessão {t.tipo_sessao}")
+            linhas.append(
+                f"- {t.data.isoformat(sep=' ', timespec='seconds')}: "
+                + " — ".join(detalhes)
+            )
+    else:
+        linhas.append("- Nenhuma tentativa registrada.")
+    return "\n".join(linhas)
+
+
+def _conteudo_erro(grupo: dict) -> str:
+    disciplina = grupo["disciplina"]
+    assunto = grupo["assunto"]
+    ocorrencias = grupo["ocorrencias"]
+    linhas = [
+        f"- Causa: **{grupo['causa']}**",
+        f"- Assunto: [[{_link_assunto(disciplina, assunto)}|"
+        f"{disciplina} — {assunto}]]",
+        f"- Ocorrências: {len(ocorrencias)}",
+    ]
+    por_origem: dict[str, int] = {}
+    for o in ocorrencias:
+        origem = o["erro"].origem_causa
+        por_origem[origem] = por_origem.get(origem, 0) + 1
+    linhas.append(
+        "- Origem da causa: "
+        + ", ".join(
+            f"{origem} ({n})" for origem, n in sorted(por_origem.items())
+        )
+    )
+
+    linhas += ["", "## Ocorrências", ""]
+    for o in ocorrencias:
+        erro, questao, tentativa = o["erro"], o["questao"], o["tentativa"]
+        data = (
+            tentativa.data.isoformat(sep=" ", timespec="seconds")
+            if tentativa is not None
+            else "sem data"
+        )
+        resposta = tentativa.resposta if tentativa is not None else "—"
+        linhas.append(
+            f"- [[{_link_questao(questao)}|Questão {questao.id}]] em {data}: "
+            f"resposta {resposta} — origem {erro.origem_causa}"
+        )
+        if erro.observacao:
+            linhas.append(f"  - Observação: {erro.observacao}")
+    return "\n".join(linhas)
+
+
+def _conteudo_conceito_fraco(
+    fraco: dict, cartoes: list[SpacedRepetitionCard]
+) -> str:
+    disciplina = fraco["disciplina"]
+    assunto = fraco["assunto"]
+    linhas = [
+        f"- Assunto: [[{_link_assunto(disciplina, assunto)}|"
+        f"{disciplina} — {assunto}]]",
+        f"- Taxa de acerto: **{fraco['taxa_acerto']}%** "
+        f"(limiar: abaixo de {LIMIAR_CONCEITO_FRACO:g}%)",
+        f"- Amostra: {fraco['amostra']} tentativas independentes "
+        f"(mínimo {AMOSTRA_MINIMA_FRACO})",
+        f"- Confiança: {fraco['confianca']}",
+    ]
+    linhas += ["", "## Revisões", ""]
+    if cartoes:
+        for card in cartoes:
+            linhas.append(
+                f"- Cartão #{card.id} ({card.escopo_chave or card.escopo_tipo}): "
+                f"próxima revisão {card.proxima_revisao.isoformat()}, "
+                f"intervalo {card.intervalo_dias}d, EF {card.facilidade:g} — "
+                f"[[{_link_assunto(disciplina, assunto)}|revisar {assunto}]]"
+            )
+    else:
+        linhas.append("- Nenhum cartão de revisão para este assunto.")
+    return "\n".join(linhas)
+
+
+def _conteudo_indice(
+    editais: list[tuple[NoticeVersion, list[Position]]],
+    *,
+    dados: DadosFase2 | None = None,
+    fracos: list[dict] | None = None,
+) -> str:
     linhas = ["## Editais", ""]
     if not editais:
         linhas.append("- Nenhum edital importado ainda.")
@@ -383,6 +684,49 @@ def _conteudo_indice(editais: list[tuple[NoticeVersion, list[Position]]]) -> str
         for pos in cargos:
             alvo = f"{PASTA_RAIZ}/Cargos/{nv.chave}/{slug(pos.nome)}"
             linhas.append(f"  - [[{alvo}|{pos.nome}]]")
+
+    linhas += ["", "## Assuntos", ""]
+    itens = _agrupar_assuntos(dados) if dados is not None else []
+    if itens:
+        for it in itens:
+            linhas.append(
+                f"- [[{_link_assunto(it['disciplina'], it['assunto'])}|"
+                f"{it['disciplina']} — {it['assunto']}]]"
+            )
+    else:
+        linhas.append("- Nenhum assunto no banco de questões.")
+
+    linhas += ["", "## Questões", ""]
+    if dados is not None and dados.questoes:
+        for q in dados.questoes:
+            linhas.append(
+                f"- [[{_link_questao(q)}|Questão {q.id} — "
+                f"{q.disciplina}/{q.assunto}]] ({q.banca} {q.ano})"
+            )
+    else:
+        linhas.append("- Nenhuma questão no banco.")
+
+    linhas += ["", "## Erros", ""]
+    if dados is not None and dados.grupos_erro:
+        for g in dados.grupos_erro:
+            linhas.append(
+                f"- [[{_link_erro(g['causa'], g['disciplina'], g['assunto'])}|"
+                f"{g['causa']} — {g['disciplina']}/{g['assunto']}]] "
+                f"({len(g['ocorrencias'])} ocorrência(s))"
+            )
+    else:
+        linhas.append("- Nenhum erro analisado.")
+
+    linhas += ["", "## Conceitos fracos", ""]
+    if fracos:
+        for f in fracos:
+            linhas.append(
+                f"- [[{_link_conceito_fraco(f['disciplina'], f['assunto'])}|"
+                f"{f['assunto']} ({f['disciplina']})]] — "
+                f"{f['taxa_acerto']}% em {f['amostra']} tentativas"
+            )
+    else:
+        linhas.append("- Nenhum conceito fraco derivado.")
     return "\n".join(linhas)
 
 
@@ -399,8 +743,139 @@ def _editais_ultima_versao(db: Session) -> list[NoticeVersion]:
     return sorted(ultimas.values(), key=lambda n: n.chave)
 
 
+# --------------------------------------------------- dados da Fase 2 (banco)
+
+
+@dataclass
+class DadosFase2:
+    """Dados de questões agregados uma vez por rodada de exportação.
+
+    Os quatro tipos novos (assunto, questão, erro, conceito fraco) e o
+    índice leem tudo daqui — ordem determinística em todas as listas, para
+    a reexportação ser byte a byte igual.
+    """
+
+    questoes: list[Question] = field(default_factory=list)
+    tentativas: dict[int, list[Attempt]] = field(default_factory=dict)
+    grupos_erro: list[dict] = field(default_factory=list)
+    desempenho: dict[tuple[str, str], dict] = field(default_factory=dict)
+    topicos: list[tuple[str, Topic]] = field(default_factory=list)
+
+
+def _agrupar_erros(db: Session) -> list[dict]:
+    """Agrupa `ErrorAnalysis` por (causa, disciplina, assunto).
+
+    Uma nota de erro por grupo (padrão do grafo: `erro_recorrente`), com as
+    ocorrências ligadas à questão e à tentativa de origem.
+    """
+    grupos: dict[tuple[str, str, str], dict] = {}
+    for erro in db.scalars(select(ErrorAnalysis).order_by(ErrorAnalysis.id)).all():
+        questao = erro.questao
+        chave = (erro.causa, questao.disciplina, questao.assunto)
+        grupo = grupos.setdefault(
+            chave,
+            {
+                "causa": erro.causa,
+                "disciplina": questao.disciplina,
+                "assunto": questao.assunto,
+                "ocorrencias": [],
+            },
+        )
+        grupo["ocorrencias"].append(
+            {"erro": erro, "questao": questao, "tentativa": erro.tentativa}
+        )
+    return sorted(
+        grupos.values(), key=lambda g: (g["causa"], g["disciplina"], g["assunto"])
+    )
+
+
+def _coletar_dados_fase2(db: Session) -> DadosFase2:
+    dados = DadosFase2()
+    dados.questoes = list(
+        db.scalars(
+            select(Question).order_by(
+                Question.disciplina, Question.assunto, Question.id
+            )
+        ).all()
+    )
+    for tentativa in db.scalars(
+        select(Attempt).order_by(Attempt.question_id, Attempt.data, Attempt.id)
+    ).all():
+        dados.tentativas.setdefault(tentativa.question_id, []).append(tentativa)
+    for metrica in calcular_desempenho_por_assunto(db):
+        dados.desempenho[(metrica["disciplina"], metrica["assunto"])] = metrica
+    dados.topicos = [
+        (nome_disciplina, topico)
+        for topico, nome_disciplina in db.execute(
+            select(Topic, Discipline.nome)
+            .join(Discipline, Topic.discipline_id == Discipline.id)
+            .order_by(Discipline.nome, Topic.texto, Topic.id)
+        ).all()
+    ]
+    dados.grupos_erro = _agrupar_erros(db)
+    return dados
+
+
+def _agrupar_assuntos(dados: DadosFase2 | None) -> list[dict]:
+    """Itens de nota por (disciplina, assunto): questões + tópicos do edital.
+
+    A chave é o par exato de nomes (o mesmo que usam `Question`, as métricas
+    de desempenho e o grafo) — o banco de questões e o edital podem nomear
+    a disciplina diferente (ex.: "Português" vs. "Língua Portuguesa") e isso
+    vira notas distintas, sem invenção de equivalência.
+    """
+    if dados is None:
+        return []
+    itens: dict[tuple[str, str], dict] = {}
+
+    def item(disciplina: str, assunto: str) -> dict:
+        return itens.setdefault(
+            (disciplina, assunto),
+            {"disciplina": disciplina, "assunto": assunto, "questoes": []},
+        )
+
+    for q in dados.questoes:
+        item(q.disciplina, q.assunto)["questoes"].append(q)
+    for nome_disciplina, topico in dados.topicos:
+        item(nome_disciplina, topico.texto)
+    return [
+        itens[chave]
+        for chave in sorted(itens, key=lambda c: (slug(c[0]), slug(c[1])))
+    ]
+
+
+def _conceitos_fracos(db: Session) -> list[dict]:
+    """Nós `conceito_fraco` do grafo (já filtrados por amostra e limiar)."""
+    grafo = construir_grafo(db)
+    total = sum(1 for n in grafo.nos.values() if n.tipo == "conceito_fraco")
+    return grafo.conceitos_fracos(limite=total)
+
+
+def _cartoes_do_assunto(
+    db: Session, disciplina: str, assunto: str
+) -> list[SpacedRepetitionCard]:
+    """Cartões SM-2 com escopo `assunto:{disciplina}:{assunto}`."""
+    chave = f"assunto:{disciplina}:{assunto}"
+    return list(
+        db.scalars(
+            select(SpacedRepetitionCard)
+            .where(
+                SpacedRepetitionCard.escopo_tipo == "assunto",
+                SpacedRepetitionCard.escopo_chave == chave,
+            )
+            .order_by(
+                SpacedRepetitionCard.proxima_revisao, SpacedRepetitionCard.id
+            )
+        ).all()
+    )
+
+
 def exportar_vault(
-    db: Session, vault: Path, *, hoje: date | None = None
+    db: Session,
+    vault: Path,
+    *,
+    hoje: date | None = None,
+    escopo: Iterable[str] | None = None,
 ) -> ResumoExportacao:
     """Exporta o estado atual do banco para o cofre (idempotente).
 
@@ -408,11 +883,21 @@ def exportar_vault(
         db: sessão do banco (fonte estruturada de verdade).
         vault: caminho do cofre do Obsidian.
         hoje: data base para `atualizado_em` (padrão: hoje).
+        escopo: coleção opcional de tipos de nota a exportar (ex.:
+            `{"questoes", "erros"}`; aceita o plural e `conceitos-fracos`).
+            `None` (padrão) exporta todos. Exportação parcial não toca as
+            notas fora do escopo nem o índice, a menos que ele esteja
+            pedido. Tipo desconhecido levanta `ValueError`.
 
     Returns:
         Resumo com uma nota por arquivo e a ação executada.
     """
+    tipos = _normalizar_escopo(escopo)  # falha rápido antes de escrever
     hoje = hoje or date.today()
+
+    def _quer(tipo: str) -> bool:
+        return tipos is None or tipo in tipos
+
     # Recarrega coleções (posições, requisitos, disciplinas): o export costuma
     # rodar na mesma sessão em que a materialização acabou de acontecer.
     db.expire_all()
@@ -430,54 +915,69 @@ def exportar_vault(
     }
 
     # 1) Perfil
-    gravar(
-        f"{PASTA_RAIZ}/Perfil.md",
-        "perfil",
-        {"id": "perfil-candidato", "tipo": "perfil", **meta_base},
-        _conteudo_perfil(db),
-        "Perfil do candidato",
-    )
+    if _quer("perfil"):
+        gravar(
+            f"{PASTA_RAIZ}/Perfil.md",
+            "perfil",
+            {"id": "perfil-candidato", "tipo": "perfil", **meta_base},
+            _conteudo_perfil(db),
+            "Perfil do candidato",
+        )
 
     # 2) Editais, cargos, planos e disciplinas
     editais = [(nv, _posicoes_do_edital(db, nv)) for nv in _editais_ultima_versao(db)]
     ocorrencias: dict[str, list[dict]] = {}
+    quer_cargo_tudo = _quer("cargo") or _quer("plano") or _quer("disciplina")
 
     for nv, cargos in editais:
-        gravar(
-            f"{PASTA_RAIZ}/Editais/edital-{nv.chave}.md",
-            "edital",
-            {"id": f"edital-{nv.chave}", "tipo": "edital",
-             "origem": "oficial", "atualizado_em": hoje.isoformat()},
-            _conteudo_edital(nv, cargos),
-            f"Edital {nv.chave}",
-        )
+        if _quer("edital"):
+            gravar(
+                f"{PASTA_RAIZ}/Editais/edital-{nv.chave}.md",
+                "edital",
+                {"id": f"edital-{nv.chave}", "tipo": "edital",
+                 "origem": "oficial", "atualizado_em": hoje.isoformat()},
+                _conteudo_edital(nv, cargos),
+                f"Edital {nv.chave}",
+            )
 
         for pos in cargos:
-            res = mod_comp.avaliar_compatibilidade(db, pos)
+            if not quer_cargo_tudo:
+                continue
             nome_slug = slug(pos.nome)
-            disciplinas = _disciplinas_da_posicao(db, pos)
-
-            plano = mod_plan.gerar_plano_semanal(db, pos, hoje=hoje)
-            plano_rel = f"{PASTA_RAIZ}/Planos/plano-{nv.chave}-{nome_slug}.md"
-            gravar(
-                plano_rel,
-                "plano",
-                {"id": f"plano-{nv.chave}-{nome_slug}", "tipo": "plano",
-                 "origem": "inferido", "atualizado_em": hoje.isoformat()},
-                _conteudo_plano(plano),
-                f"Plano — {pos.nome}",
+            quer_disciplina = _quer("disciplina")
+            disciplinas = (
+                _disciplinas_da_posicao(db, pos)
+                if (_quer("cargo") or quer_disciplina)
+                else []
             )
 
+            if _quer("plano"):
+                plano = mod_plan.gerar_plano_semanal(db, pos, hoje=hoje)
+                plano_rel = f"{PASTA_RAIZ}/Planos/plano-{nv.chave}-{nome_slug}.md"
+                gravar(
+                    plano_rel,
+                    "plano",
+                    {"id": f"plano-{nv.chave}-{nome_slug}", "tipo": "plano",
+                     "origem": "inferido", "atualizado_em": hoje.isoformat()},
+                    _conteudo_plano(plano),
+                    f"Plano — {pos.nome}",
+                )
+
+            if _quer("cargo"):
+                res = mod_comp.avaliar_compatibilidade(db, pos)
+                cargo_rel = f"{PASTA_RAIZ}/Cargos/{nv.chave}/{nome_slug}.md"
+                gravar(
+                    cargo_rel,
+                    "cargo",
+                    {"id": f"cargo-{nv.chave}-{nome_slug}", "tipo": "cargo",
+                     "origem": "oficial", "atualizado_em": hoje.isoformat()},
+                    _conteudo_cargo(nv, pos, disciplinas, res),
+                    pos.nome,
+                )
+
+            if not quer_disciplina:
+                continue
             cargo_rel = f"{PASTA_RAIZ}/Cargos/{nv.chave}/{nome_slug}.md"
-            gravar(
-                cargo_rel,
-                "cargo",
-                {"id": f"cargo-{nv.chave}-{nome_slug}", "tipo": "cargo",
-                 "origem": "oficial", "atualizado_em": hoje.isoformat()},
-                _conteudo_cargo(nv, pos, disciplinas, res),
-                pos.nome,
-            )
-
             for disc in disciplinas:
                 topicos = [
                     {"texto": t.texto, "pagina": t.pagina}
@@ -499,25 +999,105 @@ def exportar_vault(
                 )
 
     # 3) Disciplinas agregadas por nome (grafo multi-edital)
-    for nome in sorted(ocorrencias, key=slug):
-        ocorrencias[nome].sort(key=lambda o: (o["edital"], o["cargo"]))
-        gravar(
-            f"{PASTA_RAIZ}/Disciplinas/{slug(nome)}.md",
-            "disciplina",
-            {"id": f"disciplina-{slug(nome)}", "tipo": "disciplina",
-             "origem": "oficial", "atualizado_em": hoje.isoformat()},
-            _conteudo_disciplina(nome, ocorrencias[nome]),
-            nome,
-        )
+    if _quer("disciplina"):
+        for nome in sorted(ocorrencias, key=slug):
+            ocorrencias[nome].sort(key=lambda o: (o["edital"], o["cargo"]))
+            gravar(
+                f"{PASTA_RAIZ}/Disciplinas/{slug(nome)}.md",
+                "disciplina",
+                {"id": f"disciplina-{slug(nome)}", "tipo": "disciplina",
+                 "origem": "oficial", "atualizado_em": hoje.isoformat()},
+                _conteudo_disciplina(nome, ocorrencias[nome]),
+                nome,
+            )
 
-    # 4) Índice
-    gravar(
-        f"{PASTA_RAIZ}/Indice.md",
-        "indice",
-        {"id": "indice-athenai", "tipo": "indice",
-         "origem": "inferido", "atualizado_em": hoje.isoformat()},
-        _conteudo_indice(editais),
-        "AthenAI — índice",
+    # 4) Fase 2: assuntos, questões, erros e conceitos fracos
+    quer_dados = any(
+        _quer(t)
+        for t in ("assunto", "questao", "erro", "conceito_fraco", "indice")
     )
+    dados = _coletar_dados_fase2(db) if quer_dados else None
+    # O grafo só é construído quando algo vai ler conceitos fracos.
+    fracos = (
+        _conceitos_fracos(db)
+        if any(_quer(t) for t in ("assunto", "conceito_fraco", "indice"))
+        else []
+    )
+
+    if _quer("assunto"):
+        for item in _agrupar_assuntos(dados):
+            disciplina, assunto = item["disciplina"], item["assunto"]
+            origem = (
+                "medido" if (disciplina, assunto) in dados.desempenho else "oficial"
+            )
+            gravar(
+                f"{PASTA_RAIZ}/Assuntos/{slug(disciplina)}/{slug(assunto)}.md",
+                "assunto",
+                {"id": f"assunto-{slug(disciplina)}-{slug(assunto)}",
+                 "tipo": "assunto", "origem": origem,
+                 "atualizado_em": hoje.isoformat()},
+                _conteudo_assunto(item, dados, fracos),
+                f"{assunto} — {disciplina}",
+            )
+
+    if _quer("questao"):
+        for q in dados.questoes:
+            gravar(
+                f"{_link_questao(q)}.md",
+                "questao",
+                {"id": f"questao-{q.id}", "tipo": "questao",
+                 "origem": "oficial", "atualizado_em": hoje.isoformat()},
+                _conteudo_questao(q, dados.tentativas.get(q.id, [])),
+                f"Questão {q.id} — {q.disciplina}/{q.assunto}",
+            )
+
+    if _quer("erro"):
+        for grupo in dados.grupos_erro:
+            causa = grupo["causa"]
+            disciplina = grupo["disciplina"]
+            assunto = grupo["assunto"]
+            origem = (
+                "inferido"
+                if any(
+                    o["erro"].origem_causa == "inferida"
+                    for o in grupo["ocorrencias"]
+                )
+                else "declarado"
+            )
+            gravar(
+                f"{_link_erro(causa, disciplina, assunto)}.md",
+                "erro",
+                {"id": f"erro-{slug(causa)}-{slug(disciplina)}-{slug(assunto)}",
+                 "tipo": "erro", "origem": origem,
+                 "atualizado_em": hoje.isoformat()},
+                _conteudo_erro(grupo),
+                f"Erro: {causa} — {disciplina}/{assunto}",
+            )
+
+    if _quer("conceito_fraco"):
+        for fraco in fracos:
+            disciplina = fraco["disciplina"]
+            assunto = fraco["assunto"]
+            cartoes = _cartoes_do_assunto(db, disciplina, assunto)
+            gravar(
+                f"{_link_conceito_fraco(disciplina, assunto)}.md",
+                "conceito_fraco",
+                {"id": f"conceito-fraco-{slug(disciplina)}-{slug(assunto)}",
+                 "tipo": "conceito_fraco", "origem": "inferido",
+                 "atualizado_em": hoje.isoformat()},
+                _conteudo_conceito_fraco(fraco, cartoes),
+                f"Conceito fraco: {assunto} ({disciplina})",
+            )
+
+    # 5) Índice (reflete o banco inteiro, como os editais)
+    if _quer("indice"):
+        gravar(
+            f"{PASTA_RAIZ}/Indice.md",
+            "indice",
+            {"id": "indice-athenai", "tipo": "indice",
+             "origem": "inferido", "atualizado_em": hoje.isoformat()},
+            _conteudo_indice(editais, dados=dados, fracos=fracos),
+            "AthenAI — índice",
+        )
 
     return resumo
