@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import re
+from pathlib import Path
 
 import pytest
 
@@ -707,3 +708,190 @@ def test_validar_gemini_trata_erro_do_provedor_honestamente(monkeypatch):
 
     assert texto.startswith("chave recusada pelo Gemini:")
     assert "401" in texto
+
+
+# ===== Configuração do cofre Obsidian no banco (Lote A, fase A4) =====
+
+
+def _cfg_banco(gui):
+    """Lê a linha singleton `vault_config` direto do banco temporário da GUI."""
+    from athenai.core.database import get_session
+    from athenai.core.models import VaultConfig
+
+    with get_session() as db:
+        return db.get(VaultConfig, 1)
+
+
+def _falso_cli_exportacao(monkeypatch, m, destino: list):
+    """Substitui o subprocesso do CLI e registra o destino de cada exportação."""
+
+    def fake(args):
+        destino.append(list(args))
+        return {
+            "exit_code": 0,
+            "stdout": "Cofre: x — 0 nota(s): 0 criada(s).",
+            "stderr": "",
+            "success": True,
+        }
+
+    monkeypatch.setattr(m, "run_cli", fake)
+
+
+def test_config_salvar_persiste_cofre_no_banco(gui, tmp_path):
+    """`POST /config/salvar` grava vault_path/auto_sync/intervalo em `vault_config`."""
+    m, cliente = gui
+    cofre = tmp_path / "cofre-obsidian"  # ainda inexistente: pode ser criado depois
+
+    resposta = cliente.post(
+        "/config/salvar",
+        data={
+            "vault_path": str(cofre),
+            "auto_sync": "on",
+            "sync_interval_minutes": "30",
+        },
+    )
+
+    assert resposta.status_code == 200
+    assert "cofre salvo no banco" in resposta.text
+    cfg = _cfg_banco(gui)
+    assert cfg is not None
+    assert Path(cfg.vault_path) == cofre.resolve()  # expandido e normalizado
+    assert cfg.auto_sync is True
+    assert cfg.sync_interval_minutes == 30
+    assert cfg.last_sync_at is None  # última sincronização é da fase A3
+    # salvar só valida: nada é criado no disco só por gravar a configuração
+    assert not cofre.exists()
+
+
+def test_config_salvar_recusa_cofre_vazio_com_mensagem_clara(gui):
+    """Caminho vazio é recusado com motivo claro e nada é persistido."""
+    _, cliente = gui
+
+    resposta = cliente.post("/config/salvar", data={"vault_path": ""})
+
+    assert "caminho do cofre vazio" in resposta.text
+    assert "nada foi salvo" in resposta.text
+    cfg = _cfg_banco(gui)
+    assert cfg is None or not cfg.vault_path
+
+
+def test_config_salvar_recusa_cofre_dentro_do_storage(gui):
+    """O cofre jamais pode apontar para dentro do diretório do banco real."""
+    from athenai.core.config import repo_root
+
+    _, cliente = gui
+    alvo = repo_root() / "storage" / "cofre"
+
+    resposta = cliente.post("/config/salvar", data={"vault_path": str(alvo)})
+
+    assert "não pode ficar dentro de" in resposta.text
+    assert "nada foi salvo" in resposta.text
+    cfg = _cfg_banco(gui)
+    assert cfg is None or not cfg.vault_path
+
+
+def test_config_testar_nao_cria_nada_no_diretorio_informado(gui, tmp_path, monkeypatch):
+    """O teste do cofre roda em diretório temporário; o informado fica intacto."""
+    m, cliente = gui
+    cofre = tmp_path / "cofre-do-usuario"
+    cofre.mkdir()
+    destinos: list = []
+    _falso_cli_exportacao(monkeypatch, m, destinos)
+
+    resposta = cliente.post("/config/testar", data={"vault_path": str(cofre)})
+
+    assert resposta.status_code == 200
+    # 1) o diretório do usuário continua vazio: nada foi criado nele
+    assert list(cofre.iterdir()) == []
+    # 2) nenhuma chamada de exportação apontou para o caminho do usuário
+    assert destinos, "a exportação real deveria ter sido chamada"
+    for args in destinos:
+        assert str(cofre) not in args
+    # 3) a exportação foi para um cofre temporário, já apagado
+    temporario = Path(destinos[0][-1])
+    assert temporario != cofre
+    assert not temporario.exists()
+    assert "caminho válido" in resposta.text
+
+
+def test_config_testar_confirma_que_nada_foi_gravado_no_cofre(gui, tmp_path, monkeypatch):
+    """Resposta diz, sem rodeio, que o cofre real do usuário não foi tocado."""
+    m, cliente = gui
+    cofre = tmp_path / "cofre-real"
+    cofre.mkdir()
+    destinos: list = []
+    _falso_cli_exportacao(monkeypatch, m, destinos)
+
+    resposta = cliente.post("/config/testar", data={"vault_path": str(cofre)})
+
+    corpo = resposta.text.lower()
+    assert "nada foi gravado no seu cofre" in corpo
+    assert "cofre temporário" in resposta.text
+    # como exportar de verdade (decisão do usuário, via CLI)
+    assert f"athenai vault exportar --vault {cofre.resolve()}" in resposta.text
+    assert list(cofre.iterdir()) == []
+
+
+def test_config_pagina_mostra_estado_salvo(gui, tmp_path):
+    """`GET /config` exibe o cofre salvo, auto_sync, intervalo e última sync."""
+    m, cliente = gui
+    m._resumo = lambda: {"erros": []}
+    cofre = tmp_path / "cofre"
+    cliente.post(
+        "/config/salvar",
+        data={"vault_path": str(cofre), "auto_sync": "on", "sync_interval_minutes": "45"},
+    )
+
+    html = cliente.get("/config").text
+
+    assert str(cofre.resolve()) in html  # caminho salvo visível
+    texto = re.sub(r"\s+", " ", html)
+    assert "sincronização automática: ligada" in texto
+    assert "intervalo: 45 min" in texto
+    assert "última sincronização: nunca" in texto
+    # formulário HTMX para salvar os campos (mesmo padrão da página)
+    assert 'hx-post="/config/salvar"' in html
+    assert 'id="cfg-auto-sync"' in html
+    assert 'id="cfg-intervalo"' in html
+
+
+def test_config_salvar_permite_desligar_auto_sync(gui, tmp_path):
+    """Toggle real: checkbox desmarcado não vem no POST e deve desligar."""
+    _, cliente = gui
+    cofre = tmp_path / "cofre"
+    cliente.post(
+        "/config/salvar", data={"vault_path": str(cofre), "auto_sync": "on"}
+    )
+    assert _cfg_banco(gui).auto_sync is True
+
+    # botão "Salvar cofre" sem o checkbox (HTMX omite input desmarcado)
+    cliente.post(
+        "/config/salvar",
+        data={"vault_path": str(cofre), "sync_interval_minutes": "15"},
+    )
+
+    cfg = _cfg_banco(gui)
+    assert cfg.auto_sync is False
+    assert cfg.sync_interval_minutes == 15
+    assert Path(cfg.vault_path) == cofre.resolve()
+
+
+def test_config_salvar_só_com_gemini_nao_mexe_no_cofre(gui, monkeypatch, tmp_path):
+    """POST só com a chave continua salvando só o .env (não regrede o banco)."""
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)  # nunca tocar no .env real
+    monkeypatch.setattr(m, "_validar_gemini", lambda chave: "chave válida")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    cofre = tmp_path / "cofre"
+    cliente.post(
+        "/config/salvar", data={"vault_path": str(cofre), "auto_sync": "on"}
+    )
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "AIzaFake789"})
+
+    assert "chave válida" in resposta.text
+    assert "GEMINI_API_KEY=AIzaFake789" in (tmp_path / ".env").read_text(encoding="utf-8")
+    cfg = _cfg_banco(gui)  # cofre intacto: caminho e toggle preservados
+    assert Path(cfg.vault_path) == cofre.resolve()
+    assert cfg.auto_sync is True
+

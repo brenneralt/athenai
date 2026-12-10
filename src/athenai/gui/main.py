@@ -15,8 +15,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -1688,7 +1690,90 @@ async def trilhas_posicoes_disponiveis_page(request: Request, nome: str, q: str 
 
 @app.get("/config", response_class=HTMLResponse)
 async def config_page(request: Request):
-    return templates.TemplateResponse(request, "config.html", {"r": _resumo()})
+    return templates.TemplateResponse(
+        request,
+        "config.html",
+        {"r": _resumo(), "vault": _vault_estado()},
+    )
+
+
+def _vault_estado() -> dict[str, Any]:
+    """Estado do cofre para a página — **leitura pura** (GET nunca escreve)."""
+    from athenai.core.database import get_session
+    from athenai.vault.config import formatar_ultima_sync, obter_config
+
+    try:
+        with get_session() as db:
+            config = obter_config(db, criar=False)
+    except Exception as exc:  # página nunca pode quebrar por isso
+        return {"erro": f"não consegui ler a configuração do cofre: {exc}"}
+    if config is None:
+        return {"vault_path": "", "auto_sync": False, "intervalo": None,
+                "ultima_sync": "nunca"}
+    return {
+        "vault_path": config.vault_path or "",
+        "auto_sync": bool(config.auto_sync),
+        "intervalo": config.sync_interval_minutes,
+        "ultima_sync": formatar_ultima_sync(config.last_sync_at),
+    }
+
+
+def _resposta_cfg(corpo: str) -> HTMLResponse:
+    """Fragmento HTMX padrão da página de configuração."""
+    return HTMLResponse(content=f'<pre class="saida">{_escape_html(corpo)}</pre>')
+
+
+def _testar_cofre(caminho: str) -> str:
+    """Valida o caminho do usuário SEM escrever nele (auditoria A4, B-rotas).
+
+    Antes esta rota rodava `athenai vault exportar --vault <caminho>` direto —
+    ou seja, exportava para o cofre REAL do usuário só de "testar". Agora:
+    1. valida o caminho informado (não destrutivo, sem tocar no disco);
+    2. roda a exportação **real** num cofre temporário (`mkdtemp`) e apaga;
+    3. diz o que aconteceu e que NADA foi gravado no cofre do usuário.
+
+    Exportar de verdade é decisão do usuário, pelo CLI
+    `athenai vault exportar --vault ...` — esta página nunca faz isso.
+    """
+    from athenai.vault.config import dirs_proibidos, validar_vault_path
+
+    try:
+        alvo = validar_vault_path(caminho, proibidos=dirs_proibidos())
+    except ValueError as erro:
+        return (
+            f"caminho INVÁLIDO: {erro}\n"
+            "nada foi gravado no seu cofre (a validação não escreve em lugar nenhum)"
+        )
+
+    temporario = Path(tempfile.mkdtemp(prefix="athenai-vault-teste-"))
+    try:
+        # prova de escrita + exportação de verdade, só no cofre temporário
+        (temporario / ".athenai-prova-de-escrita").write_text("ok", encoding="utf-8")
+        try:
+            r = run_cli(["vault", "exportar", "--vault", str(temporario)])
+        except Exception as erro:  # subprocesso indisponível: honesto, sem inventar
+            r = {"exit_code": -1, "stdout": "", "stderr": str(erro), "success": False}
+        arquivos = sum(1 for p in temporario.rglob("*") if p.is_file())
+        if r["success"]:
+            escrita = (
+                "escrita funcionou: exportação real concluída no cofre temporário "
+                f"({arquivos} arquivo(s))"
+            )
+        else:
+            escrita = (
+                "o caminho é válido e aceita escrita, mas a exportação falhou: "
+                f"{_texto(r)}"
+            )
+    finally:
+        shutil.rmtree(temporario, ignore_errors=True)
+
+    return (
+        f"caminho válido: {alvo}\n"
+        f"{escrita}\n"
+        f"NADA foi gravado no seu cofre ({alvo}) — o teste roda num cofre "
+        "temporário que foi apagado ao final.\n"
+        f"Para exportar de verdade, use o CLI: athenai vault exportar --vault {alvo}"
+    )
 
 
 @app.post("/config/testar")
@@ -1699,9 +1784,9 @@ async def config_testar(
     gemini_key: str | None = Form(None),
 ):
     results: dict[str, Any] = {}
-    if vault_path:
-        r = run_cli(["vault", "exportar", "--vault", vault_path])
-        results["vault"] = "ok" if r["success"] else _texto(r)
+    if vault_path and vault_path.strip():
+        # Nunca escreve no cofre informado: teste em cofre temporário.
+        results["vault"] = _testar_cofre(vault_path.strip())
     if telegram_token and telegram_chat:
         results["telegram"] = "credenciais fornecidas (envio real requer monitor)"
     if gemini_key and gemini_key.strip():
@@ -1741,35 +1826,143 @@ def _validar_gemini(chave: str) -> str:
     return f"chave válida — gemini-2.5-flash respondeu em {segundos:.1f}s"
 
 
-@app.post("/config/salvar")
-async def config_salvar(gemini_key: str | None = Form(None)):
-    """Salva a chave Gemini no `.env` (fora do Git) e valida com chamada real.
+# valores aceitos para o checkbox `auto_sync` (HTML envia "on")
+_SYNC_LIGADO = {"on", "true", "1", "sim", "yes"}
 
-    Antes esta página só testava e não persistia nada (09/12/2026): o usuário
-    colava a chave, viaa "chave fornecida" e a extração continuava sem chave.
-    Agora: grava no `.env` preservando as demais linhas, aplica no processo
-    (o `run_cli` copia `os.environ`, então a GUI não precisa reiniciar) e
-    testa a chave de verdade.
+
+@app.post("/config/salvar")
+async def config_salvar(request: Request):
+    """Salva a configuração do cofre no banco e a chave Gemini no `.env`.
+
+    Cofre (`vault_config`, id=1): caminho validado sem escrever nele, checkbox
+    de sincronização automática e intervalo — persistidos no banco para a fase
+    A3 (worker) usar. Chave Gemini: mantém o comportamento anterior inalterado
+    (`.env` preservando as demais linhas, aplicada no processo e validada com
+    chamada real ao provedor).
+
+    Campos ausentes não são tocados: um POST só com `gemini_key` continua
+    salvando só a chave, como antes. O formulário é lido da `Request` porque
+    Pydantic/FastAPI convertem `""` em `None` em `str | None` — e aqui importa
+    a diferença entre "campo enviado vazio" (recusar com clareza) e "campo não
+    enviado" (não mexer).
     """
-    chave = (gemini_key or "").strip()
-    if not chave:
-        return HTMLResponse(
-            content=f'<pre class="saida">{_escape_html("nenhuma chave informada")}</pre>'
+    form = await request.form()
+
+    def enviado(nome: str) -> bool:
+        return nome in form
+
+    def texto(nome: str) -> str:
+        valor = form.get(nome)
+        return valor if isinstance(valor, str) else ""
+
+    gemini_enviado = enviado("gemini_key")
+    gemini_key = texto("gemini_key")
+    vault_enviado = enviado("vault_path")
+    vault_path = texto("vault_path")
+    auto_enviado = enviado("auto_sync")
+    auto_sync = texto("auto_sync")
+    intervalo_enviado = enviado("sync_interval_minutes")
+    sync_interval_minutes = texto("sync_interval_minutes")
+
+    linhas: list[str] = []
+
+    # ----- cofre Obsidian: banco, nunca o .env -----
+    tem_cofre = vault_enviado or auto_enviado or intervalo_enviado
+    if tem_cofre:
+        from athenai.core.database import get_session
+        from athenai.vault.config import (
+            dirs_proibidos,
+            formatar_ultima_sync,
+            obter_config,
+            salvar_config,
+            validar_vault_path,
         )
 
-    caminho = repo_root() / ".env"
+        campos: dict[str, Any] = {}
+        if vault_enviado:
+            try:
+                campos["vault_path"] = str(
+                    validar_vault_path(vault_path, proibidos=dirs_proibidos())
+                )
+            except ValueError as erro:
+                return _resposta_cfg(f"cofre recusado: {erro}\nnada foi salvo.")
+
+        # Checkbox desmarcado NÃO vem no formulário (regra do HTMX). Como o
+        # botão "Salvar cofre" envia sempre os três campos, dentro deste bloco
+        # a ausência de `auto_sync` significa desligar — assim o toggle funciona
+        # nos dois sentidos.
+        ligado = auto_enviado and auto_sync.strip().lower() in _SYNC_LIGADO
+        campos["auto_sync"] = ligado
+
+        if intervalo_enviado and sync_interval_minutes.strip():
+            try:
+                intervalo = int(sync_interval_minutes.strip())
+            except ValueError:
+                intervalo = 0
+            if intervalo < 1:
+                return _resposta_cfg(
+                    "intervalo de sincronização inválido: use um número de "
+                    "minutos maior que zero (ex.: 60)\nnada foi salvo."
+                )
+            campos["sync_interval_minutes"] = intervalo
+
+        try:
+            with get_session() as db:
+                atual = obter_config(db, criar=False)
+                caminho_final = campos.get(
+                    "vault_path", atual.vault_path if atual else None
+                )
+                if ligado and not caminho_final:
+                    return _resposta_cfg(
+                        "informe o caminho do cofre antes de ligar a "
+                        "sincronização automática\nnada foi salvo."
+                    )
+                config = salvar_config(db, **campos)
+                caminho = config.vault_path or "não configurado"
+                ultima = formatar_ultima_sync(config.last_sync_at)
+        except ValueError as erro:
+            return _resposta_cfg(f"cofre recusado: {erro}\nnada foi salvo.")
+        except Exception as erro:  # banco indisponível: dizer, não inventar
+            return _resposta_cfg(
+                f"não consegui salvar a configuração do cofre: {erro}\n"
+                "nada foi salvo."
+            )
+
+        linhas.append(f"cofre salvo no banco (vault_config): {caminho}")
+        linhas.append(
+            "sincronização automática: "
+            f"{'ligada' if config.auto_sync else 'desligada'} — "
+            f"intervalo {config.sync_interval_minutes} min"
+        )
+        linhas.append(f"última sincronização: {ultima}")
+
+    # ----- chave Gemini: .env (comportamento original preservado) -----
+    chave = gemini_key.strip()
+    if not chave:
+        if not tem_cofre:
+            return _resposta_cfg("nenhuma chave informada")
+        if gemini_enviado:
+            linhas.append(
+                "GEMINI_API_KEY: nenhuma chave informada (o .env não foi alterado)"
+            )
+        return _resposta_cfg("\n".join(linhas))
+
+    caminho_env = repo_root() / ".env"
     try:
-        salvar_env_var(caminho, "GEMINI_API_KEY", chave)
+        salvar_env_var(caminho_env, "GEMINI_API_KEY", chave)
     except OSError as erro:
-        corpo = f"não consegui gravar {caminho}: {erro}"
-        return HTMLResponse(content=f'<pre class="saida">{_escape_html(corpo)}</pre>')
+        linhas.append(f"não consegui gravar {caminho_env}: {erro}")
+        return _resposta_cfg("\n".join(linhas))
 
     os.environ["GEMINI_API_KEY"] = chave  # processo atual + subprocessos do run_cli
-    corpo = (
-        f"GEMINI_API_KEY salva em {caminho} (permissão 0600, fora do Git)\n"
-        f"validação: {_validar_gemini(chave)}"
+    linhas.append(
+        f"GEMINI_API_KEY salva em {caminho_env} (permissão 0600, fora do Git)"
     )
-    return HTMLResponse(content=f'<pre class="saida">{_escape_html(corpo)}</pre>')
+    try:
+        linhas.append(f"validação: {_validar_gemini(chave)}")
+    except Exception as exc:  # o teste nunca pode derrubar a página
+        linhas.append(f"validação: não foi possível testar a chave: {exc}")
+    return _resposta_cfg("\n".join(linhas))
 
 
 # ===== Professor CRUD (ADR-007) =====
