@@ -16,7 +16,7 @@ Sistema pessoal, local-first e independente de fornecedores de IA que atua como 
 | Fase 4 — Empacotamento, executável standalone, métricas finais, documentação (GEMINI 13, 14.5, 14.6) | ✅ **concluída (29/11/2026)** — executável `dist/athenai` (~40 MB), 7 benchmarks (0.15s total, 3.3 MB RAM), 333 testes + 7 benchmarks |
 | GUI local (FastAPI + HTMX, ADR-005) | ✅ **concluída (30/11/2026)** — 7 páginas, assets 100% locais (sem CDN), JS vanilla acessível, chat do Professor integrado ao Knowledge Engine + Model Gateway, **358 testes totais** |
 
-Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14.
+Detalhes, pendências e medições: [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md). Escopo e ordem das fases: `GEMINI.md`, seção 14. Propostas futuras registradas: [`ROADMAP.md`](ROADMAP.md).
 
 ## Regras do projeto
 
@@ -167,5 +167,6 @@ Alvo: Intel i5-1235U, 8 GB RAM, SSD ~256 GB. Banco em SQLite (WAL + FTS5, ADR-00
 | `GEMINI.md` | Especificação Mestra v4.0 (fonte normativa) |
 | `docs/ARCHITECTURE.md` | Arquitetura, stack e fluxo de dados |
 | `docs/INTEGRACAO_CONCURSANDO.md` | Roadmap de sincronização unidirecional, biblioteca de recursos e limites para ingestão externa |
-| `docs/PROJECT_STATUS.md` | Status da sessão, testes, medições, plano da Fase 1 |
+| `docs/PROJECT_STATUS.md` | Status da sessão, testes, medições e pendências atuais |
+| `ROADMAP.md` | Propostas futuras ainda não implementadas, incluindo o Chefinho integrado |
 | `docs/decisions/` | ADR-001 (orquestração), ADR-002 (SQLite), ADR-003 (questões), ADR-004 (AMI), ADR-005 (UX visual) |

@@ -25,6 +25,7 @@
 - **PENDENTE CONHECIDO (não corrigido):** GUI trilha editar — botão carrega formulário mas **não submete/atualiza** (investigar HTMX swap/target ou handler POST depois; deixado para depois por decisão do usuário).
 - **ADR-010 Etapas 1+2 (Ciclo Adaptativo):** Concluídas (589 testes), **sem commit — aguarda autorização**.
 - **ADR-011 (memória de aprendizagem):** Mantido como **PROPOSTA**, não implementado.
+- **Chefinho (coordenador pessoal integrado):** proposta futura registrada em [`ROADMAP.md`](../ROADMAP.md) em 10/12/2026. Experiência-alvo B: ícone flutuante e conversa dentro do AthenAI; OpenBot como referência técnica, não como aplicativo/dependência. Não implementado; requer especificação, revisão de licença e autorização posterior.
 - **Data de congelamento de funcionalidades:** **20/12/2026** (6 semanas antes da prova de 31/01/2027 — GEMINI 3.4; data provável da prova conforme item 10.1 e Anexo IV do Edital IBGE nº 03/2026, a confirmar pelo usuário).
 - **Teto semanal de horas de desenvolvimento:** **SEM TETO desde 27/11/2026** (decisão do usuário; histórico: 5 h → 10 h ≈30 h → ilimitado) — ver time-box abaixo.
 
