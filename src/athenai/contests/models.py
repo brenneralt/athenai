@@ -31,12 +31,15 @@ from typing import Literal
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -369,6 +372,71 @@ class Topic(Base):
     )
 
     disciplina: Mapped[Discipline] = relationship(back_populates="topicos")
+
+    # Pré-requisitos estruturados (Lote A - Knowledge Graph)
+    # Tabela de associação N:N com metadados (confiança, estado, origem, evidência)
+    pre_requisitos: Mapped[list["TopicPreRequisito"]] = relationship(
+        back_populates="topico",
+        foreign_keys="TopicPreRequisito.topico_id",
+        cascade="all, delete-orphan",
+    )
+    # Reverso: tópicos que têm este como pré-requisito
+    e_pre_requisito_de: Mapped[list["TopicPreRequisito"]] = relationship(
+        back_populates="pre_requisito",
+        foreign_keys="TopicPreRequisito.pre_requisito_id",
+        cascade="all, delete-orphan",
+    )
+
+
+class TopicPreRequisito(Base):
+    """Pré-requisito entre tópicos (Lote A - Knowledge Graph).
+
+    Substitui a heurística alfabética por evidência estruturada.
+    Cada aresta carrega confiança, estado e evidência verificável.
+    """
+
+    __tablename__ = "topic_pre_requisito"
+
+    topico_id: Mapped[int] = mapped_column(
+        ForeignKey("topic.id", ondelete="CASCADE"), nullable=False
+    )
+    pre_requisito_id: Mapped[int] = mapped_column(
+        ForeignKey("topic.id", ondelete="CASCADE"), nullable=False
+    )
+    confianca: Mapped[float] = mapped_column(Float, default=0.8)
+    estado: Mapped[str] = mapped_column(String(20), default="confirmado")  # confirmado, inferido, hipotese
+    origem: Mapped[str] = mapped_column(String(40), default="edital")  # edital, usuario, analise_curricular
+    evidencia: Mapped[str | None] = mapped_column(Text, nullable=True)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    topico: Mapped[Topic] = relationship(
+        back_populates="pre_requisitos", foreign_keys=[topico_id]
+    )
+    pre_requisito: Mapped[Topic] = relationship(
+        back_populates="e_pre_requisito_de", foreign_keys=[pre_requisito_id]
+    )
+
+    __table_args__ = (
+        # Nomeada igual à da migration 0015: sem isso Alembic (produção) e
+        # `create_all` (testes) gerariam schemas distintos.
+        PrimaryKeyConstraint(
+            "topico_id", "pre_requisito_id", name="pk_topic_pre_requisito"
+        ),
+        CheckConstraint("topico_id <> pre_requisito_id",
+                        name="ck_topic_pre_requisito_sem_autorreferencia"),
+        CheckConstraint("confianca >= 0.0 AND confianca <= 1.0",
+                        name="ck_topic_pre_requisito_confianca"),
+        CheckConstraint("estado IN ('confirmado', 'inferido', 'hipotese')",
+                        name="ck_topic_pre_requisito_estado"),
+        CheckConstraint("origem IN ('edital', 'usuario', 'analise_curricular')",
+                        name="ck_topic_pre_requisito_origem"),
+        # Prefixo `topico_id` é coberto pela PK composta; falta o índice da
+        # consulta reversa ("de quem este tópico é pré-requisito?").
+        Index("ix_topic_pre_requisito_pre_requisito_id", "pre_requisito_id"),
+    )
 
 
 class CargoTrack(Base):
