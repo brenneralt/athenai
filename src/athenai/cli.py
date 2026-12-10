@@ -1185,9 +1185,14 @@ def cmd_vault_exportar(
         )
         return 2
 
+    escopo = getattr(args, "escopo", None)
     Sessao = Sessao or _abrir_db()
-    with Sessao() as db:
-        resumo = exportar_vault(db, vault)
+    try:
+        with Sessao() as db:
+            resumo = exportar_vault(db, vault, escopo=escopo)
+    except ValueError as exc:
+        escrever(f"Erro no escopo: {exc}")
+        return 2
 
     escrever(
         f"Cofre: {resumo.vault} — {len(resumo.notas)} nota(s): "
@@ -1198,6 +1203,61 @@ def cmd_vault_exportar(
         if nota.acao != "inalterada":
             escrever(f"  [{nota.acao}] {nota.tipo}: {nota.caminho}")
     escrever("Exportação de mão única: o que você escrever fora das regiões geradas foi preservado.")
+    return 0
+
+
+def cmd_vault_sincronizar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Processa a fila de sincronização (outbox) do cofre Obsidian."""
+    from athenai.vault.sincronizar import sincronizar
+
+    settings = Settings.from_env()
+    vault = Path(args.vault) if getattr(args, "vault", None) else settings.vault_path
+    if vault is None:
+        escrever(
+            "Cofre do Obsidian não configurado: defina ATHENAI_VAULT_PATH "
+            "no .env ou informe --vault."
+        )
+        return 2
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        resumo = sincronizar(
+            db,
+            vault,
+            limite=args.limite,
+            max_tentativas=args.max_tentativas,
+        )
+
+    escrever(
+        f"Sincronização — processados: {resumo['processados']}, "
+        f"falhas: {resumo['falhas']}, "
+        f"pulados (backoff): {resumo['pulados_backoff']}, "
+        f"restantes: {resumo['restantes']}, "
+        f"órfãos recuperados: {resumo['orfaos']}"
+    )
+    if resumo.get("last_sync_at") is not None:
+        escrever(f"Última sincronização bem-sucedida: {resumo['last_sync_at'].isoformat(sep=' ', timespec='seconds')}")
+    else:
+        escrever("Houve falhas — última sincronização bem-sucedida não atualizada.")
+    return 0 if resumo["falhas"] == 0 else 1
+
+
+def cmd_vault_status(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra o estado da fila de sincronização do cofre."""
+    from athenai.vault.sincronizar import resumo_fila
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        resumo = resumo_fila(db)
+
+    escrever("Fila de sincronização (vault_sync_outbox):")
+    for estado in ("pending", "processing", "done", "failed"):
+        escrever(f"  {estado}: {resumo[estado]}")
+    escrever(f"  total: {resumo['total']}")
     return 0
 
 
@@ -1545,10 +1605,30 @@ def main(argv: list[str] | None = None) -> int:
     pos.set_defaults(func=cmd_trilha_posicoes)
 
     # Exportação para o Obsidian (GEMINI 5.7 e 11, tarefa 9)
-    vault = sub.add_parser("vault", help="exportação de mão única para o Obsidian (5.7, tarefa 9)")
+    vault = sub.add_parser("vault", help="exportação e sincronização do cofre Obsidian (5.7, tarefa 9)")
     vault_sub = vault.add_subparsers(dest="subcomando", required=True)
     exp = vault_sub.add_parser("exportar", help="escrever/atualizar notas no cofre (idempotente)")
     exp.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
+    exp.add_argument(
+        "--escopo",
+        nargs="+",
+        default=None,
+        help=(
+            "tipos de nota a exportar (ex.: questoes erros); "
+            "aceita plural (questoes, erros, assuntos, conceitos-fracos, "
+            "materiais, revisoes, simulados, ciclos, historicos) e "
+            "canônico (perfil, edital, cargo, plano, disciplina, indice, "
+            "assunto, questao, erro, conceito_fraco, material, revisao, "
+            "simulado, ciclo, historico); omitir = exportar tudo"
+        ),
+    )
+
+    sync = vault_sub.add_parser("sincronizar", help="processar fila de sincronização (outbox)")
+    sync.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
+    sync.add_argument("--limite", type=int, default=50, help="máx. itens a processar (padrão: 50)")
+    sync.add_argument("--max-tentativas", type=int, default=5, help="teto de tentativas por item (padrão: 5)")
+
+    status = vault_sub.add_parser("status", help="ver estado da fila de sincronização")
 
     # Simulados (Fase 2, GEMINI 10.4)
     sim = sub.add_parser("simulado", help="simulados: gerar, executar, corrigir, relatório (Fase 2)")
@@ -1834,7 +1914,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_disciplinas_listar(args)
 
     if args.comando == "vault":
-        return cmd_vault_exportar(args)
+        if args.subcomando == "exportar":
+            return cmd_vault_exportar(args)
+        if args.subcomando == "sincronizar":
+            return cmd_vault_sincronizar(args)
+        if args.subcomando == "status":
+            return cmd_vault_status(args)
 
     if args.comando == "simulado":
         if args.subcomando == "gerar":
