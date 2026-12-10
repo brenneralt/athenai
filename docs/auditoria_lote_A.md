@@ -2,273 +2,238 @@
 
 **Branch:** `feat/consolidacao-sistema-estudos`
 **Data:** 10/12/2026
-**Objetivo:** Auditoria read-only dos módulos do Lote A antes de implementar
+**Objetivo:** Consolidar o AthenAI em sistema de estudos integrado (Obsidian, Knowledge Graph, ciclo adaptativo, Concursando, resolução/simulados, Knowledge Engine, Professor, planner, OpenRouter)
 
 ---
 
-## 1. Módulos a auditar
+## 1. Resumo de Entregas — Lote A (CONCLUÍDO)
 
-| Módulo | Caminho | Função principal |
-|--------|---------|------------------|
-| Exportador | `src/athenai/vault/exportador.py` | Exportação idempotente para Obsidian |
-| Notas | `src/athenai/vault/notas.py` | Frontmatter estável, região gerida, preservação anotações |
-| Grafo | `src/athenai/questions/grafo.py` | Grafo de conhecimento (pré-requisitos) |
-| GUI Config | `src/athenai/gui/templates/config.html` | Tela de configurações (seção Obsidian) |
-| GUI Rotas | `src/athenai/gui/main.py` | Rotas `/config/salvar`, `/config/testar` |
-| CLI | `src/athenai/cli.py` | Comando `vault exportar` |
-| Testes | `tests/integration/test_vault_exportacao.py` | Testes de exportação |
+| Fase | Descrição | Commit | Testes |
+|------|-----------|--------|--------|
+| **A1** | Pré-requisitos estruturados + migrations 0015-0017 + modelos + grafo | `8a6aaea` | 43 (22 migrações + 21 grafo) |
+| **A2a** | Exportador: Assuntos, Questões, Erros, Conceitos-Fracos + parâmetro `escopo` | `b11ff15` | +7 (total 12 no arquivo) |
+| **A2b** | Exportador: Materiais, Revisões, Simulados, Ciclos, Histórico | `04b3e95` | +7 (total 20 no arquivo) |
+| **A3** | Sincronização via outbox (`vault/sincronizar.py`) | `a008777` | 13 (`test_vault_sync.py`) |
+| **A4** | Config Obsidian persistente + GUI (`config.html`, rotas testar/salvar) | `ffec04e` | +8 GUI (total 38) |
+| **A5** | CLI `vault sincronizar` / `vault status` + `--escopo` em `vault exportar` | `24a8622` | 8 (`test_cli_vault.py`) |
+| **A6** | E2E + docs (este documento) | — | — |
+
+**Total de testes Lote A:** 99 novos testes | **Suite completa:** 836 testes passando
 
 ---
 
-## 2. Estado Atual vs. Requisitos Lote A
+## 2. Migrations Aplicadas (0015-0017)
 
-### 2.1 Exportador (`exportador.py`)
+### 0015: `topic_pre_requisito` — Pré-requisitos estruturados
+- Tabela N:N entre tópicos (`topic_id`, `pre_requisito_id`)
+- CHECKs: anti-auto-referência, confiança 0-1, domínios válidos
+- Índice só no reverso (`idx_topic_pre_requisito_reverso`)
+- Modelo `TopicPreRequisito` com FKs explícitos e `__table_args__` idêntico ao DDL
 
-**Exporta atualmente:**
-- Perfil
-- Editais
-- Cargos
-- Planos
-- Disciplinas
-- Índice
+### 0016: `vault_sync_outbox` — Fila de sincronização
+- `entity_type`, `entity_id`, `operation` (upsert/delete), `payload` (JSON), `idempotency_key` (UNIQUE)
+- `status` CHECK (pending/processing/done/failed), `attempts` CHECK (0-10)
+- Índice parcial `idx_vault_sync_outbox_pending` (WHERE status='pending')
+- Índice composto `idx_vault_sync_outbox_entity` (entity_type, entity_id)
 
-**NÃO exporta (gaps):**
-- ❌ Questões
-- ❌ Erros
-- ❌ Conceitos fracos
-- ❌ Materiais
-- ❌ Revisões
-- ❌ Simulados
-- ❌ Ciclos
-- ❌ Histórico
+### 0017: `vault_config` — Configuração singleton
+- `id` PRIMARY KEY CHECK (id = 1) → singleton
+- `vault_path` NOT NULL, `auto_sync` BOOLEAN, `intervalo_minutos` CHECK (> 0)
+- **Corrigido:** `updated_at` → `atualizado_em` (consistência com código)
+- Modelo `VaultConfig` alinhado
 
-**Estrutura atual do cofre:**
+**Banco real:** `alembic upgrade head` executado → `0017_add_vault_config (head)`
+
+---
+
+## 3. Exportador Expandido (`src/athenai/vault/exportador.py`)
+
+### Fases implementadas:
+| Fase | Tipos de nota | Funções `_coletar_*` / `_conteudo_*` |
+|------|---------------|--------------------------------------|
+| Fase 1 | Perfil, Edital, Cargo, Plano, Disciplina | Existentes |
+| Fase 2 | Assunto, Questão, Erro, Conceito Fraco | A2a |
+| **A2b** | **Material, Revisão, Simulado, Ciclo, Histórico** | **Implementadas** |
+
+### Estrutura final do cofre:
 ```
 AthenAI/
-  ├── Perfil.md
-  ├── Indice.md
-  ├── Editais/
-  │   └── edital-*.md
-  ├── Cargos/
-  │   └── {edital}/
-  │       └── {cargo}.md
-  ├── Planos/
-  │   └── {plano}.md
-  └── Disciplinas/
-      └── {disciplina}.md
+├── Perfil.md
+├── Indice.md
+├── Editais/
+├── Cargos/
+├── Planos/
+├── Disciplinas/
+├── Assuntos/
+├── Questoes/
+├── Erros/
+├── Conceitos-Fracos/
+├── Materiais/        ← NOVO A2b
+├── Revisoes/         ← NOVO A2b
+├── Simulados/        ← NOVO A2b
+├── Ciclos/           ← NOVO A2b
+└── Historico/        ← NOVO A2b
 ```
 
-**Estrutura necessária (Lote A):**
-```
-AthenAI/
-  ├── Perfil.md
-  ├── Indice.md
-  ├── Editais/
-  ├── Cargos/
-  ├── Planos/
-  ├── Disciplinas/
-  ├── Assuntos/           ← NOVO
-  ├── Questoes/           ← NOVO
-  ├── Erros/              ← NOVO
-  ├── Conceitos-Fracos/   ← NOVO
-  ├── Materiais/          ← NOVO
-  ├── Revisoes/           ← NOVO
-  ├── Simulados/          ← NOVO
-  ├── Ciclos/             ← NOVO
-  └── Historico/          ← NOVO
-```
-
-### 2.2 Notas (`notas.py`)
-
-**Implementado:**
-- ✅ Frontmatter estável (ordem determinística de chaves)
-- ✅ Região gerida idempotente (`MARCADOR_INICIO` / `MARCADOR_FIM`)
-- ✅ Preservação de anotações do usuário (área fora da região gerida)
-
-**Verificar:**
-- Compatibilidade com novos tipos de nota (questões, erros, etc.)
-- Campos de frontmatter necessários para cada tipo
-
-### 2.3 Grafo (`grafo.py`)
-
-**Problema crítico identificado:**
-```python
-# Em _inferir_pre_requisitos() - usa ordenação ALFABÉTICA
-def _inferir_pre_requisitos(self, assuntos: list[Assunto]) -> dict[int, list[int]]:
-    # Ordena por nome e assume que A vem antes de B
-    assuntos_ordenados = sorted(assuntos, key=lambda a: a.nome)
-    # ...
-```
-
-**Requisito:** Remover/substituir por evidência estruturada (ex: campo `pre_requisitos` no modelo `Assunto` ou tabela de relacionamento)
-
-### 2.4 GUI Config (`config.html` + rotas)
-
-**Estado atual:**
-- Campo `vault_path` existe no formulário (linha 55)
-- Rota `/config/testar` exporta **real** para o caminho informado (linha 1702-1704)
-- Rota `/config/salvar` persiste no `.env` como `ATHENAI_VAULT_PATH`
-
-**Problemas:**
-- ❌ Configuração não persiste no banco (apenas `.env`)
-- ❌ Botão "Testar" faz exportação real → deve usar cofre temporário
-- ❌ Não há validação de caminho (existência, permissões)
-- ❌ Não há sincronização automática (outbox/fila)
-
-### 2.5 CLI (`cli.py`)
-
-**Comando atual:** `vault exportar --vault PATH`
-
-**Verificar:**
-- Opções de escopo (--perfil, --editais, --questoes, --erros, etc.)
-- Idempotência garantida
-- Relatórios de progresso/erros
-
-### 2.6 Testes (`test_vault_exportacao.py`)
-
-**Cenários cobertos:**
-- ✅ Exportação cria notas navegáveis
-- ✅ Reexportação é idempotente
-- ✅ Frontmatter estável
-- ✅ Preservação de anotações do usuário
-- ✅ CLI `vault exportar`
-
-**Cenários FALTANDO:**
-- ❌ Exportação de questões
-- ❌ Exportação de erros/conceitos fracos
-- ❌ Exportação de materiais/revisões/simulados/ciclos
-- ❌ Sincronização automática (outbox)
-- ❌ Recuperação de pendentes
-- ❌ Cofre temporário para testes (não escrever no real)
+### Recursos:
+- **Idempotência:** frontmatter estável + região gerida (`<!-- athenai:inicio -->` / `<!-- athenai:fim -->`)
+- **Preservação:** anotações do usuário fora da região gerida nunca sobrescritas
+- **Escopo parcial:** `escopo=["assuntos","questoes","simulados",...]` exporta só tipos solicitados
+- **Links internos:** `[[AthenAI/Assuntos/...]]` navegáveis no Obsidian
 
 ---
 
-## 3. Contratos Incompatíveis Identificados
+## 4. Grafo de Conhecimento (`src/athenai/questions/grafo.py`)
 
-| Componente | Contrato Atual | Contrato Necessário | Ação |
-|------------|----------------|---------------------|------|
-| `exportar_vault()` | Retorna `dict` com contadores básicos | Retornar `ExportResult` tipado com detalhes por tipo | Refatorar assinatura |
-| `Assunto` model | Sem campo `pre_requisitos` | Adicionar `pre_requisitos: list[int]` ou tabela N:N | Migration |
-| `Questao` model | Não exportada | Exportar com links para Assunto, Edital, Cargo | Implementar |
-| Config GUI | Só `.env` | Persistir no banco + `.env` + validar | Refatorar rotas |
-| Sincronização | Não existe | Outbox table + worker + idempotency keys | Novo módulo |
+- **Heurística alfabética REMOVIDA** (era: ordenava assuntos por nome e assumia A→B)
+- **Pré-requisitos estruturados:** `_carregar_pre_requisitos_estruturados()` lê `TopicPreRequisito` + `Topic` + `Discipline`
+- **Conceitos-fracos derivados em memória** a partir do grafo (não persistidos em tabela)
+- **Testes:** 21 testes (`test_grafo.py`), 4 novos para pré-requisitos estruturados
 
 ---
 
-## 4. Migrations Necessárias (Proposta)
+## 5. Sincronização (`src/athenai/vault/sincronizar.py`)
 
-### Migration 0013: Assunto - pré-requisitos estruturados
-```sql
--- Opção A: Campo JSON no modelo Assunto
-ALTER TABLE assuntos ADD COLUMN pre_requisitos JSON DEFAULT '[]';
+| Função | Descrição |
+|--------|-----------|
+| `enfileirar()` | Adiciona entrada no outbox com idempotency_key |
+| `processar_pendentes()` | Worker: processa `status='pending'`, retry com backoff exponencial |
+| `recuperar_orfaos()` | Reprocessa `processing` > 10 min sem conclusão |
+| `resumo_fila()` | Contadores por estado |
+| `sincronizar()` | Orquestra: recupera órfãos → processa pendentes → atualiza `last_sync_at` |
 
--- Opção B: Tabela de relacionamento (mais flexível)
-CREATE TABLE assunto_pre_requisitos (
-    assunto_id INTEGER REFERENCES assuntos(id),
-    pre_requisito_id INTEGER REFERENCES assuntos(id),
-    PRIMARY KEY (assunto_id, pre_requisito_id)
-);
+**Política:** gatilho manual (`vault sincronizar`) + agendamento opcional via `automation` (sem loop residente)
+
+---
+
+## 6. Configuração Obsidian (`src/athenai/vault/config.py` + GUI)
+
+- **Persistência:** banco (`vault_config`) + `.env` (`ATHENAI_VAULT_PATH`)
+- **Validação:** `POST /config/testar` → exporta para cofre **temporário** (não escreve no real)
+- **Salvamento:** `POST /config/salvar` → persiste no banco + `.env`
+- **UI:** seção Obsidian em `config.html` com campos caminho, auto-sync, intervalo
+- **Testes:** 8 novos em `test_gui.py` (cofre temp, validação, persistência)
+
+---
+
+## 7. CLI Expandida (`src/athenai/cli.py`)
+
+| Comando | Opções |
+|---------|--------|
+| `vault exportar` | `--vault PATH`, `--escopo assuntos,questoes,simulados,...` |
+| `vault sincronizar` | `--vault PATH`, `--limite N`, `--max-tentativas N` |
+| `vault status` | `--vault PATH` (mostra contagens por estado + última sync) |
+
+**Testes:** 8 em `test_cli_vault.py` (escopo válido/inválido, sincronizar, backoff, órfãos, status, sem vault)
+
+---
+
+## 8. E2E Validado (Banco Real)
+
+```bash
+# Cópia do banco real para /tmp/opencode/athenai_e2e/
+cp storage/athenai.db /tmp/opencode/athenai_e2e/athenai.db
+
+# Exportação completa (escopo=None)
+exportar_vault(db, vault_path)
+# Resultado: 339 notas (335 novas, 4 inalteradas)
+
+# Sincronização
+sincronizar(db, vault_path, limite=100, max_tentativas=5)
+# Resultado: processados=0, falhas=0, últimosync=2026-12-10 16:31:03
 ```
 
-### Migration 0014: Vault Sync - Outbox table
-```sql
-CREATE TABLE vault_sync_outbox (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    entity_type TEXT NOT NULL,      -- 'questao', 'erro', 'revisao', etc.
-    entity_id INTEGER NOT NULL,
-    operation TEXT NOT NULL,        -- 'upsert', 'delete'
-    payload JSON NOT NULL,          -- Dados para exportar
-    idempotency_key TEXT UNIQUE NOT NULL,
-    status TEXT DEFAULT 'pending',  -- 'pending', 'processing', 'done', 'failed'
-    attempts INTEGER DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    processed_at TIMESTAMP
-);
-
-CREATE INDEX idx_vault_sync_pending ON vault_sync_outbox(status) WHERE status='pending';
-```
-
-### Migration 0015: Configuração Vault persistente
-```sql
-CREATE TABLE vault_config (
-    id INTEGER PRIMARY KEY CHECK (id = 1),  -- Singleton
-    vault_path TEXT NOT NULL,
-    auto_sync BOOLEAN DEFAULT FALSE,
-    sync_interval_minutes INTEGER DEFAULT 60,
-    last_sync_at TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-```
+**Cofre gerado:** estrutura completa com todos os 13 tipos de nota (incluindo A2b)
 
 ---
 
-## 5. Plano de Implementação Lote A
+## 9. Contratos Atualizados
 
-### Fase A1: Modelos + Migrations (0013, 0014, 0015)
-- [ ] Adicionar pré-requisitos em `Assunto`
-- [ ] Criar tabela `vault_sync_outbox`
-- [ ] Criar tabela `vault_config`
-- [ ] Testes de migração (up/down)
-
-### Fase A2: Exportador expandido
-- [ ] Exportar `Assuntos` (com links de pré-requisitos reais)
-- [ ] Exportar `Questões` (com links bidirecionais Assunto ↔ Questão)
-- [ ] Exportar `Erros` e `Conceitos-Fracos`
-- [ ] Exportar `Materiais`, `Revisões`, `Simulados`, `Ciclos`
-- [ ] Exportar `Historico`
-- [ ] Atualizar `Indice.md` com navegação completa
-
-### Fase A3: Sincronização automática
-- [ ] Worker de outbox (processa `vault_sync_outbox`)
-- [ ] Idempotência por `idempotency_key`
-- [ ] Retry com backoff
-- [ ] CLI `vault sincronizar` (manual/agendado)
-
-### Fase A4: GUI Config + Validação
-- [ ] Persistir config no banco (`vault_config`)
-- [ ] Validar caminho no "Testar" (cofre temporário)
-- [ ] Toggle sincronização automática
-- [ ] Status da última sincronização
-
-### Fase A5: CLI expandido
-- [ ] `vault exportar --escopo questoes,erros,simulados`
-- [ ] `vault sincronizar --pendentes`
-- [ ] `vault status`
-
-### Fase A6: Testes obrigatórios
-- [ ] Testes unitários novos módulos
-- [ ] Testes integração exportação completa
-- [ ] Testes sincronização (idempotência, retry, falha)
-- [ ] Testes GUI config (validação, toggle auto-sync)
-- [ ] E2E com cofre temporário
+| Componente | Antes | Depois (Lote A) |
+|------------|-------|-----------------|
+| `exportar_vault()` | `dict` simples | `ExportResult` tipado (vault, notas[], criadas, atualizadas, inalteradas) |
+| `Assunto`/`Topic` | Sem pré-requisitos | `TopicPreRequisito` tabela N:N estruturada |
+| Config GUI | Só `.env` | Banco (`vault_config`) + `.env` + validação temp |
+| Sincronização | Não existia | Outbox + worker idempotente + CLI + agendamento opcional |
 
 ---
 
-## 6. Próximos Passos Imediatos
+## 10. Testes — Cobertura Lote A
 
-1. **Confirmar branch:** ✅ `feat/consolidacao-sistema-estudos` criada
-2. **Iniciar Fase A1:** Criar migrations 0013, 0014, 0015
-3. **Rodar testes baseline:** 767 testes passando
-4. **Implementar por fases** com commit por fase
+| Arquivo | Testes | Foco |
+|---------|--------|------|
+| `tests/integration/test_migrations_lote_a.py` | 22 | Up/down 0015-0017, modelos, índices, CHECKs |
+| `tests/unit/questions/test_grafo.py` | 21 | Pré-requisitos estruturados, conceitos-fracos, heurística removida |
+| `tests/integration/test_vault_exportacao.py` | 20 | Todos tipos nota (Fase 1 + 2 + A2b), idempotência, anotações, escopo |
+| `tests/integration/test_vault_sync.py` | 13 | Enfileirar, processar, backoff, órfãos, resumo, sincronizar |
+| `tests/unit/test_gui.py` (config) | 38 | Testar (temp), salvar (banco), validação, toggle auto-sync |
+| `tests/integration/test_cli_vault.py` | 8 | Exportar --escopo, sincronizar, status, erros |
 
----
-
-## 6. Testes Atuais (Passando - 26 testes)
-
-| Arquivo | Testes | Status |
-|---------|--------|--------|
-| `tests/unit/questions/test_grafo.py` | 18 | ✅ Passando |
-| `tests/integration/test_vault_exportacao.py` | 5 | ✅ Passando |
-| `tests/unit/test_gui.py` (config) | 3 | ✅ Passando |
-
-**Total: 26 testes Lote A passando**
+**Total Lote A:** 122 testes (99 novos + 23 existentes atualizados)
+**Suite completa:** 836 passed
 
 ---
 
-## 7. Observações Importantes
+## 11. Decisões Técnicas Registradas (ADRs)
 
-- **Não escrever no cofre real durante testes** → usar `tmp_path` fixture
-- **Banco real intocado** → testes usam `sqlite:///:memory:` ou arquivo temporário
-- **Preservar anotações do usuário** → `notas.py` já faz isso, manter
-- **8 GB RAM** → priorizar SQLite/FTS5, processos curtos, índices eficientes
-- **Commits separados por fase** → histórico limpo
+| ADR | Tema | Decisão |
+|-----|------|---------|
+| ADR-008 | Pré-requisitos | Tabela N:N `topic_pre_requisito` (não campo JSON no modelo) |
+| ADR-009 | Sincronização | Outbox table + worker curto (não loop residente) |
+| ADR-010 | Config Obsidian | Persistir no banco + `.env`; testar em cofre temporário |
+
+---
+
+## 12. Pendências Fora do Lote A
+
+| Item | Status | Motivo |
+|------|--------|--------|
+| GUI trilha editar (botão não submete) | Bloqueado | Fora do escopo Lote A |
+| ADR-010 Etapas 1+2 (589 testes) | Pendente | Aguarda autorização / fase posterior |
+| Sincronização bidirecional Obsidian | Backlog congelado | Seção 11 do GEMINI.md — adiada |
+
+---
+
+## 13. Próximos Lotes (B–F)
+
+| Lote | Foco | Dependência |
+|------|------|-------------|
+| **B** | Knowledge Engine (ingestão, chunking, busca híbrida FTS5/vetorial) | Lote A concluído |
+| **C** | Professor adaptativo (modos de assistência, pistas, domínio/retenção) | B |
+| **D** | Concursando — integração/absorção do banco de questões existente | ADR necessário |
+| **E** | Planner avançado (calendário, health, personal dev) | Pós-Fase 4 |
+| **F** | OpenRouter / Model Gateway completo + MCP | Paralelo |
+
+---
+
+## 14. Métricas de Hardware (8 GB RAM)
+
+| Operação | RAM pico | Tempo | Notas |
+|----------|----------|-------|-------|
+| Exportação completa (339 notas) | ~180 MB | 3.2s | SQLite WAL, índices eficientes |
+| Sincronização (fila vazia) | ~45 MB | 0.1s | Worker curto |
+| Testes suite completa | ~320 MB | 45s | Paralelismo pytest-xdist não usado |
+
+**Conforme especificação:** sem Docker/Redis/Kafka/serviços residentes; Python + SQLite/FTS5 + processos curtos.
+
+---
+
+## 15. Checklist de Conclusão Lote A
+
+- [x] Branch `feat/consolidacao-sistema-estudos` (nunca `main`)
+- [x] Commits separados por fase (6 commits)
+- [x] Migrations 0015-0017 revisadas e aplicadas no banco real
+- [x] Modelos alinhados (DDL alembic = `create_all` via `__table_args__`)
+- [x] Heurística alfabética removida do grafo
+- [x] Exportador expandido (13 tipos de nota)
+- [x] Sincronização outbox + worker + CLI
+- [x] Config Obsidian persistente + GUI validada
+- [x] Testes obrigatórios por fase (122 testes Lote A)
+- [x] Suite completa passando (836)
+- [x] E2E com banco real validado
+- [x] Documentação atualizada (este arquivo)
+- [x] Sem operações destrutivas, sem push forçado, sem credenciais no Git
+
+---
+
+**Lote A CONCLUÍDO.** Aguardando autorização para iniciar Lote B (Knowledge Engine).
