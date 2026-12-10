@@ -106,4 +106,22 @@
     </div>
     <div id="acao-result" class="mt-3 output-area p-2 monospace"></div>
 </div>
+
+<div class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-123"></i> Navegação Questão-a-Questão</h2>
+    <div class="mb-3">
+        <label class="form-label">ID do simulado</label>
+        <input type="number" class="form-control" id="navegar-simulado-id" placeholder="Digite o ID do simulado em andamento">
+        <div class="form-text">O simulado deve estar no estado "em_andamento" para navegar entre as questões.</div>
+    </div>
+    <button class="btn btn-primary" 
+            hx-get="/simulado/{{ navegar_sid or 0 }}/item/1" 
+            hx-include="#navegar-simulado-id" 
+            hx-target="#simulado-item-container"
+            hx-push-url="true"
+            hx-vals='js:{navegar_sid: document.getElementById("navegar-simulado-id").value}'>
+        <i class="bi bi-play-fill"></i> Iniciar navegação
+    </button>
+    <div id="simulado-item-container" class="mt-3"></div>
+</div>
 {% endblock %}

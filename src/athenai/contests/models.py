@@ -366,6 +366,11 @@ class Topic(Base):
     texto: Mapped[str] = mapped_column(Text)
     pagina: Mapped[int | None] = mapped_column(Integer, nullable=True)
     estado_pedagogico: Mapped[str] = mapped_column(String(30), default="novo")  # EstadoPedagogico
+    # Etapa 3 (ADR-010): domínio, retenção, transferência, prioridade por evidência
+    dominio: Mapped[float | None] = mapped_column(Float, nullable=True)
+    retencao: Mapped[float | None] = mapped_column(Float, nullable=True)
+    transferencia: Mapped[float | None] = mapped_column(Float, nullable=True)
+    prioridade_evidencia: Mapped[float | None] = mapped_column(Float, nullable=True)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow

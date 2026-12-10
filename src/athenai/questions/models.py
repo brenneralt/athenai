@@ -98,6 +98,7 @@ class Question(Base):
     # Conteúdo
     enunciado: Mapped[str] = mapped_column(Text)
     gabarito: Mapped[str] = mapped_column(String(10))  # A, B, C, D, E
+    alternativas: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"A": "texto", "B": "texto"}
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)  # lei, imagem, tabela
 
     # Metadados
@@ -487,6 +488,10 @@ class StudyBlock(Base):
         cascade="all, delete-orphan",
         order_by="StudySession.inicio",
         foreign_keys="StudySession.block_id",
+    )
+    # Relationship to Topic (FK with SET NULL - Topic is in contests.models)
+    topico: Mapped["Topic"] = relationship(
+        foreign_keys=[topico_id],
     )
 
 

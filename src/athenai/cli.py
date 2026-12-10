@@ -1162,6 +1162,171 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 _imprimir_ciclo(db, args, escrever, msg)
                 return 0
 
+            # Etapa 3: Domínio, Priorização, Ajuste
+            if sub == "dominio":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                if args.topico is not None:
+                    topico_id = args.topico
+                    dominio = mod_ciclo.calcular_dominio_topico(db, topico_id)
+                    if args.atualizar:
+                        dominio = mod_ciclo.atualizar_dominio_topico(db, topico_id)
+                    
+                    if args.json:
+                        import json
+                        escrever(json.dumps({"topico_id": topico_id, "dominio": dominio}, ensure_ascii=False))
+                    else:
+                        if dominio is None:
+                            escrever(f"Tópico {topico_id}: sem evidência suficiente para calcular domínio")
+                        else:
+                            escrever(f"Tópico {topico_id}: domínio = {dominio:.3f}")
+                            if args.atualizar:
+                                escrever("  → persistido no tópico")
+                else:
+                    # Todos os tópicos do ciclo
+                    resultado = mod_ciclo.atualizar_dominio_todos_topicos(db, plano)
+                    if args.json:
+                        import json
+                        escrever(json.dumps({str(k): v for k, v in resultado.items()}, ensure_ascii=False))
+                    else:
+                        for topico_id, dominio in resultado.items():
+                            if dominio is None:
+                                escrever(f"  Tópico {topico_id}: sem evidência")
+                            else:
+                                escrever(f"  Tópico {topico_id}: domínio = {dominio:.3f}")
+                db.commit()
+                return 0
+
+            if sub == "prioridade":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                if args.topico is not None:
+                    # Calcular para um tópico específico
+                    # Precisa obter disciplina e peso
+                    from athenai.questions.models import Topic
+                    topico = db.get(Topic, args.topico)
+                    if topico is None:
+                        escrever(f"Tópico {args.topico} não encontrado.")
+                        return 2
+                    
+                    # Buscar peso da disciplina no plano
+                    peso = 1.0
+                    for disc in plano.position.disciplinas:
+                        if disc.nome == topico.disciplina.nome:
+                            peso = disc.peso or 1.0
+                            break
+                    
+                    prioridade = mod_ciclo.calcular_prioridade_evidencia(db, plano, args.topico, topico.disciplina.nome, peso)
+                    
+                    if args.json:
+                        import json
+                        escrever(json.dumps({"topico_id": args.topico, "prioridade_evidencia": prioridade}, ensure_ascii=False))
+                    else:
+                        if prioridade is None:
+                            escrever(f"Tópico {args.topico}: sem domínio calculado — prioridade não disponível")
+                        else:
+                            escrever(f"Tópico {args.topico}: prioridade_evidencia = {prioridade:.4f}")
+                else:
+                    # Todos os tópicos do ciclo
+                    resultado = mod_ciclo.recalcular_prioridades_evidencia(db, plano)
+                    if args.json:
+                        import json
+                        escrever(json.dumps({str(k): v for k, v in resultado.items()}, ensure_ascii=False))
+                    else:
+                        # Ordenar por prioridade decrescente
+                        ordenados = sorted(
+                            [(k, v) for k, v in resultado.items() if v is not None],
+                            key=lambda x: x[1],
+                            reverse=True
+                        )
+                        for topico_id, prioridade in ordenados:
+                            topico = db.get(Topic, topico_id)
+                            nome = topico.texto if topico else f"id:{topico_id}"
+                            escrever(f"  {nome} (tópico {topico_id}): {prioridade:.4f}")
+                        sem_prioridade = [k for k, v in resultado.items() if v is None]
+                        if sem_prioridade:
+                            escrever(f"  {len(sem_prioridade)} tópico(s) sem domínio calculado")
+                db.commit()
+                return 0
+
+            if sub == "ajuste":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                ajuste = mod_ciclo.ajustar_plano_desempenho_real(db, plano)
+                
+                if args.json:
+                    import json
+                    escrever(json.dumps(ajuste, ensure_ascii=False, default=str))
+                else:
+                    escrever("=== Ajuste de Plano (Desempenho Real) ===")
+                    if ajuste["ritmo_real"] is not None:
+                        escrever(f"Ritmo real: {ajuste['ritmo_real']:.1%}")
+                    else:
+                        escrever("Ritmo real: —")
+                    
+                    if ajuste["dominio_medio"] is not None:
+                        escrever(f"Domínio médio tópicos estudados: {ajuste['dominio_medio']:.3f}")
+                    else:
+                        escrever("Domínio médio: —")
+                    
+                    escrever(f"Dias restantes até a prova: {ajuste['dias_restantes']}")
+                    escrever(f"Dias necessários (projetados): {ajuste['dias_necessarios_projetados']:.1f}")
+                    escrever(f"Horas restantes (planejado): {plano.horas_liquidas_total - sum(b.duracao_realizada_min for b in plano.sequencia if b.estado == 'concluido')/60:.1f}")
+                    escrever(f"Horas necessárias (projetadas): {ajuste['horas_restantes_projetadas']:.1f}")
+                    
+                    if ajuste["alerta"]:
+                        escrever(f"\n⚠ ALERTA: {ajuste['alerta']}")
+                    else:
+                        escrever("\n✓ Ritmo dentro do esperado")
+                return 0
+
+            if sub == "proximo-evidencia":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                bloco = mod_ciclo.recomendar_proximo_bloco_evidencia(db, plano)
+                
+                if args.json:
+                    import json
+                    if bloco:
+                        escrever(json.dumps({
+                            "bloco_id": bloco.id,
+                            "ordem": bloco.ordem,
+                            "disciplina": bloco.disciplina_nome,
+                            "topico": bloco.topico_texto,
+                            "tipo": bloco.tipo,
+                            "duracao_min": bloco.duracao_planejada_min,
+                            "estado": bloco.estado,
+                            "topico_dominio": bloco.topico.dominio if bloco.topico else None,
+                            "topico_prioridade": bloco.topico.prioridade_evidencia if bloco.topico else None,
+                        }, ensure_ascii=False))
+                    else:
+                        escrever(json.dumps({"bloco": None}, ensure_ascii=False))
+                else:
+                    if bloco:
+                        escrever(f"Próximo bloco (por evidência):")
+                        escrever(f"  #{bloco.ordem} — {bloco.disciplina_nome} — {bloco.topico_texto or '(sem tópico)'}")
+                        escrever(f"  Tipo: {bloco.tipo} | {bloco.duracao_planejada_min} min | Estado: {bloco.estado}")
+                        if bloco.topico:
+                            if bloco.topico.dominio is not None:
+                                escrever(f"  Domínio do tópico: {bloco.topico.dominio:.3f}")
+                            if bloco.topico.prioridade_evidencia is not None:
+                                escrever(f"  Prioridade evidência: {bloco.topico.prioridade_evidencia:.4f}")
+                    else:
+                        escrever("Nenhum bloco em aberto no ciclo.")
+                return 0
+
         except mod_ciclo.ErroCiclo as erro:
             escrever(f"Erro: {erro}")
             return 2
@@ -1549,6 +1714,30 @@ def main(argv: list[str] | None = None) -> int:
         "revisoes", help="inclui revisões SM-2 vencidas como atividades do ciclo (Etapa 2)"
     )
     c_revisoes.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    # Etapa 3: Domínio, Retenção, Transferência, Priorização, Ajuste
+    c_dominio = sub_ciclo.add_parser(
+        "dominio", help="calcular e mostrar domínio dos tópicos (Etapa 3)"
+    )
+    c_dominio.add_argument("--topico", type=int, default=None, help="ID do tópico específico (padrão: todos do ciclo)")
+    c_dominio.add_argument("--atualizar", action="store_true", help="persistir o domínio calculado no tópico")
+    c_dominio.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_prioridade = sub_ciclo.add_parser(
+        "prioridade", help="calcular e mostrar prioridade por evidência (Etapa 3)"
+    )
+    c_prioridade.add_argument("--topico", type=int, default=None, help="ID do tópico específico (padrão: todos do ciclo)")
+    c_prioridade.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_ajuste = sub_ciclo.add_parser(
+        "ajuste", help="mostrar ajuste de plano baseado em desempenho real (Etapa 3)"
+    )
+    c_ajuste.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_proximo_evidencia = sub_ciclo.add_parser(
+        "proximo-evidencia", help="próximo bloco recomendado considerando prioridade por evidência (Etapa 3)"
+    )
+    c_proximo_evidencia.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     # Biblioteca de editais históricos (para comparação)
     sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")

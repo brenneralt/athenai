@@ -444,6 +444,17 @@ def obter_simulado(db: Session, simulado_id: int) -> Simulado | None:
     return db.get(Simulado, simulado_id)
 
 
+def obter_item_simulado(db: Session, simulado_id: int, ordem: int):
+    """Obtém um item específico do simulado pela ordem (1-based)."""
+    from sqlalchemy import select
+    return db.execute(
+        select(SimuladoItem).where(
+            SimuladoItem.simulado_id == simulado_id,
+            SimuladoItem.ordem == ordem
+        )
+    ).scalar_one_or_none()
+
+
 def arquivar_simulado(db: Session, simulado_id: int, *, desarquivar: bool = False) -> Simulado:
     """Arquiva ou desarquiva um simulado.
 
