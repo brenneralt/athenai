@@ -2520,6 +2520,145 @@ def cmd_questoes_grafo(
     return 0
 
 
+# --- Professor: fontes reais do Knowledge Engine (GEMINI 10.4, 4.7) ---
+#
+# Correção de bug: o modo `aula` chamava `gerar_aula_estruturada` SEM
+# `buscar_fn`, e `_encontrar_fontes_para_assunto` devolvia `[]` — a aula
+# saía sempre sem fontes, silenciosamente. Aqui o CLI monta a busca real
+# (FTS5 do Knowledge Engine, escopada ao edital) e a passa para as funções
+# de ensino que aceitam busca.
+
+
+class _FonteProfessor:
+    """Fonte adaptada do `SearchResult` do Knowledge Engine.
+
+    `questions.teaching.professor` lê `.documento`, `.pagina` e `.trecho`;
+    `knowledge.search.search_chunks` devolve `document_filename`,
+    `page_start`/`page_end` e `text_clean`. Este adaptador é o contrato
+    entre os dois mundos (GEMINI 4.3: acoplamento explícito e testável).
+    """
+
+    __slots__ = ("documento", "pagina", "trecho")
+
+    def __init__(self, documento: str, pagina: str, trecho: str) -> None:
+        self.documento = documento
+        self.pagina = pagina
+        self.trecho = trecho
+
+
+def _ids_documentos_do_edital(db, edital_chave: str | None) -> list[int] | None:
+    """Escopo de documentos por edital para a busca do Professor.
+
+    - edital encontrado: documentos daquele edital (qualquer versão — edital
+      retificado cria nova versão) MAIS o material sem edital vinculado
+      (`notice_version_id` nulo, ex.: apostila/lei genérica). Documentos de
+      OUTROS editais nunca entram;
+    - edital não encontrado no banco: `None` = busca global, o mesmo
+      comportamento do chat do Professor (não se finge um escopo que não
+      existe no banco).
+    """
+    from sqlalchemy import or_, select
+
+    from athenai.knowledge.models import Document
+
+    if not edital_chave:
+        return None
+
+    versoes = list(
+        db.execute(
+            select(NoticeVersion.id).where(NoticeVersion.chave == edital_chave)
+        ).scalars()
+    )
+    if not versoes:
+        return None
+
+    return list(
+        db.execute(
+            select(Document.id).where(
+                or_(
+                    Document.notice_version_id.in_(versoes),
+                    Document.notice_version_id.is_(None),
+                )
+            )
+        ).scalars()
+    )
+
+
+def _buscar_fontes_professor(
+    db, edital_chave: str | None, disciplina: str, assunto: str, limite: int = 3
+) -> list:
+    """Busca REAL no Knowledge Engine (FTS5) para o Professor.
+
+    Usa a mesma função canônica do chat do Professor
+    (`athenai.knowledge.search.search_chunks`), com a mesma cascata de
+    recall (consulta natural → consulta relaxada em OR), mantendo o escopo
+    do edital. Devolve objetos com `.documento`, `.pagina` e `.trecho`,
+    que é o que `questions.teaching.professor` consome.
+    """
+    from athenai.knowledge import search as busca_knowledge
+
+    consulta = " ".join(
+        t for t in (disciplina or "", assunto or "") if t and t.strip()
+    ).strip()
+    if not consulta:
+        return []
+
+    document_ids = _ids_documentos_do_edital(db, edital_chave)
+
+    try:
+        resultados = busca_knowledge.search_chunks(
+            db, consulta, document_ids=document_ids, limit=max(1, limite)
+        )
+        if not resultados:
+            # Mesma cascata do chat: consulta relaxada (OR) melhora o recall de
+            # pergunta natural; o escopo (document_ids) continua o mesmo.
+            alternativa = busca_knowledge.consulta_relaxada(consulta)
+            if alternativa:
+                resultados = busca_knowledge.search_chunks(
+                    db, alternativa, document_ids=document_ids, limit=max(1, limite)
+                )
+    except Exception as erro:  # ex.: banco sem tabela FTS5 (falha de infra)
+        # Motivo nos logs (GEMINI 6.4); o Professor avisa o usuário de que NÃO
+        # conseguiu consultar o acervo (GEMINI 4.7) — nunca finge "sem fonte".
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "busca do Professor falhou (etapa: busca FTS5): %s", erro
+        )
+        return []
+
+    fontes: list[_FonteProfessor] = []
+    for r in resultados:
+        pagina = (
+            str(r.page_start)
+            if r.page_start == r.page_end
+            else f"{r.page_start}-{r.page_end}"
+        )
+        fontes.append(
+            _FonteProfessor(
+                documento=r.document_filename,
+                pagina=pagina,
+                # `text_clean` sem as marcações <mark> do snippet.
+                trecho=r.text_clean or r.snippet or "",
+            )
+        )
+    return fontes
+
+
+def _buscar_fn_professor(db):
+    """Devolve `buscar_fn(edital_chave, disciplina, assunto, limite)`.
+
+    Assinatura exigida por `questions.teaching.professor` (injeção de
+    dependência): o primeiro argumento é a chave do edital vinda do
+    `ProfessorContext` (no CLI, `args.edital`).
+    """
+
+    def buscar_fn(edital_chave, disciplina, assunto, limite):
+        return _buscar_fontes_professor(db, edital_chave, disciplina, assunto, limite)
+
+    return buscar_fn
+
+
 def cmd_questoes_professor(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -2542,9 +2681,17 @@ def cmd_questoes_professor(
             data_atual=None,
         )
 
+        # Busca real do Knowledge Engine (GEMINI 10.4): sem `buscar_fn` a
+        # aula saía SEM fontes — bug corrigido. `propor_desafio_deliberado`
+        # e `calcular_dependencia_ajuda` NÃO recebem `buscar_fn` (texto e
+        # métrica pura, sem consulta ao acervo — assinatura verificada);
+        # `gerar_resolucao_guiada` recebe.
+        buscar_fn = _buscar_fn_professor(db)
+
         if args.modo == "aula":
             aula = gerar_aula_estruturada(
-                contexto, args.disciplina, args.assunto or "", db=db
+                contexto, args.disciplina, args.assunto or "",
+                buscar_fn=buscar_fn, db=db,
             )
             escrever(aula.teoria)
             if aula.exemplos:
@@ -2565,7 +2712,7 @@ def cmd_questoes_professor(
             if questao is None:
                 escrever(f"Erro: questão {args.questao} não encontrada.")
                 return 2
-            resposta = gerar_resolucao_guiada(contexto, questao)
+            resposta = gerar_resolucao_guiada(contexto, questao, buscar_fn=buscar_fn)
             escrever(resposta.mensagem)
             return 0
 
