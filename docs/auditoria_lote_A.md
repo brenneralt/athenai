@@ -202,7 +202,7 @@ sincronizar(db, vault_path, limite=100, max_tentativas=5)
 | **C** | Professor adaptativo (modos de assistência, pistas, domínio/retenção) | B |
 | **D** | Concursando — integração/absorção do banco de questões existente | ADR necessário |
 | **E** | Planner avançado (calendário, health, personal dev) | Pós-Fase 4 |
-| **F** | OpenRouter / Model Gateway completo + MCP | Paralelo |
+| **F** | OpenRouter (Lote F, 11/12/2026) / Model Gateway | ✅ OpenRouter entregue; **MCP: backlog por ADR-001** (só após o Core provar utilidade sem ele) |
 
 ---
 

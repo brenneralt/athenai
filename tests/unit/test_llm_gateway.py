@@ -260,7 +260,11 @@ def test_rotas_padrao_dao_mais_tempo_para_a_extracao_de_edital(monkeypatch):
     monkeypatch.delenv("ATHENAI_GEMINI_MODELO_EXTRACAO", raising=False)
     rotas = rotas_padrao()
 
-    assert {r.provedor for r in rotas["edital_analyzer"]} == {"gemini", "freellmapi"}
+    assert {r.provedor for r in rotas["edital_analyzer"]} == {
+        "gemini",
+        "freellmapi",
+        "openrouter",
+    }
     assert all(r.timeout_s == 300.0 for r in rotas["edital_analyzer"])
     gemini = next(r for r in rotas["edital_analyzer"] if r.provedor == "gemini")
     assert gemini.modelo == "gemini-3.5-flash-lite"  # o flash cheio dava 503/429

@@ -90,6 +90,17 @@ def modelo_freellm() -> str:
     return os.environ.get("FREELLM_MODELO", "auto")
 
 
+def modelo_openrouter() -> str:
+    """Modelo do OpenRouter. Padrão `openrouter/free` = Free Models Router.
+
+    Autorizado em 11/12/2026 (Lote F). O roteador `openrouter/free` escolhe
+    um modelo gratuito por requisição e só cai para outros gratuitos —
+    coerente com Free First (6.2); nunca fatura. Sobrescreva com
+    `OPENROUTER_MODELO` (validar com a chave antes de fixar — 6.2).
+    """
+    return os.environ.get("OPENROUTER_MODELO", "openrouter/free")
+
+
 def modelo_extracao() -> str:
     """Modelo da extração estruturada de edital (prompt de até ~270 mil tokens).
 
@@ -102,16 +113,20 @@ def modelo_extracao() -> str:
 
 
 def rotas_padrao() -> dict[str, list[Rota]]:
-    """Rotas padrão: qualquer tarefa → Gemini, com Freellmapi como fallback.
+    """Rotas padrão: qualquer tarefa → Gemini, Freellmapi e OpenRouter.
 
-    Ambos são provedores autorizados (24/11 e 29/11/2026). A ordem da lista é a
-    ordem do fallback (6.2): se o Gemini não tiver chave ou falhar, o gateway
-    tenta o Freellmapi. Rotas por tarefa são adicionadas por módulo.
+    Ambos os dois primeiros são provedores autorizados (24/11 e 29/11/2026) e
+    o OpenRouter entrou como último recurso em 11/12/2026 (Lote F): se o
+    Gemini não tiver chave ou falhar, o gateway tenta o Freellmapi (roteador
+    local) e só então o OpenRouter (externo, `openrouter/free` — gratuito).
+    Sem chave, o provedor devolve `ErroProvedor` e o fallback segue: a ordem é
+    a ordem do fallback (6.2). Rotas por tarefa são adicionadas por módulo.
     """
     return {
         "default": [
             Rota("gemini", modelo_padrao()),
             Rota("freellmapi", modelo_freellm()),
+            Rota("openrouter", modelo_openrouter()),
         ],
         # Extração estruturada de edital: resposta é um JSON grande (milhares
         # de tokens de saída) e o documento inteiro pode ter ~270 mil tokens de
@@ -123,6 +138,7 @@ def rotas_padrao() -> dict[str, list[Rota]]:
         "edital_analyzer": [
             Rota("gemini", modelo_extracao(), timeout_s=300.0),
             Rota("freellmapi", modelo_freellm(), timeout_s=300.0),
+            Rota("openrouter", modelo_openrouter(), timeout_s=300.0),
         ],
     }
 
