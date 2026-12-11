@@ -99,7 +99,10 @@ class SimuladoItem(Base):
 
     # Metadados da questão (cache para relatório rápido)
     enunciado: Mapped[str] = mapped_column(Text)
-    gabarito: Mapped[str] = mapped_column(String(10))
+    # Nullable porque `Question.gabarito` pode ser None (questão anulada).
+    # `gerar_simulado` só seleciona questões COM gabarito, então na prática
+    # o item de simulado sempre nasce preenchido.
+    gabarito: Mapped[str | None] = mapped_column(String(10), nullable=True)
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -182,9 +185,14 @@ def gerar_simulado(
     ordem = 1
 
     for disc_comp in composicao:
-        query = db.query(Question).filter_by(
-            cargo=cargo,
-            disciplina=disc_comp.disciplina
+        # Regra de negócio (Lote B): simulado NUNCA inclui questão sem
+        # gabarito — sem gabarito não há como corrigir a prova do usuário.
+        # O filtro acontece no ponto de SELEÇÃO, então a contagem de
+        # disponibilidade e a amostragem já desconsideram essas questões.
+        query = (
+            db.query(Question)
+            .filter_by(cargo=cargo, disciplina=disc_comp.disciplina)
+            .filter(Question.gabarito.is_not(None))
         )
 
         if disc_comp.assuntos:
@@ -195,7 +203,8 @@ def gerar_simulado(
         if len(questoes_disponiveis) < disc_comp.qtd:
             raise ErroComposicaoInvalida(
                 f"Disciplina '{disc_comp.disciplina}': só há {len(questoes_disponiveis)} "
-                f"questão(ões) disponível(is), mas a composição pede {disc_comp.qtd}"
+                f"questão(ões) com gabarito disponível(is), mas a composição pede "
+                f"{disc_comp.qtd}"
             )
 
         # Selecionar aleatoriamente sem repetição

@@ -15,11 +15,13 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -103,7 +105,9 @@ class Question(Base):
 
     # Conteúdo
     enunciado: Mapped[str] = mapped_column(Text)
-    gabarito: Mapped[str] = mapped_column(String(10))  # A, B, C, D, E
+    # None = questão anulada ou sem gabarito divulgado (Lote B). Um simulado
+    # nunca a seleciona — ver `simulados.gerar_simulado`.
+    gabarito: Mapped[str | None] = mapped_column(String(10), nullable=True)  # A, B, C, D, E
     alternativas: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"A": "texto", "B": "texto"}
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)  # lei, imagem, tabela
 
@@ -112,6 +116,10 @@ class Question(Base):
     fonte_arquivo: Mapped[str | None] = mapped_column(String(255), nullable=True)  # caminho/URL de origem
     pagina_fonte: Mapped[int | None] = mapped_column(Integer, nullable=True)
     questao_numero: Mapped[int | None] = mapped_column(Integer, nullable=True)  # número na prova original
+    # ID estável no sistema de origem (ex.: ID do catálogo Concursando).
+    # É a chave de dedup primária da importação por arquivo; NULL = questão
+    # sem identificador externo (dedup cai na constraint uq_questao_prova).
+    id_externo: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
@@ -128,6 +136,14 @@ class Question(Base):
     __table_args__ = (
         # evitar duplicata da mesma questão na mesma prova
         UniqueConstraint("banca", "ano", "orgao", "cargo", "questao_numero", name="uq_questao_prova"),
+        # mesmo id_externo = mesma questão. Índice ÚNICO PARCIAL: só indexa
+        # valores não nulos (SQLite não permite unicidade com várias NULL).
+        Index(
+            "uq_question_id_externo",
+            "id_externo",
+            unique=True,
+            sqlite_where=text("id_externo IS NOT NULL"),
+        ),
     )
 
 
