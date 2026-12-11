@@ -1,4 +1,4 @@
-"""add question.id_externo; question.gabarito e simulado_item.gabarito nullable (Lote B)
+"""add question.id_externo, question.alternativas; gabarito nullable (Lote B)
 
 Revision ID: 0019loteb
 Revises: 0018etapa3
@@ -10,6 +10,13 @@ Auditoria funcional — o contrato de importação perdia dados:
   Concursando). Nullable; índice ÚNICO PARCIAL (só indexa valores não nulos —
   SQLite não admite unicidade com várias NULL). Mesmo id_externo = mesma
   questão; é a chave de dedup primária do importador.
+- question.alternativas: JSON ``{"A": "texto", ...}``. A coluna existia no
+  modelo ORM desde a Etapa 3 (commit 4f79cbd) mas NUNCA ganhou migração —
+  derivação silenciosa: os testes usam ``create_all`` (modelo = verdade) e o
+  banco real ficou sem a coluna. Reprodução: ``simulado gerar`` quebrava com
+  ``no such column: question.alternativas`` na primeira SELECT de questões
+  (a GUI mostrava "falhou (exit 1)" após imprimir a composição). Corrigido
+  aqui; o teste ``tests/unit/test_schema_drift.py`` impede repetição.
 - question.gabarito: passa a aceitar NULL (questão anulada / sem gabarito
   divulgado). SQLite não aceita ALTER COLUMN direto → `batch_alter_table`
   (mesma técnica da 0013: recria a tabela preservando dados e constraints).
@@ -17,7 +24,7 @@ Auditoria funcional — o contrato de importação perdia dados:
   continuasse NOT NULL, gerar simulado com questão sem gabarito quebraria no
   INSERT. Mesma técnica (batch_alter_table).
 
-Somente aditivo (nova coluna + índice) e relaxamento de NOT NULL; nada é
+Somente aditivo (novas colunas + índice) e relaxamento de NOT NULL; nada é
 removido.
 
 Limitação conhecida do `downgrade`: restaurar `gabarito` como NOT NULL exige
@@ -44,6 +51,14 @@ def upgrade() -> None:
     op.add_column(
         'question',
         sa.Column('id_externo', sa.String(length=255), nullable=True),
+    )
+
+    # 1b. Alternativas do enunciado — DERIVAÇÃO CORRIGIDA: existia no modelo
+    #     desde a Etapa 3 sem migração (ver docstring). Adicionada ANTES do
+    #     batch_alter_table para que a reflection da recriação já a preserve.
+    op.add_column(
+        'question',
+        sa.Column('alternativas', sa.JSON(), nullable=True),
     )
 
     # 2. gabarito opcional — question e a cópia em simulado_item.
@@ -105,4 +120,5 @@ def downgrade() -> None:
             existing_type=sa.String(length=10),
             nullable=False,
         )
+    op.drop_column('question', 'alternativas')
     op.drop_column('question', 'id_externo')
