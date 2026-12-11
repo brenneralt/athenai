@@ -487,11 +487,12 @@ def test_simulado_responder_campos_obrigatorios_vazios_retorna_422(gui, monkeypa
 
 
 def test_simulado_responder_com_dados_chama_cli(gui, monkeypatch):
-    """Com dados válidos, o CLI recebe o comando correto."""
+    """Com dados válidos, o CLI recebe o comando correto E devolve o item atualizado."""
     m, cliente, _ = gui
     chamadas = _falso_cli_simulado(
         monkeypatch, m,
         responder=RESPOSTA_FIXTURE,
+        item=ITEM_RESPONDIDO,
     )
 
     resposta = cliente.post(
@@ -501,8 +502,13 @@ def test_simulado_responder_com_dados_chama_cli(gui, monkeypatch):
 
     assert resposta.status_code == 200
     assert ["simulado", "responder", "1", "1", "A", "--tempo", "60", "--confianca", "80"] in chamadas
-    assert "A" in resposta.text
-    assert "acerto" in resposta.text.lower() or "corret" in resposta.text.lower()
+    # Segunda chamada deve ser para buscar o item atualizado
+    assert ["simulado", "item", "1", "1", "--json"] in chamadas
+    # Resposta deve conter o HTML do item respondido
+    assert "Assinale a opção em que a concordância verbal está correta" in resposta.text
+    assert "Sua resposta: <strong>A</strong>" in resposta.text
+    assert "Gabarito: <strong>C</strong>" in resposta.text
+    assert "Errou" in resposta.text
 
 
 def test_simulado_responder_apenas_obrigatorios_chama_cli(gui, monkeypatch):
@@ -511,6 +517,7 @@ def test_simulado_responder_apenas_obrigatorios_chama_cli(gui, monkeypatch):
     chamadas = _falso_cli_simulado(
         monkeypatch, m,
         responder=RESPOSTA_FIXTURE,
+        item=ITEM_RESPONDIDO,
     )
 
     resposta = cliente.post(
@@ -524,6 +531,11 @@ def test_simulado_responder_apenas_obrigatorios_chama_cli(gui, monkeypatch):
     assert chamada[:5] == ["simulado", "responder", "1", "1", "A"]
     assert "--tempo" not in chamada
     assert "--confianca" not in chamada
+    # Segunda chamada para item
+    assert ["simulado", "item", "1", "1", "--json"] in chamadas
+    assert "Assinale a opção em que a concordância verbal está correta" in resposta.text
+    assert "Sua resposta: <strong>A</strong>" in resposta.text
+    assert "Gabarito: <strong>C</strong>" in resposta.text
 
 
 def test_simulado_responder_cli_falha_mostra_erro(gui, monkeypatch):
@@ -651,11 +663,12 @@ def test_simulado_fluxo_completo_gui(gui, monkeypatch):
     assert r2.status_code == 200
     assert ["simulado", "iniciar", "1"] in chamadas
 
-    # 3. Responder 3 itens
+    # 3. Responder 3 itens (cada resposta chama responder + item)
     for ordem in [1, 2, 3]:
         chamadas = _falso_cli_simulado(
             monkeypatch, m,
             responder={**RESPOSTA_FIXTURE, "ordem": ordem, "resposta": "A", "acerto": True},
+            item={**ITEM_RESPONDIDO, "ordem": ordem, "resposta_usuario": "A", "acerto": "acerto"},
         )
         r3 = cliente.post(
             "/simulado/responder",
@@ -663,6 +676,8 @@ def test_simulado_fluxo_completo_gui(gui, monkeypatch):
         )
         assert r3.status_code == 200
         assert ["simulado", "responder", "1", str(ordem), "A"] in chamadas
+        assert ["simulado", "item", "1", str(ordem), "--json"] in chamadas
+        assert "Acertou" in r3.text
 
     # 4. Concluir
     chamadas = _falso_cli_simulado(

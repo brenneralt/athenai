@@ -377,6 +377,29 @@ class TestAulaSemDocumentos:
         assert aula.fontes == []
         assert "Nenhuma busca no Knowledge Engine foi configurada" in aula.teoria
 
+    def test_guiada_sem_acervo_explica_a_ausencia_de_fonte(self, sessao):
+        """Regressão: resolução guiada sem acervo avisa motivo + ação
+        (não segue em silêncio nem simula referência)."""
+        with sessao() as db:
+            _criar_edital(db, "ibge-03-2026")
+            questao = _criar_questao(db)
+            questao_id = questao.id
+            db.commit()
+
+        saidas: list[str] = []
+        rc = cmd_questoes_professor(
+            Args(modo="guiada", questao=questao_id),
+            escrever=saidas.append,
+            Sessao=sessao,
+        )
+
+        assert rc == 0
+        texto = "\n".join(saidas)
+        assert "não retornou nenhum trecho" in texto
+        assert "indexe material" in texto.lower()
+        assert "Sem fonte direta no Knowledge Engine" in texto
+        assert "Referência:" not in texto
+
 
 # ---------------------------------------------------------------------------
 # 4. Escopo por edital

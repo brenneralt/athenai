@@ -880,6 +880,7 @@ async def simulado_iniciar(simulado_id: int = Form(...)):
 
 @app.post("/simulado/responder")
 async def simulado_responder(
+    request: Request,
     simulado_id: int = Form(...),
     ordem: int = Form(...),
     resposta: str = Form(...),
@@ -891,7 +892,15 @@ async def simulado_responder(
         args += ["--tempo", str(tempo_segundos)]
     if confianca is not None:
         args += ["--confianca", str(confianca)]
-    return cmd_result(run_cli(args))
+    resultado = run_cli(args)
+    if not resultado["success"]:
+        return cmd_result(resultado)
+
+    # Re-ler o item atualizado para manter o container vivo (navegação anterior/próxima)
+    item_result = run_cli(["simulado", "item", str(simulado_id), str(ordem), "--json"])
+    import json
+    item = json.loads(_texto(item_result))
+    return templates.TemplateResponse(request, "_simulado_item.html", {"item": item})
 
 
 @app.post("/simulado/concluir")

@@ -268,13 +268,25 @@ def corrigir_com_feedback(
         for f in fontes[:2]
     ]
     
+    # Falha honesta (GEMINI 4.7, 10.4): sem fonte recuperada, NUNCA simular
+    # documento do Knowledge Engine — o motivo precisa distinguir
+    # "nada foi consultado" de "a busca rodou e não achou nada".
     if not fontes_formatted:
-        fontes_formatted = [{
-            "documento": "banco_de_questoes",
-            "pagina": "n/a",
-            "trecho": f"Questão {questao.id} - {questao.disciplina}: {questao.assunto}",
-        }]
-    
+        if buscar_fn is None:
+            motivo = (
+                "Nenhuma busca no Knowledge Engine foi configurada, "
+                "então nenhuma fonte foi consultada."
+            )
+        else:
+            motivo = (
+                f"A busca no acervo foi executada para "
+                f"\"{questao.disciplina} — {questao.assunto}\" e não retornou "
+                "nenhum trecho (sem documentos para este assunto ou falha de "
+                "consulta — o motivo, se houve, está nos logs). Indexe material "
+                "na área de Conhecimento para ter referência verificável."
+            )
+        mensagem += f"\n\n*Sem fonte direta no Knowledge Engine. {motivo}*"
+
     return RespostaProfessor(
         mensagem=mensagem,
         nivel_assistencia=nivel_assistencia,
@@ -473,6 +485,23 @@ Gabarito: {questao.gabarito}"""
     
     if fontes:
         mensagem += f"\n\nReferência: {fontes[0].documento}, pág. {fontes[0].pagina}"
+    else:
+        # Falha honesta (GEMINI 4.7, 10.4): distinguir "nada foi consultado"
+        # de "a busca rodou e não achou nada" — nunca seguir em silêncio.
+        if buscar_fn is None:
+            motivo = (
+                "Nenhuma busca no Knowledge Engine foi configurada para esta "
+                "resolução, então nenhuma fonte foi consultada."
+            )
+        else:
+            motivo = (
+                f"A busca no acervo foi executada para "
+                f"\"{questao.disciplina} — {questao.assunto}\" e não retornou "
+                "nenhum trecho (sem documentos para este assunto ou falha de "
+                "consulta — o motivo, se houve, está nos logs). Indexe material "
+                "na área de Conhecimento para ter referência verificável."
+            )
+        mensagem += f"\n\n*Sem fonte direta no Knowledge Engine. {motivo}*\n"
     
     return RespostaProfessor(
         mensagem=mensagem,
