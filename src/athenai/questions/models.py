@@ -7,7 +7,7 @@ diagnóstico de entrada.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import (
     Boolean,
@@ -15,15 +15,23 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from athenai.core.database import Base
+
+if TYPE_CHECKING:
+    # Topic mora em contests.models; import em tempo de execução criaria
+    # ciclo de import (contests/__init__ puxa vários módulos). Só para o
+    # type checker/SQLAlchemy resolver a anotação Mapped["Topic"].
+    from athenai.contests.models import Topic
 
 # --- Origem da questão (GEMINI 10.1) ---
 ORIGEM_QUESTAO: tuple[str, ...] = (
@@ -97,7 +105,10 @@ class Question(Base):
 
     # Conteúdo
     enunciado: Mapped[str] = mapped_column(Text)
-    gabarito: Mapped[str] = mapped_column(String(10))  # A, B, C, D, E
+    # None = questão anulada ou sem gabarito divulgado (Lote B). Um simulado
+    # nunca a seleciona — ver `simulados.gerar_simulado`.
+    gabarito: Mapped[str | None] = mapped_column(String(10), nullable=True)  # A, B, C, D, E
+    alternativas: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"A": "texto", "B": "texto"}
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)  # lei, imagem, tabela
 
     # Metadados
@@ -105,6 +116,10 @@ class Question(Base):
     fonte_arquivo: Mapped[str | None] = mapped_column(String(255), nullable=True)  # caminho/URL de origem
     pagina_fonte: Mapped[int | None] = mapped_column(Integer, nullable=True)
     questao_numero: Mapped[int | None] = mapped_column(Integer, nullable=True)  # número na prova original
+    # ID estável no sistema de origem (ex.: ID do catálogo Concursando).
+    # É a chave de dedup primária da importação por arquivo; NULL = questão
+    # sem identificador externo (dedup cai na constraint uq_questao_prova).
+    id_externo: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
@@ -121,6 +136,14 @@ class Question(Base):
     __table_args__ = (
         # evitar duplicata da mesma questão na mesma prova
         UniqueConstraint("banca", "ano", "orgao", "cargo", "questao_numero", name="uq_questao_prova"),
+        # mesmo id_externo = mesma questão. Índice ÚNICO PARCIAL: só indexa
+        # valores não nulos (SQLite não permite unicidade com várias NULL).
+        Index(
+            "uq_question_id_externo",
+            "id_externo",
+            unique=True,
+            sqlite_where=text("id_externo IS NOT NULL"),
+        ),
     )
 
 
@@ -462,6 +485,15 @@ class StudyBlock(Base):
     duracao_planejada_min: Mapped[int] = mapped_column(Integer, default=0)
     duracao_realizada_min: Mapped[int] = mapped_column(Integer, default=0)
 
+    # Etapa 2 (ADR-010): quando o bloco é uma REVISÃO do ciclo, aponta para o
+    # cartão SM-2 que a originou (`spaced_repetition_card`) — é o que torna a
+    # sincronização idempotente sem inventar um segundo mecanismo de revisão.
+    card_id: Mapped[int | None] = mapped_column(
+        ForeignKey("spaced_repetition_card.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     estado: Mapped[str] = mapped_column(String(20), default="pendente")  # EstadoBloco
     justificativa: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -478,6 +510,10 @@ class StudyBlock(Base):
         cascade="all, delete-orphan",
         order_by="StudySession.inicio",
         foreign_keys="StudySession.block_id",
+    )
+    # Relationship to Topic (FK with SET NULL - Topic is in contests.models)
+    topico: Mapped["Topic"] = relationship(
+        foreign_keys=[topico_id],
     )
 
 
@@ -510,4 +546,37 @@ class StudySession(Base):
 
     bloco: Mapped[StudyBlock] = relationship(
         back_populates="sessoes", foreign_keys=[block_id]
+    )
+
+
+class StudyDifficulty(Base):
+    """Dificuldade registrada durante a sessão de um bloco (ADR-010, Etapa 2).
+
+    Fica associada ao BLOCO e à SESSÃO em que ocorreu (cenário 7) e ao
+    TÓPICO (FK + cópias desnormalizadas). É **histórico**: nada a apaga —
+    uma retomada posterior preserva o registro anterior.
+
+    Ela nunca marca o tópico como consolidado; no máximo o move de `novo`
+    para `em_desenvolvimento`.
+    """
+
+    __tablename__ = "study_difficulty"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    block_id: Mapped[int] = mapped_column(
+        ForeignKey("study_block.id", ondelete="CASCADE"), index=True
+    )
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("study_session.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    topico_id: Mapped[int | None] = mapped_column(
+        ForeignKey("topic.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    disciplina_nome: Mapped[str] = mapped_column(String(200))
+    topico_texto: Mapped[str | None] = mapped_column(Text, nullable=True)
+    motivo: Mapped[str] = mapped_column(Text)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )

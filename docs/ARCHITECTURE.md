@@ -213,12 +213,27 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
 - **Testes (Etapa 1):** cenários 1–6, 15 e 17 — 13 unitários
   (`tests/unit/test_ciclo.py`), 11 integração CLI/migração
   (`tests/integration/test_ciclo_cli.py`, inclui migração sobre dados
-  legados em banco temporário + downgrade) e 4 GUI (`test_gui.py`) —
-  **568 testes no total**.
-- **Pendências (Etapas 2 e 3, ADR-010):** estado pedagógico de `Topic` com
-  revisões integradas (cenários 7–9) e prioridade por pontuação
-  explicável (cenários 10–14), incluindo o risco `DOMINIO_PADRAO = 0.5`
-  em `planejamento.py` (ausência de dados **não** é domínio 50%).
+  legados em banco temporário + downgrade) e 4 GUI (`test_gui.py`).
+- **Etapa 2 (06/12/2026 — migração `0013etapa2`, somente aditiva):**
+  - `topic.estado_pedagogico` (`novo` → `em_desenvolvimento`; `consolidado`
+    **nunca** vem de estudar — só de evidência de domínio, Etapa 3);
+  - `study_difficulty`: dificuldade ligada a bloco/sessão/tópico, é
+    histórico preservado (retomada acumula, nunca apaga);
+  - `study_block.card_id`: bloco de revisão ligado ao cartão SM-2
+    (FK `SET NULL` via `batch_alter_table` — SQLite não aceita FK em ALTER);
+  - `sincronizar_revisoes`: reaproveita `obter_revisoes_pendentes` (SM-2
+    existente) e inclui revisões vencidas como `tipo="revisao"`,
+    idempotente por vigência — o cartão não é alterado;
+  - reforço recomendado ao fim da sequência quando há dificuldade
+    (`tipo="reforco"`): o ciclo **avança** e só encerra com o reforço
+    resolvido;
+  - CLI: `athenai ciclo dificuldade|revisoes`; GUI: `POST /ciclo/dificuldade`
+    e `POST /ciclo/revisoes`.
+  - **Testes (Etapa 2):** cenários 7, 8 e 9 — 16 unitários, 4 integração
+    CLI e 1 GUI; **suíte completa: 589 testes**.
+- **Pendências (Etapa 3, ADR-010):** prioridade por pontuação explicável
+  (cenários 10–14), incluindo o risco `DOMINIO_PADRAO = 0.5` em
+  `planejamento.py` (ausência de dados **não** é domínio 50%).
 
 ## 9. Experiência e interface
 

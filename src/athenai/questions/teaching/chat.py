@@ -15,6 +15,7 @@ Honestidade epistêmica (4.7):
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Callable, Literal, Optional
 
@@ -28,6 +29,23 @@ from athenai.llm.provedores import criar_provedores_padrao
 from athenai.llm.registro import gravar_llm_usage
 
 StatusConversa = Literal["ok", "sem_documentos", "sem_provedor", "erro"]
+
+# Motivos de falha vão para os logs (GEMINI 6.4), nunca só para a tela.
+logger = logging.getLogger(__name__)
+
+# Orçamento do CONTEXTO enviado ao modelo, em caracteres. É separado do
+# `max_tokens` do professor (que limita a resposta, não a entrada): no
+# histórico do projeto os dois estavam trocados — 3000 "tokens" viravam
+# 3000 chars de contexto (≈750 tokens), pouco para 5 trechos de edital.
+# 1 token ≈ 4 chars; piso e teto evitam contexto minúsculo ou gigante.
+CHARS_POR_TOKEN = 4
+CHARS_CONTEXTO_MIN = 4000
+CHARS_CONTEXTO_MAX = 16000
+
+
+def _orcamento_contexto(max_tokens: int) -> int:
+    """Converte o limite do professor (tokens) em chars de contexto."""
+    return min(CHARS_CONTEXTO_MAX, max(CHARS_CONTEXTO_MIN, int(max_tokens) * CHARS_POR_TOKEN))
 
 
 def _carregar_professor(db: Session, professor_id: int) -> Optional[dict]:
@@ -138,6 +156,26 @@ def _montar_contexto(
     if questao_texto:
         partes.append(f"Questão em foco: {questao_texto}")
     return "; ".join(partes) if partes else "(nenhum contexto informado)"
+
+
+def _deduplicar_chunks(chunks: list) -> list:
+    """Remove trechos repetidos preservando a ordem de relevância.
+
+    O acervo pode conter o mesmo PDF indexado mais de uma vez (ex.: cópia
+    importada como edital duplicado) — sem dedupe, metade do orçamento de
+    contexto ia para o mesmo texto e a resposta citava fonte repetida.
+    """
+    vistos: set[str] = set()
+    unicos: list = []
+    for chunk in chunks:
+        chave = " ".join((chunk.text_clean or chunk.snippet or "").split()).lower()
+        if not chave:
+            continue
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        unicos.append(chunk)
+    return unicos
 
 
 def _montar_trechos(chunks, max_chars: int = 8000) -> tuple[str, list[FonteConsulta]]:
@@ -282,7 +320,9 @@ def conversar(
             pergunta=pergunta,
             resposta=(
                 "Sem trechos na seleção: as fontes mencionadas não possuem "
-                "documentos indexados no acervo."
+                "documentos indexados no acervo. Confira os IDs das fontes "
+                "mencionadas ou remova a seleção para buscar no acervo do "
+                "professor ativo."
             ),
             status="sem_documentos",
             detalhe="fontes_selecionadas_sem_documentos",
@@ -338,16 +378,34 @@ def conversar(
                 chunks = search_chunks(
                     db, alternativa, limit=max(1, limit_chunks), document_ids=document_ids
                 )
-    except Exception as erro:  # banco sem tabela de FTS, consulta inválida
+        if not chunks and (disciplina or assunto):
+            # Última tentativa: inclui a disciplina/assunto informados na
+            # consulta relaxada — cobre pergunta que cita mais de uma
+            # disciplina ("Português e Matemática") ou não cita a disciplina
+            # escolhida. Continua no MESMO escopo (document_ids).
+            base = " ".join(t for t in (pergunta, disciplina, assunto) if t)
+            alternativa = consulta_relaxada(base)
+            if alternativa:
+                chunks = search_chunks(
+                    db, alternativa, limit=max(1, limit_chunks), document_ids=document_ids
+                )
+        # Dedupe depois da busca: o limite de `limit_chunks` vale para
+        # trechos distintos que entram no prompt.
+        chunks = _deduplicar_chunks(chunks)
+    except Exception as erro:  # banco sem tabela de FTS, falha de infraestrutura
+        # Motivo nos logs (requisito de falha honesta); para o usuário, o
+        # texto vira mensagem amigável com a etapa indicada lá embaixo.
+        logger.warning("busca no acervo falhou (etapa: busca FTS5): %s", erro)
         chunks = []
-        busca_falhou = f"A busca no acervo falhou: {erro}"
+        busca_falhou = True
     else:
-        busca_falhou = None
+        busca_falhou = False
 
-    # Usar max_tokens do professor para limitar trechos
-    trechos, fontes = _montar_trechos(chunks, max_chars=max_tokens)
+    # Orçamento de contexto do professor (separado de `max_tokens`, que
+    # limita a resposta):5 trechos precisam de espaço real para caber.
+    trechos, fontes = _montar_trechos(chunks, max_chars=_orcamento_contexto(max_tokens))
     if busca_falhou and not chunks:
-        trechos = f"{trechos}\n({busca_falhou})"
+        trechos = f"{trechos}\n(a busca no acervo falhou — motivo nos logs)"
     contexto = _montar_contexto(
         disciplina=disciplina,
         assunto=assunto,
@@ -407,6 +465,9 @@ def conversar(
     try:
         resposta = gateway.gerar(tarefa="professor", prompt=pergunta, sistema=sistema)
     except (ErroIndisponibilidade, ErroProvedor, ErroGateway) as erro:
+        # Motivo nos logs (requisito de falha honesta); para o usuário, a
+        # mensagem amigável em _mensagem_de_falha traz etapa e ação.
+        logger.warning("geração da resposta falhou (etapa: geração do Professor): %s", erro)
         status, detalhe = _classificar_falha(erro)
         return RespostaConversa(
             pergunta=pergunta,
@@ -423,24 +484,38 @@ def conversar(
         # escopo restrito (professor ou seleção de fontes), a mensagem diz
         # de onde veio a restrição — nunca sugere que o acervo foi varrido
         # (ADR-006 item 5: honestidade epistêmica; ADR-007: sem fallback
-        # global).
-        if escopo_professor:
+        # global). Toda variante traz motivo + ação de recuperação.
+        if busca_falhou:
+            # Etapa falhou (busca no acervo): motivo nos logs; aqui, só a
+            # mensagem amigável com o que o aluno pode fazer.
+            texto = (
+                "Não consegui consultar o acervo agora — a falha foi na "
+                "etapa de busca (o motivo está nos logs). Tente novamente "
+                "em instantes ou reformule a pergunta.\n\n"
+                f"{resposta.texto}"
+            )
+        elif escopo_professor:
             texto = (
                 "Os materiais do professor ativo não retornaram trechos para "
                 "esta pergunta; a resposta abaixo vem do modelo, sem citação "
-                f"de fonte.\n\n{resposta.texto}"
+                "de fonte. Reformule a pergunta com outras palavras ou "
+                "vincule mais materiais ao professor na área de Professores."
+                f"\n\n{resposta.texto}"
             )
         elif document_ids is not None:
             texto = (
                 "Sem trechos na seleção: as fontes mencionadas não retornaram "
                 "trechos no acervo; a resposta abaixo vem do modelo, sem "
-                "citação de fonte.\n\n"
+                "citação de fonte. Confira as fontes mencionadas ou remova "
+                "a seleção para buscar no acervo.\n\n"
                 f"{resposta.texto}"
             )
         else:
             texto = (
                 "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
-                "a resposta abaixo vem do modelo, sem citação de fonte.\n\n"
+                "a resposta abaixo vem do modelo, sem citação de fonte. "
+                "Reformule a pergunta com outras palavras ou indexe mais "
+                "documentos na área de Conhecimento.\n\n"
                 f"{resposta.texto}"
             )
         status: StatusConversa = "sem_documentos"
@@ -469,7 +544,12 @@ def _mensagem_de_falha(status: StatusConversa, detalhe: str) -> str:
             "gerar uma resposta agora.\n\n"
             f"{detalhe}"
         )
-    return f"Não consegui responder agora.\n\n{detalhe}"
+    return (
+        "Não consegui responder agora — a falha foi na etapa de geração "
+        "(o motivo está nos logs). Tente novamente em instantes; se persistir, "
+        "confira a configuração de provedores no `.env` (adicione a chave que "
+        f"faltar) e reinicie a interface.\n\n{detalhe}"
+    )
 
 
 def resposta_para_json(resposta: RespostaConversa) -> dict:

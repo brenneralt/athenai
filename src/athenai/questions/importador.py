@@ -2,6 +2,18 @@
 
 Importa JSON de provas oficiais ou do Concursando.
 Formato aceito: lista de objetos com campos da questão.
+
+Contrato de campos (Lote B — só importação por arquivo; sincronização por URL
+não existe e não é implementada aqui por causa do ADR-003):
+
+- `gabarito` é OPCIONAL: ausente ou vazio grava ``None`` (questão anulada ou
+  sem gabarito divulgado). As demais obrigatoriedades (enunciado, disciplina,
+  assunto, banca, ano, órgão, cargo) permanecem.
+- `alternativas`: objeto ``{"A": "texto", ...}`` ou ``None``. Qualquer outro
+  tipo invalida a questão (entra em ``erros``).
+- `id_externo`: ID estável no sistema de origem (ex.: ID do catálogo
+  Concursando). Campos aceitos, por ordem de precedência: ``id_externo``,
+  ``external_id`` e ``id``. É a chave de dedup primária.
 """
 from __future__ import annotations
 
@@ -9,6 +21,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from athenai.questions.models import (
@@ -19,6 +32,40 @@ from athenai.questions.models import (
 
 class ErroImportacao(Exception):
     pass
+
+
+# Ordem de precedência dos campos de ID externo aceitos no JSON.
+CHAVES_ID_EXTERNO: tuple[str, ...] = ("id_externo", "external_id", "id")
+
+
+def _extrair_id_externo(item: dict) -> str | None:
+    """Lê o ID externo do item: ``id_externo`` > ``external_id`` > ``id``."""
+    for chave in CHAVES_ID_EXTERNO:
+        valor = item.get(chave)
+        if valor is None:
+            continue
+        valor = str(valor).strip()
+        if valor:
+            return valor
+    return None
+
+
+def _normalizar_gabarito(valor: object) -> str | None:
+    """Gabarito vira texto maiúsculo normalizado; ausente/vazio vira ``None``."""
+    if valor is None:
+        return None
+    if not isinstance(valor, str):
+        raise ValueError('gabarito deve ser texto (ex.: "A") ou nulo')
+    return valor.strip().upper() or None
+
+
+def _validar_alternativas(valor: object) -> dict | None:
+    """Alternativas: objeto dict ou ``None``; qualquer outro tipo é rejeitado."""
+    if valor is None:
+        return None
+    if isinstance(valor, dict):
+        return valor
+    raise ValueError('alternativas deve ser um objeto {"A": "texto"} ou nulo')
 
 
 def validar_origem(origem: str) -> OrigemQuestao:
@@ -39,6 +86,16 @@ def importar_questoes_json(
 ) -> dict:
     """Importa questões de um arquivo JSON.
 
+    Campos opcionais conforme o contrato (ver docstring do módulo):
+    ``gabarito`` (None se ausente), ``alternativas`` (dict ou None) e
+    ``id_externo`` (``id_externo`` > ``external_id`` > ``id``).
+
+    Dedup: com ``id_externo`` a chave é o ID externo (mesmo ID = mesma
+    questão); sem ele vale a lógica de sempre (constraint da prova). A
+    checagem por constraint roda nos dois casos — ela também pega questão
+    importada antes de existir ``id_externo`` e evita IntegrityError no
+    flush final.
+
     Retorna: {"importadas": int, "ignoradas_duplicadas": int, "erros": list[str]}
     """
     origem_validada = validar_origem(origem)
@@ -49,18 +106,35 @@ def importar_questoes_json(
     except json.JSONDecodeError as e:
         raise ErroImportacao(f"JSON inválido: {e}")
 
+    if isinstance(dados, dict):
+        # Envelope com metadados (ex.: fixture do IBGE usada como padrão na GUI):
+        # {"banca": ..., "ano": ..., "questoes": [...]} — os metadados do topo
+        # viram padrão para as questões que não os declaram individualmente.
+        lista = dados.get("questoes")
+        if not isinstance(lista, list):
+            raise ErroImportacao(
+                "JSON deve ser uma lista de questões (ou objeto com a chave 'questoes')"
+            )
+        banca_default = banca_default or dados.get("banca")
+        ano_default = ano_default or dados.get("ano")
+        orgao_default = orgao_default or dados.get("orgao")
+        cargo_default = cargo_default or dados.get("cargo")
+        dados = lista
+
     if not isinstance(dados, list):
         raise ErroImportacao("JSON deve ser uma lista de questões")
 
     importadas = 0
     ignoradas = 0
     erros = []
+    # IDs externos já aceitos NESTA execução (o Session tem autoflush
+    # desligado — a query não veria o que acabou de ser `db.add`).
+    ids_nesta_importacao: set[str] = set()
 
     for i, item in enumerate(dados):
         try:
             # Campos obrigatórios
             enunciado = item.get("enunciado")
-            gabarito = item.get("gabarito")
             disciplina = item.get("disciplina")
             assunto = item.get("assunto")
             banca = item.get("banca", banca_default)
@@ -72,11 +146,18 @@ def importar_questoes_json(
             fonte_arquivo = item.get("fonte_arquivo")
             pagina_fonte = item.get("pagina_fonte")
 
+            # Campos do contrato (Lote B): opcionais, mas validados
+            try:
+                gabarito = _normalizar_gabarito(item.get("gabarito"))
+                alternativas = _validar_alternativas(item.get("alternativas"))
+            except ValueError as exc:
+                erros.append(f"Questão #{i}: {exc}")
+                continue
+            id_externo = _extrair_id_externo(item)
+
             faltando = []
             if not enunciado:
                 faltando.append("enunciado")
-            if not gabarito:
-                faltando.append("gabarito")
             if not disciplina:
                 faltando.append("disciplina")
             if not assunto:
@@ -94,8 +175,20 @@ def importar_questoes_json(
                 erros.append(f"Questão #{i}: campos obrigatórios ausentes: {', '.join(faltando)}")
                 continue
 
-            # Verificar duplicata pela constraint única
-            from sqlalchemy import select
+            # Dedup por id_externo (Lote B): mesmo ID = mesma questão
+            if id_externo is not None:
+                if id_externo in ids_nesta_importacao:
+                    ignoradas += 1
+                    continue
+                por_id_externo = db.execute(
+                    select(Question.id).where(Question.id_externo == id_externo)
+                ).first()
+                if por_id_externo:
+                    ignoradas += 1
+                    continue
+
+            # Dedup pela constraint da prova — vale nos dois casos (ver
+            # docstring): cobre importação anterior sem id_externo.
             stmt = select(Question).where(
                 Question.banca == banca,
                 Question.ano == ano,
@@ -116,14 +209,18 @@ def importar_questoes_json(
                 disciplina=disciplina,
                 assunto=assunto,
                 enunciado=enunciado,
-                gabarito=gabarito.upper().strip(),
+                gabarito=gabarito,
+                alternativas=alternativas,
                 texto_apoio=texto_apoio,
                 origem=origem_validada,
                 fonte_arquivo=fonte_arquivo or str(caminho),
                 pagina_fonte=pagina_fonte,
                 questao_numero=questao_numero,
+                id_externo=id_externo,
             )
             db.add(q)
+            if id_externo is not None:
+                ids_nesta_importacao.add(id_externo)
             importadas += 1
 
         except Exception as e:

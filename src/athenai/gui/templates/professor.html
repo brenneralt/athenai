@@ -232,7 +232,11 @@
                 align-items: center;
                 gap: 0.5rem;
             `;
-            el.innerHTML = `<span>${item.label}</span>`;
+            // Rótulo vem do servidor (nome de arquivo do acervo): dado, não
+            // HTML — insere como texto, nunca como marcação.
+            const rotulo = document.createElement('span');
+            rotulo.textContent = item.label;
+            el.appendChild(rotulo);
             el.addEventListener('mousedown', (e) => {
                 e.preventDefault();
                 selectAutocompleteItem(idx);
@@ -440,7 +444,20 @@
         return [];
     }
 
-    // Salva o histórico atual no localStorage do professor
+    // Escapa texto simples (histórico antigo, gravado como plain text)
+    function escaparTexto(texto) {
+        return String(texto)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/\n/g, '<br>\n');
+    }
+
+    // Salva o histórico atual no localStorage do professor.
+    // Guarda TAMBÉM o HTML já renderizado pelo servidor (filtro markdown_safe):
+    // ele nasce escapado, então restaurá-lo não abre espaço para injeção.
     function salvarHistorico() {
         const professorId = professorIdInput ? professorIdInput.value : '';
         const key = getHistoricoKey(professorId);
@@ -456,6 +473,8 @@
             items.push({
                 papel: balao.classList.contains('msg-aluno') ? 'aluno' : 'professor',
                 texto: corpo.textContent.trim(),
+                html: corpo.innerHTML,
+                renderado: true,
             });
         }
 
@@ -484,9 +503,17 @@
         historico.forEach(item => {
             const msg = document.createElement('div');
             msg.className = `msg ${item.papel === 'aluno' ? 'msg-aluno' : 'msg-professor'}`;
+            // Entrada nova: HTML gerado pelo servidor (já escapado). Entrada
+            // antiga (só `texto`): escapa aqui antes de inserir — nunca HTML cru.
+            const conteudo = (item.renderado && typeof item.html === 'string')
+                ? item.html
+                : escaparTexto(item.texto || '');
+            const avatares = item.papel === 'aluno'
+                ? '<i class="bi bi-person-fill"></i>'
+                : '<i class="bi bi-mortarboard-fill"></i>';
             msg.innerHTML = `
-                <span class="msg-avatar"><i class="bi bi-person-fill"></i></span>
-                <div class="msg-corpo">${item.texto}</div>
+                <span class="msg-avatar">${avatares}</span>
+                <div class="msg-corpo">${conteudo}</div>
             `;
             thread.appendChild(msg);
         });

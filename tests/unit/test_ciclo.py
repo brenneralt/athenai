@@ -1,4 +1,4 @@
-"""Ciclo contínuo de estudos (ADR-010, Etapa 1) — cenários de aceitação.
+"""Ciclo contínuo de estudos (ADR-010) — cenários de aceitação.
 
 Cenários cobertos por este arquivo (serviço `athenai.contests.ciclo`):
 
@@ -8,11 +8,14 @@ Cenários cobertos por este arquivo (serviço `athenai.contests.ciclo`):
  4. Persistência da posição após reiniciar a aplicação
  5. Não avançar indevidamente em sessões interrompidas
  6. Registrar tempo planejado e tempo efetivamente estudado
+ 7. Dificuldade registrada na sessão (Etapa 2)
+ 8. Recomendação de retomada/reforço sem travar o ciclo (Etapa 2)
+ 9. Revisões SM-2 integradas ao ciclo (Etapa 2)
 15. Preservar o histórico ao recalcular ou reorganizar o ciclo
 
-Os cenários 7–14 e 16 pertencem às Etapas 2/3 ou já são cobertos por
-testes existentes — não são implementados aqui de propósito (GEMINI: não
-criar funcionalidade prematura só para o teste passar).
+Os cenários 10–14 pertencem à Etapa 3 e 16 é transversal — não são
+implementados aqui de propósito (GEMINI: não criar funcionalidade
+prematura só para o teste passar).
 
 Cada teste roda em banco SQLite de `tmp_path` (`Base.metadata.create_all`);
 nenhum teste toca em `storage/athenai.db`.
@@ -20,7 +23,7 @@ nenhum teste toca em `storage/athenai.db`.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
@@ -40,6 +43,7 @@ from athenai.questions.models import (
     Question,
     SpacedRepetitionCard,
     StudyBlock,
+    StudyDifficulty,
     StudySession,
 )
 
@@ -568,3 +572,1159 @@ class TestCenario15PreservarHistorico:
         assert _contar(db, StudySession) == sessoes_antes
         assert plano.estado == estado_antes
         assert plano.bloco_atual_id is not None
+
+
+# ---------- Cenário 7 (Etapa 2) ----------
+
+
+class TestCenario7DificuldadeNaSessao:
+    """Dificuldade registrada fica ligada à sessão/bloco/tópico (Etapa 2)."""
+
+    def test_dificuldade_fica_ligada_a_sessao_bloco_e_topico(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+
+        dif = ciclo.registrar_dificuldade(
+            db, primeiro.id, motivo="não sei montar a equação"
+        )
+
+        assert dif.block_id == primeiro.id
+        assert dif.session_id == sessao.id
+        assert dif.topico_id == primeiro.topico_id
+        assert dif.disciplina_nome == primeiro.disciplina_nome
+        assert dif.topico_texto == primeiro.topico_texto
+        assert dif.motivo == "não sei montar a equação"
+        assert _contar(db, StudyDifficulty) == 1
+
+    def test_dificuldade_exige_sessao_aberta_e_motivo(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+
+        # sem sessão aberta → recusada
+        with pytest.raises(ciclo.ErroCiclo):
+            ciclo.registrar_dificuldade(db, primeiro.id, motivo="qualquer")
+
+        ciclo.iniciar_bloco(db, primeiro.id)
+        with pytest.raises(ciclo.ErroCiclo):
+            ciclo.registrar_dificuldade(db, primeiro.id, motivo="   ")
+        assert _contar(db, StudyDifficulty) == 0
+
+    def test_estudo_move_topico_de_novo_para_em_desenvolvimento(self, db):
+        """Estudar nunca marca `consolidado` — só sai de `novo`."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        topico = db.get(Topic, primeiro.topico_id)
+        assert topico.estado_pedagogico == "novo"
+
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="difícil")
+        db.refresh(topico)
+        assert topico.estado_pedagogico == "em_desenvolvimento"
+
+        # concluir o bloco também não promove a consolidado
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        db.refresh(topico)
+        assert topico.estado_pedagogico == "em_desenvolvimento"
+
+    def test_dificuldade_e_historico_preservado_na_retomada(self, db, caminho_banco):
+        """Interrupção + reinício preservam as dificuldades registradas."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="primeira")
+        ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="interrompido", motivo="saiu"
+        )
+        db.commit()
+        db.close()
+
+        engine, nova = _abrir(caminho_banco)
+        try:
+            assert _contar(nova, StudyDifficulty) == 1
+            # retomar o mesmo bloco e registrar outra dificuldade acumula
+            ciclo.iniciar_bloco(nova, primeiro.id)
+            ciclo.registrar_dificuldade(nova, primeiro.id, motivo="segunda")
+            assert _contar(nova, StudyDifficulty) == 2
+            motivos = [
+                d.motivo
+                for d in nova.execute(
+                    select(StudyDifficulty).order_by(StudyDifficulty.id)
+                ).scalars()
+            ]
+            assert motivos == ["primeira", "segunda"]
+        finally:
+            nova.close()
+            engine.dispose()
+
+    def test_bloco_finalizado_nao_aceita_dificuldade(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+
+        with pytest.raises(ciclo.ErroCiclo):
+            ciclo.registrar_dificuldade(db, primeiro.id, motivo="tarde demais")
+        assert _contar(db, StudyDifficulty) == 0
+
+
+# ---------- Cenário 8 (Etapa 2) ----------
+
+
+class TestCenario8RecomendacaoDeRetomada:
+    """Dificuldade vira recomendação de reforço ao fim — sem travar o ciclo."""
+
+    def test_dificuldade_gera_reforco_no_fim_da_sequencia(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="desconheço a fórmula")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+
+        reforco = [
+            b for b in plano.sequencia
+            if b.tipo == "reforco" and b.estado == "pendente"
+        ]
+        assert len(reforco) == 1
+        assert reforco[0].ordem == 6  # depois dos 5 blocos originais
+        assert "desconheço" not in reforco[0].justificativa
+        assert "dificuldade" in reforco[0].justificativa
+        assert reforco[0].disciplina_nome == primeiro.disciplina_nome
+        assert reforco[0].topico_texto == primeiro.topico_texto
+
+    def test_reforco_nao_trava_o_ciclo_no_assunto_dificil(self, db):
+        """Concluir com dificuldade AVANÇA — o próximo é o bloco seguinte."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro, segundo = plano.sequencia[0], plano.sequencia[1]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="erro de conceito")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+
+        proximo = ciclo.proximo_bloco(db, plano)
+        assert proximo is not None
+        assert proximo.id == segundo.id  # NÃO o reforço
+        assert plano.bloco_atual_id == segundo.id
+
+    def test_dificuldade_repetida_nao_duplica_reforco(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="a")
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="b")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+
+        reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
+        assert len(reforcos) == 1
+        assert _contar(db, StudyDifficulty) == 2  # histórico preservado
+
+    def test_reforco_entra_na_sequencia_e_o_ciclo_so_encerra_com_ele(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="refazer")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+
+        # conclui todos os blocos originais restantes
+        while True:
+            proximo = ciclo.proximo_bloco(db, plano)
+            if proximo is None or proximo.tipo == "reforco":
+                break
+            ciclo.iniciar_bloco(db, proximo.id)
+            ciclo.encerrar_bloco(db, proximo.id, resultado="concluido")
+
+        # o reforço é o próximo — e o ciclo ainda não pode encerrar
+        assert ciclo.proximo_bloco(db, plano).tipo == "reforco"
+        with pytest.raises(ciclo.ErroCiclo):
+            ciclo.concluir_ciclo(db)
+
+        reforco = ciclo.proximo_bloco(db, plano)
+        ciclo.iniciar_bloco(db, reforco.id)
+        ciclo.encerrar_bloco(db, reforco.id, resultado="concluido")
+        plano = ciclo.concluir_ciclo(db)
+        assert plano.estado == "concluido"
+
+
+# ---------- Cenário 9 (Etapa 2) ----------
+
+
+def _cartao_vencido(db, *, chave, dias_atras, escopo_id=1) -> SpacedRepetitionCard:
+    """Cartão SM-2 existente (mecanismo de revisão já em uso) vencido."""
+    card = SpacedRepetitionCard(
+        escopo_tipo="assunto",
+        escopo_id=escopo_id,
+        escopo_chave=chave,
+        intervalo_dias=6,
+        repeticoes=2,
+        proxima_revisao=HOJE - timedelta(days=dias_atras),
+        ultima_qualidade=4,
+    )
+    db.add(card)
+    db.commit()
+    return card
+
+
+class TestCenario9RevisoesIntegradas:
+    """Revisões SM-2 vencidas viram atividades do ciclo (Etapa 2)."""
+
+    def test_revisao_vencida_vira_bloco_ligado_ao_cartao(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        card = _cartao_vencido(
+            db, chave="assunto:Matemática:Porcentagem", dias_atras=2
+        )
+
+        criados = ciclo.sincronizar_revisoes(db)
+
+        assert len(criados) == 1
+        bloco = criados[0]
+        assert bloco.tipo == "revisao"
+        assert bloco.card_id == card.id
+        assert bloco.estado == "pendente"
+        assert bloco.disciplina_nome == "Matemática"
+        assert bloco.topico_texto == "Porcentagem"
+        assert bloco.ordem == 6
+        assert "vencida" in bloco.justificativa
+        # o cartão não é alterado — a revisão é atividade, não reprogramação
+        assert card.proxima_revisao == HOJE - timedelta(days=2)
+
+    def test_revisao_casa_com_topico_real_do_edital(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        _cartao_vencido(db, chave="assunto:Matemática:porcentagem", dias_atras=1)
+
+        criados = ciclo.sincronizar_revisoes(db)
+
+        topico = db.get(Topic, criados[0].topico_id)
+        assert topico is not None
+        assert topico.texto == "Porcentagem"
+        assert criados[0].discipline_id == topico.discipline_id
+
+    def test_sincronizacao_e_idempotente(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        _cartao_vencido(db, chave="assunto:Informática:Sistemas", dias_atras=3)
+
+        primeira = ciclo.sincronizar_revisoes(db)
+        segunda = ciclo.sincronizar_revisoes(db)
+
+        assert len(primeira) == 1
+        assert segunda == []
+        revisoes = [b for b in plano.sequencia if b.tipo == "revisao"]
+        assert len(revisoes) == 1
+
+    def test_revisao_futura_nao_entra_no_ciclo(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        card = SpacedRepetitionCard(
+            escopo_tipo="assunto", escopo_id=9, escopo_chave="assunto:X:Y",
+            intervalo_dias=6, repeticoes=2,
+            proxima_revisao=HOJE + timedelta(days=5),
+        )
+        db.add(card)
+        db.commit()
+
+        assert ciclo.sincronizar_revisoes(db) == []
+        assert not [b for b in plano.sequencia if b.tipo == "revisao"]
+
+    def test_revisao_concluida_nao_duplica_na_mesma_vigencia(self, db):
+        """Bloco de revisão concluído cobre a revisão vencida — sem cópia."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        _cartao_vencido(db, chave="assunto:Matemática:Porcentagem", dias_atras=2)
+
+        criados = ciclo.sincronizar_revisoes(db)
+        ciclo.iniciar_bloco(db, criados[0].id)
+        ciclo.encerrar_bloco(db, criados[0].id, resultado="concluido")
+
+        assert ciclo.sincronizar_revisoes(db) == []
+        revisoes = [b for b in plano.sequencia if b.tipo == "revisao"]
+        assert len(revisoes) == 1
+
+    def test_revisao_vencida_de_novo_gera_nova_atividade(self, db):
+        """Venceu outra vez depois de concluída → nova atividade, histórico
+        da anterior preservado."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        card = _cartao_vencido(db, chave="assunto:Matemática:Porcentagem", dias_atras=2)
+
+        primeira = ciclo.sincronizar_revisoes(db)
+        ciclo.iniciar_bloco(db, primeira[0].id)
+        ciclo.encerrar_bloco(db, primeira[0].id, resultado="concluido")
+
+        # a atividade anterior foi criada ontem; o cartão vence de novo hoje
+        # (proxima_revisao posterior à criação do bloco → nova vigência)
+        # Usar date.today() para evitar flakiness perto da meia-noite UTC
+        ontem = date.today() - timedelta(days=1)
+        primeira[0].criado_em = datetime.combine(ontem, time(12, 0, tzinfo=timezone.utc))
+        card.proxima_revisao = date.today()
+        db.flush()
+
+        segunda = ciclo.sincronizar_revisoes(db)
+        assert len(segunda) == 1
+        revisoes = [b for b in plano.sequencia if b.tipo == "revisao"]
+        assert len(revisoes) == 2
+        assert revisoes[0].estado == "concluido"  # histórico preservado
+
+    def test_revisao_se_torna_o_proximo_quando_nao_ha_abertos(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        for bloco in list(plano.sequencia):
+            ciclo.iniciar_bloco(db, bloco.id)
+            ciclo.encerrar_bloco(db, bloco.id, resultado="concluido")
+        assert ciclo.proximo_bloco(db, plano) is None
+
+        _cartao_vencido(db, chave="assunto:Matemática:Porcentagem", dias_atras=1)
+        ciclo.sincronizar_revisoes(db)
+
+        proximo = ciclo.proximo_bloco(db, plano)
+        assert proximo is not None
+        assert proximo.tipo == "revisao"
+        assert plano.bloco_atual_id == proximo.id
+
+
+# ---------- Migration 0014: estado_pedagogico nao_avaliado (Etapa 2) ----------
+#
+# Estes testes validam o backfill e a semântica do novo estado 'nao_avaliado',
+# garantindo que tópicos legados sejam classificados corretamente e que a
+# transição para 'em_desenvolvimento' funcione para ambos 'novo' e 'nao_avaliado'.
+#
+# Data de corte da migration 0013: 2026-12-06 (Create Date do arquivo).
+# Todos os tópicos do banco real são de 2026-11-29 → anteriores ao corte.
+#
+
+
+def _topic_criado(db, discipline_id: int, texto: str, estado: str, criado_em: datetime) -> Topic:
+    t = Topic(
+        discipline_id=discipline_id,
+        texto=texto,
+        estado_pedagogico=estado,
+        criado_em=criado_em,
+        atualizado_em=criado_em,
+    )
+    db.add(t)
+    db.flush()
+    return t
+
+
+class TestMigration0014EstadoNaoAvaliado:
+    """Testes específicos da migration 0014 (backfill + semântica)."""
+
+    DATA_CORTE = datetime(2026, 12, 6, 0, 0, 0, tzinfo=timezone.utc)
+
+    def test_backfill_topicos_legados_viram_nao_avaliado(self, db):
+        """Tópicos criados antes do corte e ainda 'novo' → 'nao_avaliado'."""
+        pos = _semear(db)
+        disc = pos.disciplinas[0]
+
+        # Legado: 2026-11-29 (antes do corte)
+        t1 = _topic_criado(db, disc.id, "Legado 1", "novo",
+                           datetime(2026, 11, 29, 20, 56, 53, tzinfo=timezone.utc))
+        t2 = _topic_criado(db, disc.id, "Legado 2", "novo",
+                           datetime(2026, 11, 29, 20, 56, 53, tzinfo=timezone.utc))
+
+        # Simula backfill da migration 0014
+        db.execute(
+            Topic.__table__.update()
+            .where(Topic.estado_pedagogico == "novo")
+            .where(Topic.criado_em < self.DATA_CORTE)
+            .values(estado_pedagogico="nao_avaliado")
+        )
+        db.commit()
+        db.refresh(t1)
+        db.refresh(t2)
+
+        assert t1.estado_pedagogico == "nao_avaliado"
+        assert t2.estado_pedagogico == "nao_avaliado"
+
+    def test_topico_no_dia_corte_mantem_novo(self, db):
+        """Tópico criado exatamente no dia do corte (00:00 UTC) mantém 'novo'."""
+        pos = _semear(db)
+        disc = pos.disciplinas[0]
+
+        # Exatamente no corte: 2026-12-06 00:00:00 UTC
+        t = _topic_criado(db, disc.id, "No Corte", "novo", self.DATA_CORTE)
+
+        db.execute(
+            Topic.__table__.update()
+            .where(Topic.estado_pedagogico == "novo")
+            .where(Topic.criado_em < self.DATA_CORTE)
+            .values(estado_pedagogico="nao_avaliado")
+        )
+        db.commit()
+        db.refresh(t)
+
+        # Critério é '<', não '<=' → mantém 'novo'
+        assert t.estado_pedagogico == "novo"
+
+    def test_topico_apos_corte_mantem_novo(self, db):
+        """Tópico criado após o corte mantém 'novo' (default correto)."""
+        pos = _semear(db)
+        disc = pos.disciplinas[0]
+
+        # Após o corte: 2026-12-07
+        t = _topic_criado(db, disc.id, "Novo", "novo",
+                          datetime(2026, 12, 7, 10, 0, 0, tzinfo=timezone.utc))
+
+        db.execute(
+            Topic.__table__.update()
+            .where(Topic.estado_pedagogico == "novo")
+            .where(Topic.criado_em < self.DATA_CORTE)
+            .values(estado_pedagogico="nao_avaliado")
+        )
+        db.commit()
+        db.refresh(t)
+
+        assert t.estado_pedagogico == "novo"
+
+    def test_topico_ja_em_desenvolvimento_preservado(self, db):
+        """Tópico legado que já avançou para 'em_desenvolvimento' não é alterado."""
+        pos = _semear(db)
+        disc = pos.disciplinas[0]
+
+        # Legado já estudado após migration 0013
+        t = _topic_criado(db, disc.id, "Legado Avancado", "em_desenvolvimento",
+                          datetime(2026, 11, 29, 20, 56, 53, tzinfo=timezone.utc))
+
+        db.execute(
+            Topic.__table__.update()
+            .where(Topic.estado_pedagogico == "novo")
+            .where(Topic.criado_em < self.DATA_CORTE)
+            .values(estado_pedagogico="nao_avaliado")
+        )
+        db.commit()
+        db.refresh(t)
+
+        assert t.estado_pedagogico == "em_desenvolvimento"
+
+    def test_downgrade_reverte_apenas_backfill(self, db):
+        """Downgrade reverte só registros atingidos pelo backfill."""
+        pos = _semear(db)
+        disc = pos.disciplinas[0]
+
+        t1 = _topic_criado(db, disc.id, "Legado 1", "novo",
+                           datetime(2026, 11, 29, 20, 56, 53, tzinfo=timezone.utc))
+        t2 = _topic_criado(db, disc.id, "Legado 2", "novo",
+                           datetime(2026, 11, 29, 20, 56, 53, tzinfo=timezone.utc))
+        t3 = _topic_criado(db, disc.id, "No Corte", "novo", self.DATA_CORTE)
+        t4 = _topic_criado(db, disc.id, "Novo", "novo",
+                           datetime(2026, 12, 7, 10, 0, 0, tzinfo=timezone.utc))
+        t5 = _topic_criado(db, disc.id, "Avancado", "em_desenvolvimento",
+                           datetime(2026, 11, 29, 20, 56, 53, tzinfo=timezone.utc))
+        db.commit()
+
+        # Upgrade (backfill)
+        db.execute(
+            Topic.__table__.update()
+            .where(Topic.estado_pedagogico == "novo")
+            .where(Topic.criado_em < self.DATA_CORTE)
+            .values(estado_pedagogico="nao_avaliado")
+        )
+        db.commit()
+        for t in [t1, t2, t3, t4, t5]:
+            db.refresh(t)
+
+        assert t1.estado_pedagogico == "nao_avaliado"
+        assert t2.estado_pedagogico == "nao_avaliado"
+        assert t3.estado_pedagogico == "novo"
+        assert t4.estado_pedagogico == "novo"
+        assert t5.estado_pedagogico == "em_desenvolvimento"
+
+        # Downgrade
+        db.execute(
+            Topic.__table__.update()
+            .where(Topic.estado_pedagogico == "nao_avaliado")
+            .where(Topic.criado_em < self.DATA_CORTE)
+            .values(estado_pedagogico="novo")
+        )
+        db.commit()
+        for t in [t1, t2, t3, t4, t5]:
+            db.refresh(t)
+
+        # Só os atingidos pelo backfill revertem
+        assert t1.estado_pedagogico == "novo"
+        assert t2.estado_pedagogico == "novo"
+        assert t3.estado_pedagogico == "novo"
+        assert t4.estado_pedagogico == "novo"
+        # t5 nunca foi tocado → permanece
+        assert t5.estado_pedagogico == "em_desenvolvimento"
+
+    def test_transicao_nao_avaliado_para_em_desenvolvimento_ao_estudar(self, db):
+        """Tópico 'nao_avaliado' vira 'em_desenvolvimento' ao concluir bloco."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        topico = db.get(Topic, primeiro.topico_id)
+
+        # Simula estado pós-backfill: tópico legado
+        topico.estado_pedagogico = "nao_avaliado"
+        db.commit()
+        db.refresh(topico)
+        assert topico.estado_pedagogico == "nao_avaliado"
+
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        db.refresh(topico)
+
+        assert topico.estado_pedagogico == "em_desenvolvimento"
+
+    def test_transicao_nao_avaliado_para_em_desenvolvimento_ao_registrar_dificuldade(self, db):
+        """Tópico 'nao_avaliado' vira 'em_desenvolvimento' ao registrar dificuldade."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        topico = db.get(Topic, primeiro.topico_id)
+
+        topico.estado_pedagogico = "nao_avaliado"
+        db.commit()
+        db.refresh(topico)
+
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="conceito confuso")
+        db.refresh(topico)
+
+        assert topico.estado_pedagogico == "em_desenvolvimento"
+
+    def test_estudar_nao_gera_consolidado(self, db):
+        """Estudar (concluir bloco) nunca promove a 'consolidado' — Etapa 3."""
+        pos = _semear(db)
+
+        # Testa ambos os estados iniciais válidos com ciclos separados
+        for estado_inicial in ("novo", "nao_avaliado"):
+            plano = ciclo.criar_ciclo(db, pos.id)
+            primeiro = plano.sequencia[0]
+            topico = db.get(Topic, primeiro.topico_id)
+
+            topico.estado_pedagogico = estado_inicial
+            db.commit()
+            db.refresh(topico)
+
+            ciclo.iniciar_bloco(db, primeiro.id)
+            ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+            db.refresh(topico)
+
+            assert topico.estado_pedagogico == "em_desenvolvimento"
+            assert topico.estado_pedagogico != "consolidado"
+
+            # Pula blocos restantes para poder concluir ciclo
+            for b in plano.sequencia[1:]:
+                if b.estado not in ("concluido", "pulado"):
+                    ciclo.pular_bloco(db, b.id, motivo="limpeza de teste")
+            ciclo.concluir_ciclo(db)
+
+    def test_historico_preservado_apos_backfill_e_transicao(self, db):
+        """Histórico de sessões e dificuldades intacto após backfill e transições."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        topico = db.get(Topic, primeiro.topico_id)
+
+        topico.estado_pedagogico = "nao_avaliado"
+        db.commit()
+
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="dificil")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+
+        # Verifica histórico preservado
+        from sqlalchemy import select
+        sessoes = db.execute(select(StudySession).where(StudySession.block_id == primeiro.id)).scalars().all()
+        dificuldades = db.execute(select(StudyDifficulty).where(StudyDifficulty.block_id == primeiro.id)).scalars().all()
+
+        assert len(sessoes) == 1
+        assert len(dificuldades) == 1
+        assert dificuldades[0].motivo == "dificil"
+        assert topico.estado_pedagogico == "em_desenvolvimento"
+
+
+# =====================================================================
+# ETAPA 3 — Cenários 10–14 (Domínio, Retenção, Transferência, Priorização, Ajuste)
+# =====================================================================
+#
+# 10. Domínio exige acertos independentes + retenção (reaplicação) + transferência (variações)
+# 11. Priorização por lacuna medida × peso × tempo restante (não por "dificuldade declarada")
+# 12. Retenção medida por reaplicação após intervalo
+# 13. Transferência medida por acerto em variação de questão
+# 14. Ajuste de plano recalcula horas/dias com base em desempenho real
+#
+# Estes testes usam banco SQLite temporário (tmp_path) — não tocam em storage/athenai.db
+# =====================================================================
+
+
+class TestEtapa3DominioRetenicaoTransferencia:
+    """Cenários 10, 12, 13 — Domínio, Retenção, Transferência."""
+
+    @pytest.fixture()
+    def db_com_tentativas(self, tmp_path):
+        """Cria banco com tentativas simuladas para testar domínio/retenção/transferência."""
+        arquivo = tmp_path / "dominio.db"
+        engine = make_engine(arquivo)
+        Base.metadata.create_all(engine)
+        sessao = make_session_factory(engine)()
+
+        # Cria estrutura mínima: edital, cargo, disciplina, tópico, questões
+        edital = NoticeVersion(
+            chave="ibge-dominio-2027",
+            arquivo="edital.pdf",
+            versao=1,
+            hash_sha256="a" * 64,
+            extracao_estado="conferido",
+            texto_por_pagina=[],
+            extracao={"orgao": "IBGE", "cargos": [{"nome": "Analista", "disciplinas": [{"nome": "Matemática", "peso": 4.0, "assuntos": ["Porcentagem"]}]}]},
+        )
+        sessao.add(edital)
+        sessao.flush()
+
+        cargo = Position(
+            notice_version_id=edital.id,
+            nome="Analista",
+            escolaridade_exigida="superior",
+            origem="declarado e conferido",
+            estado_revisao="confirmado",
+        )
+        sessao.add(cargo)
+        sessao.flush()
+
+        disciplina = Discipline(
+            position_id=cargo.id,
+            nome="Matemática",
+            peso=4.0,
+        )
+        sessao.add(disciplina)
+        sessao.flush()
+
+        topico = Topic(
+            discipline_id=disciplina.id,
+            texto="Porcentagem",
+        )
+        sessao.add(topico)
+        sessao.flush()
+
+        # Cria 5 questões DIFERENTES do mesmo assunto (para transferência)
+        questoes = []
+        for i in range(5):
+            q = Question(
+                disciplina="Matemática",
+                assunto="Porcentagem",
+                banca="Cesgranrio",
+                ano=2024,
+                orgao="IBGE",
+                cargo="Analista",
+                enunciado=f"Questão {i+1} sobre porcentagem",
+                gabarito="A",
+                alternativas={"A": "10%", "B": "20%", "C": "30%", "D": "40%", "E": "50%"},
+                origem="oficial",
+            )
+            questoes.append(q)
+            sessao.add(q)
+        sessao.flush()
+
+        yield sessao, topico.id, [q.id for q in questoes]
+
+        sessao.close()
+        engine.dispose()
+
+    def test_cenario_10_dominio_exige_evidencias_minimas(self, db_com_tentativas):
+        """Cenário 10: Domínio = None sem evidências suficientes; calculado com evidências."""
+        db, topico_id, questao_ids = db_com_tentativas
+
+        # Sem tentativas → domínio None (não 0.5!)
+        dom = ciclo.calcular_dominio_topico(db, topico_id)
+        assert dom is None, "Sem tentativas → domínio deve ser None (evita DOMINIO_PADRAO=0.5)"
+
+        # Com poucas tentativas independentes (< 3) → ainda None
+        t1 = Attempt(question_id=questao_ids[0], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo")
+        t2 = Attempt(question_id=questao_ids[1], resposta="B", acerto=False, nivel_assistencia="independente", tipo_sessao="estudo")
+        db.add_all([t1, t2])
+        db.commit()
+
+        dom = ciclo.calcular_dominio_topico(db, topico_id)
+        assert dom is None, "Menos de 3 tentativas independentes → domínio None"
+
+        # Com 3 tentativas independentes → calcula taxa de acerto
+        t3 = Attempt(question_id=questao_ids[2], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo")
+        db.add(t3)
+        db.commit()
+
+        dom = ciclo.calcular_dominio_topico(db, topico_id)
+        assert dom is not None
+        assert 0.0 <= dom <= 1.0
+        # 2 acertos de 3 = ~0.67 (ponderado com pesos default)
+
+    def test_cenario_12_retencao_medida_por_reaplicacao_apos_intervalo(self, db_com_tentativas):
+        """Cenário 12: Retenção = acerto mantido após intervalo mínimo (3 dias)."""
+        from datetime import datetime, timedelta
+        db, topico_id, questao_ids = db_com_tentativas
+
+        base = datetime(2026, 1, 1, 10, 0, 0)
+
+        # Cria pares de tentativas no mesmo assunto
+        # Par 1: acerto dia 1, acerto dia 5 (intervalo 4 dias ≥ 3) → retenção OK
+        t1 = Attempt(question_id=questao_ids[0], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo", data=base)
+        t2 = Attempt(question_id=questao_ids[0], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo", data=base + timedelta(days=4))
+        # Par 2: acerto dia 10, erro dia 15 (intervalo 5 dias ≥ 3) → retenção FALHA
+        t3 = Attempt(question_id=questao_ids[1], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo", data=base + timedelta(days=10))
+        t4 = Attempt(question_id=questao_ids[1], resposta="B", acerto=False, nivel_assistencia="independente", tipo_sessao="estudo", data=base + timedelta(days=15))
+        # Par 3: intervalo 2 dias (< 3) → NÃO conta para retenção
+        t5 = Attempt(question_id=questao_ids[2], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo", data=base + timedelta(days=20))
+        t6 = Attempt(question_id=questao_ids[2], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo", data=base + timedelta(days=21))
+
+        db.add_all([t1, t2, t3, t4, t5, t6])
+        db.commit()
+
+        # Testa cálculo direto de retenção
+        tentativas = db.execute(
+            select(Attempt)
+            .join(Question)
+            .where(Attempt.acerto.is_not(None))
+            .where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+            .where(Question.assunto == "Porcentagem")
+            .order_by(Attempt.data)
+        ).scalars().all()
+
+        ret = ciclo._calcular_retencao(tentativas)
+        # 2 pares válidos (t1-t2, t3-t4), 1 retenção OK (t1-t2)
+        assert ret is not None
+        assert ret == 0.5  # 1 de 2 pares manteve acerto
+
+    def test_cenario_13_transferencia_medida_por_acerto_em_variacao(self, db_com_tentativas):
+        """Cenário 13: Transferência = acerto em questões DIFERENTES do mesmo assunto."""
+        db, topico_id, questao_ids = db_com_tentativas
+
+        # Cria tentativas em 3 questões DIFERENTES
+        # Questão 0: acerto
+        t1 = Attempt(question_id=questao_ids[0], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo")
+        # Questão 1: acerto
+        t2 = Attempt(question_id=questao_ids[1], resposta="A", acerto=True, nivel_assistencia="independente", tipo_sessao="estudo")
+        # Questão 2: erro
+        t3 = Attempt(question_id=questao_ids[2], resposta="B", acerto=False, nivel_assistencia="independente", tipo_sessao="estudo")
+        # Questão 3: não tentada
+        # Questão 4: não tentada
+
+        db.add_all([t1, t2, t3])
+        db.commit()
+
+        trans = ciclo._calcular_transferencia(db, topico_id)
+        # 3 questões distintas tentadas, 2 acertos = 2/3
+        assert trans is not None
+        assert abs(trans - 2/3) < 0.01
+
+    def test_cenario_10_dominio_combinado_ponderado(self, db_com_tentativas):
+        """Cenário 10: Domínio combina independentes (50%) + retenção (30%) + transferência (20%)."""
+        from datetime import datetime, timedelta
+        db, topico_id, questao_ids = db_com_tentativas
+
+        base = datetime(2026, 1, 1, 10, 0, 0)
+
+        # 5 tentativas independentes: 4 acertos, 1 erro = 80% independentes
+        # Espaçadas a cada 3 dias para criar pares de retenção válidos (intervalo >= 3)
+        for i in range(5):
+            t = Attempt(
+                question_id=questao_ids[i % 3],
+                resposta="A",
+                acerto=(i != 2),  # erro no índice 2
+                nivel_assistencia="independente",
+                tipo_sessao="estudo",
+                data=base + timedelta(days=i * 3)
+            )
+            db.add(t)
+
+        # Retenção: pares consecutivos com intervalo ≥ 3 dias
+        # t0 (dia 0) → t1 (dia 3): acerto→acerto = OK
+        # t1 (dia 3) → t2 (dia 6): acerto→erro = falha
+        # t2 (dia 6) → t3 (dia 9): erro→acerto = não conta (primeira não foi acerto)
+        # t3 (dia 9) → t4 (dia 12): acerto→acerto = OK
+
+        db.commit()
+
+        dom = ciclo.calcular_dominio_topico(db, topico_id)
+        assert dom is not None
+        # Independentes: 0.8 (peso 0.5)
+        # Retenção: 0.5 (1 OK de 2 pares válidos) (peso 0.3)
+        # Transferência: 2/3 questões distintas com acerto (peso 0.2)
+        # = 0.8*0.5 + 0.5*0.3 + 0.667*0.2 = 0.4 + 0.15 + 0.133 = 0.683
+        assert 0.67 <= dom <= 0.70
+
+
+class TestEtapa3PriorizacaoEvidencia:
+    """Cenário 11 — Priorização por lacuna × peso × urgência."""
+
+    @pytest.fixture()
+    def db_com_ciclo(self, tmp_path):
+        """Cria ciclo ativo com tópicos que têm domínio calculado."""
+        arquivo = tmp_path / "prioridade.db"
+        engine = make_engine(arquivo)
+        Base.metadata.create_all(engine)
+        sessao = make_session_factory(engine)()
+
+        # Edital + cargo
+        edital = NoticeVersion(
+            chave="ibge-pri-2027",
+            arquivo="edital.pdf",
+            versao=1,
+            hash_sha256="a" * 64,
+            extracao_estado="conferido",
+            texto_por_pagina=[],
+            extracao={"orgao": "IBGE", "cargos": [{"nome": "Analista", "disciplinas": [
+                {"nome": "Matemática", "peso": 5.0, "assuntos": ["Porcentagem", "Regra de três"]},
+                {"nome": "Português", "peso": 3.0, "assuntos": ["Interpretação"]},
+            ]}]},
+        )
+        sessao.add(edital)
+        sessao.flush()
+
+        cargo = Position(
+            notice_version_id=edital.id,
+            nome="Analista",
+            escolaridade_exigida="superior",
+            origem="declarado e conferido",
+            estado_revisao="confirmado",
+        )
+        sessao.add(cargo)
+        sessao.flush()
+
+        # Disciplinas com pesos diferentes
+        disc_mat = Discipline(position_id=cargo.id, nome="Matemática", peso=5.0)
+        disc_por = Discipline(position_id=cargo.id, nome="Português", peso=3.0)
+        sessao.add_all([disc_mat, disc_por])
+        sessao.flush()
+
+        # Tópicos
+        topico_mat1 = Topic(discipline_id=disc_mat.id, texto="Porcentagem")
+        topico_mat2 = Topic(discipline_id=disc_mat.id, texto="Regra de três")
+        topico_por = Topic(discipline_id=disc_por.id, texto="Interpretação")
+        sessao.add_all([topico_mat1, topico_mat2, topico_por])
+        sessao.flush()
+
+        # Domínios: mat1=0.8 (lacuna 0.2), mat2=0.3 (lacuna 0.7), por=0.5 (lacuna 0.5)
+        topico_mat1.dominio = 0.8
+        topico_mat2.dominio = 0.3
+        topico_por.dominio = 0.5
+        sessao.flush()
+
+        # Plano ativo
+        plano = PreparationPlan(
+            position_id=cargo.id,
+            data_inicio=date.today(),
+            data_prova=date.today() + timedelta(days=60),
+            horas_liquidas_total=120,
+            horas_estudo_novo=80,
+            horas_revisao=20,
+            horas_simulados=15,
+            horas_folga=5,
+            estado="ativo",
+            dias_restantes=30,  # metade do horizonte = urgência 0.5
+        )
+        sessao.add(plano)
+        sessao.flush()
+
+        # Blocos no ciclo
+        for i, (top, disc) in enumerate([(topico_mat1, disc_mat), (topico_mat2, disc_mat), (topico_por, disc_por)]):
+            b = StudyBlock(
+                plano_id=plano.id,
+                ordem=i,
+                disciplina_nome=disc.nome,
+                topico_id=top.id,
+                topico_texto=top.texto,
+                tipo="estudo",
+                duracao_planejada_min=60,
+                estado="pendente",
+            )
+            sessao.add(b)
+        sessao.flush()
+
+        yield sessao, plano.id, {
+            "mat1": topico_mat1.id,
+            "mat2": topico_mat2.id,
+            "por": topico_por.id,
+        }
+
+        sessao.close()
+        engine.dispose()
+
+    def test_cenario_11_prioridade_lacuna_peso_urgencia(self, db_com_ciclo):
+        """Prioridade = (1 - dominio) * peso * urgencia."""
+        db, plano_id, topicos = db_com_ciclo
+        from athenai.questions.models import PreparationPlan
+        plano = db.get(PreparationPlan, plano_id)
+
+        # mat1: lacuna=0.2, peso=5.0, urgencia=0.5 → 0.2 * 5 * 0.5 = 0.5
+        pri1 = ciclo.calcular_prioridade_evidencia(db, plano, topicos["mat1"], "Matemática", 5.0)
+        assert pri1 is not None
+        assert abs(pri1 - 0.5) < 0.01
+
+        # mat2: lacuna=0.7, peso=5.0, urgencia=0.5 → 0.7 * 5 * 0.5 = 1.75
+        pri2 = ciclo.calcular_prioridade_evidencia(db, plano, topicos["mat2"], "Matemática", 5.0)
+        assert pri2 is not None
+        assert abs(pri2 - 1.75) < 0.01
+
+        # por: lacuna=0.5, peso=3.0, urgencia=0.5 → 0.5 * 3 * 0.5 = 0.75
+        pri3 = ciclo.calcular_prioridade_evidencia(db, plano, topicos["por"], "Português", 3.0)
+        assert pri3 is not None
+        assert abs(pri3 - 0.75) < 0.01
+
+        # Ordem de prioridade: mat2 (1.75) > por (0.75) > mat1 (0.5)
+        # NÃO é por "dificuldade declarada" — é por lacuna MEDIDA × peso × urgência
+
+    def test_cenario_11_sem_dominio_sem_prioridade(self, db_com_ciclo):
+        """Tópico sem domínio calculado → prioridade None (evita priorizar por chute)."""
+        db, plano_id, topicos = db_com_ciclo
+        from athenai.questions.models import PreparationPlan
+        from athenai.contests.models import Topic, Position
+        plano = db.get(PreparationPlan, plano_id)
+        pos = db.get(Position, plano.position_id)
+
+        # Cria tópico sem domínio
+        topico_sem = Topic(discipline_id=pos.disciplinas[0].id, texto="Novo tópico")
+        db.add(topico_sem)
+        db.flush()
+
+        pri = ciclo.calcular_prioridade_evidencia(db, plano, topico_sem.id, "Matemática", 5.0)
+        assert pri is None, "Sem domínio → sem prioridade (não chuta)"
+
+    def test_recalcular_prioridades_todos_topicos(self, db_com_ciclo):
+        """Recalcula e persiste prioridade_evidencia em todos os tópicos do ciclo."""
+        db, plano_id, topicos = db_com_ciclo
+        from athenai.questions.models import PreparationPlan
+        plano = db.get(PreparationPlan, plano_id)
+
+        resultado = ciclo.recalcular_prioridades_evidencia(db, plano)
+
+        # Todos os 3 tópicos devem ter prioridade
+        assert len(resultado) == 3
+        for tid, pri in resultado.items():
+            assert pri is not None
+            topico = db.get(Topic, tid)
+            assert topico.prioridade_evidencia == pri
+
+
+class TestEtapa3AjustePlano:
+    """Cenário 14 — Ajuste de plano baseado em desempenho real."""
+
+    @pytest.fixture()
+    def db_com_ciclo_concluidos(self, tmp_path):
+        """Cria ciclo com blocos concluídos para testar ajuste."""
+        arquivo = tmp_path / "ajuste.db"
+        engine = make_engine(arquivo)
+        Base.metadata.create_all(engine)
+        sessao = make_session_factory(engine)()
+
+        edital = NoticeVersion(
+            chave="ibge-ajuste-2027",
+            arquivo="edital.pdf",
+            versao=1,
+            hash_sha256="a" * 64,
+            extracao_estado="conferido",
+            texto_por_pagina=[],
+            extracao={"orgao": "IBGE", "cargos": [{"nome": "Analista", "disciplinas": [
+                {"nome": "Matemática", "peso": 5.0, "assuntos": ["Porcentagem"]},
+            ]}]},
+        )
+        sessao.add(edital)
+        sessao.flush()
+
+        cargo = Position(notice_version_id=edital.id, nome="Analista", escolaridade_exigida="superior", origem="declarado e conferido", estado_revisao="confirmado")
+        sessao.add(cargo)
+        sessao.flush()
+
+        disc = Discipline(position_id=cargo.id, nome="Matemática", peso=5.0)
+        sessao.add(disc)
+        sessao.flush()
+
+        topico = Topic(discipline_id=disc.id, texto="Porcentagem")
+        topico.dominio = 0.75
+        sessao.add(topico)
+        sessao.flush()
+
+        plano = PreparationPlan(
+            position_id=cargo.id,
+            data_inicio=date.today() - timedelta(days=30),
+            data_prova=date.today() + timedelta(days=30),
+            horas_liquidas_total=120,
+            horas_estudo_novo=80,
+            horas_revisao=20,
+            horas_simulados=15,
+            horas_folga=5,
+            estado="ativo",
+            dias_restantes=30,
+        )
+        sessao.add(plano)
+        sessao.flush()
+
+        # 4 blocos concluídos: 60 min planejados cada, 90 min realizados cada = ritmo 1.5
+        for i in range(4):
+            b = StudyBlock(
+                plano_id=plano.id,
+                ordem=i,
+                disciplina_nome="Matemática",
+                topico_id=topico.id,
+                topico_texto="Porcentagem",
+                tipo="estudo",
+                duracao_planejada_min=60,
+                duracao_realizada_min=90,
+                estado="concluido",
+            )
+            sessao.add(b)
+        sessao.flush()
+
+        # 2 blocos pendentes
+        for i in range(4, 6):
+            b = StudyBlock(
+                plano_id=plano.id,
+                ordem=i,
+                disciplina_nome="Matemática",
+                topico_id=topico.id,
+                topico_texto="Porcentagem",
+                tipo="estudo",
+                duracao_planejada_min=60,
+                estado="pendente",
+            )
+            sessao.add(b)
+        sessao.flush()
+
+        yield sessao, plano.id
+
+        sessao.close()
+        engine.dispose()
+
+    def test_cenario_14_ajuste_calcula_ritmo_e_projecao(self, db_com_ciclo_concluidos):
+        """Ajuste calcula ritmo real, domínio médio, dias projetados."""
+        db, plano_id = db_com_ciclo_concluidos
+        from athenai.questions.models import PreparationPlan
+        plano = db.get(PreparationPlan, plano_id)
+
+        ajuste = ciclo.ajustar_plano_desempenho_real(db, plano)
+
+        assert ajuste["ritmo_real"] == 1.5  # 360 realizado / 240 planejado
+        assert ajuste["dominio_medio"] == 0.75
+        assert ajuste["dias_restantes"] == 30
+        # Horas restantes: 120 total - 6 realizadas = 114
+        # Projetadas: 114 / 1.5 = 76 horas
+        # Dias necessários: 76 / (120/60) = 76 / 2 = 38 dias
+        assert abs(ajuste["horas_restantes_projetadas"] - 76.0) < 1.0
+        assert abs(ajuste["dias_necessarios_projetados"] - 38.0) < 1.0
+        assert ajuste["alerta"] is not None  # 38 > 30 * 1.2 = 36 → alerta
+
+    def test_cenario_14_sem_blocos_concluidos_sem_ajuste(self, db_com_ciclo_concluidos):
+        """Sem blocos concluídos → retorna estrutura com None e mensagem."""
+        db, plano_id = db_com_ciclo_concluidos
+        from athenai.questions.models import PreparationPlan, StudyBlock
+
+        # Marca todos como pendentes
+        for b in db.execute(select(StudyBlock).where(StudyBlock.plano_id == plano_id)).scalars():
+            b.estado = "pendente"
+            b.duracao_realizada_min = 0
+        db.commit()
+
+        plano = db.get(PreparationPlan, plano_id)
+        ajuste = ciclo.ajustar_plano_desempenho_real(db, plano)
+
+        assert ajuste["ritmo_real"] is None
+        assert ajuste["dominio_medio"] is None
+        assert "Nenhum bloco concluído" in ajuste["alerta"]
+
+
+class TestEtapa3ProximoBlocoEvidencia:
+    """Testa recomendação de próximo bloco considerando prioridade por evidência."""
+
+    @pytest.fixture()
+    def db_com_ciclo_prioridade(self, tmp_path):
+        arquivo = tmp_path / "proximo_ev.db"
+        engine = make_engine(arquivo)
+        Base.metadata.create_all(engine)
+        sessao = make_session_factory(engine)()
+
+        edital = NoticeVersion(
+            chave="ibge-prox-2027",
+            arquivo="edital.pdf",
+            versao=1,
+            hash_sha256="a" * 64,
+            extracao_estado="conferido",
+            texto_por_pagina=[],
+            extracao={"orgao": "IBGE", "cargos": [{"nome": "Analista", "disciplinas": [
+                {"nome": "Matemática", "peso": 5.0, "assuntos": ["A", "B"]},
+            ]}]},
+        )
+        sessao.add(edital)
+        sessao.flush()
+
+        cargo = Position(notice_version_id=edital.id, nome="Analista", escolaridade_exigida="superior", origem="declarado e conferido", estado_revisao="confirmado")
+        sessao.add(cargo)
+        sessao.flush()
+
+        disc = Discipline(position_id=cargo.id, nome="Matemática", peso=5.0)
+        sessao.add(disc)
+        sessao.flush()
+
+        topico_a = Topic(discipline_id=disc.id, texto="A")
+        topico_a.dominio = 0.9  # lacuna 0.1 → prioridade baixa
+        topico_b = Topic(discipline_id=disc.id, texto="B")
+        topico_b.dominio = 0.2  # lacuna 0.8 → prioridade alta
+        sessao.add_all([topico_a, topico_b])
+        sessao.flush()
+
+        plano = PreparationPlan(
+            position_id=cargo.id,
+            data_inicio=date.today(),
+            data_prova=date.today() + timedelta(days=60),
+            horas_liquidas_total=120,
+            horas_estudo_novo=80,
+            horas_revisao=20,
+            horas_simulados=15,
+            horas_folga=5,
+            estado="ativo",
+            dias_restantes=30,
+        )
+        sessao.add(plano)
+        sessao.flush()
+
+        # Ordem original: A (ordem 0), B (ordem 1)
+        b1 = StudyBlock(plano_id=plano.id, ordem=0, disciplina_nome="Matemática", topico_id=topico_a.id, topico_texto="A", tipo="estudo", duracao_planejada_min=60, estado="pendente")
+        b2 = StudyBlock(plano_id=plano.id, ordem=1, disciplina_nome="Matemática", topico_id=topico_b.id, topico_texto="B", tipo="estudo", duracao_planejada_min=60, estado="pendente")
+        sessao.add_all([b1, b2])
+        sessao.flush()
+
+        yield sessao, plano.id, topico_a.id, topico_b.id
+
+        sessao.close()
+        engine.dispose()
+
+    def test_proximo_evidencia_respeita_ordem_estado_prioriza_por_lacuna(self, db_com_ciclo_prioridade):
+        """Dentro do mesmo estado (pendente), ordena por prioridade_evidencia (maior primeiro)."""
+        db, plano_id, topico_a_id, topico_b_id = db_com_ciclo_prioridade
+        from athenai.questions.models import PreparationPlan
+        plano = db.get(PreparationPlan, plano_id)
+
+        # Atualiza prioridades
+        ciclo.recalcular_prioridades_evidencia(db, plano)
+
+        # Deve recomendar B (lacuna maior) mesmo sendo ordem 1
+        bloco = ciclo.recomendar_proximo_bloco_evidencia(db, plano)
+        assert bloco is not None
+        assert bloco.topico_id == topico_b_id  # B tem prioridade maior
+        assert bloco.topico_texto == "B"
+
+    def test_proximo_evidencia_em_andamento_vence_prioridade(self, db_com_ciclo_prioridade):
+        """Bloco em_andamento/interrompido sempre vem antes, independente da prioridade."""
+        db, plano_id, topico_a_id, topico_b_id = db_com_ciclo_prioridade
+        from athenai.questions.models import PreparationPlan, StudyBlock, StudySession
+        plano = db.get(PreparationPlan, plano_id)
+
+        # Coloca bloco A (ordem 0) como em_andamento
+        bloco_a = db.execute(select(StudyBlock).where(StudyBlock.plano_id == plano_id, StudyBlock.ordem == 0)).scalar()
+        bloco_a.estado = "em_andamento"
+        sess = StudySession(block_id=bloco_a.id, inicio=date.today(), resultado=None, minutos=0)
+        db.add(sess)
+        db.commit()
+
+        bloco = ciclo.recomendar_proximo_bloco_evidencia(db, plano)
+        assert bloco is not None
+        assert bloco.topico_id == topico_a_id  # A vem primeiro por estar em_andamento

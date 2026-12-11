@@ -1,0 +1,32 @@
+{% if mensagem %}
+<div class="alerta alerta-{{ tipo }}" hx-swap-oob="true">
+    <i class="bi bi-{{ icone }}"></i> {{ mensagem }}
+</div>
+{% endif %}
+
+<form class="formulario" method="post" action="/trilhas/{{ trilha.nome }}/editar">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="nome_atual" value="{{ trilha.nome }}">
+    
+    <div class="mb-3">
+        <label class="form-label" for="nome">Nome da Trilha *</label>
+        <input type="text" class="form-control" id="nome" name="nome" value="{{ trilha.nome }}" required>
+        <div class="form-text">Nome único para identificar a trilha</div>
+    </div>
+    
+    <div class="mb-3">
+        <label class="form-label" for="escolaridade">Escolaridade</label>
+        <input type="text" class="form-control" id="escolaridade" name="escolaridade" value="{{ trilha.escolaridade or '' }}">
+        <div class="form-text">Ex.: Superior, Médio, Técnico (deixe vazio para limpar)</div>
+    </div>
+    
+    <div class="form-actions">
+        <button type="submit" class="btn btn-primaria">
+            <i class="bi bi-save"></i> Salvar Alterações
+        </button>
+        <button type="button" class="btn btn-secundaria"
+                onclick="window.location.href='/trilhas'">
+            Cancelar
+        </button>
+    </div>
+</form>

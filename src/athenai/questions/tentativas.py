@@ -433,12 +433,17 @@ def buscar_questoes_para_diagnostico(
     questoes_por_disciplina: int,
     *,
     excluir_ids: list[int] | None = None,
-) -> list[Question]:
-    """Busca questões do banco para o diagnóstico, balanceadas por disciplina."""
+) -> tuple[list[Question], list[str]]:
+    """Busca questões do banco para o diagnóstico, balanceadas por disciplina.
+
+    Returns:
+        tuple: (lista de questões, lista de avisos sobre déficit por disciplina)
+    """
     from sqlalchemy import select, func
 
     excluir = excluir_ids or []
     resultado = []
+    avisos = []
 
     for disc in disciplinas:
         stmt = (
@@ -450,11 +455,14 @@ def buscar_questoes_para_diagnostico(
         )
         questoes = list(db.execute(stmt).scalars())
         if len(questoes) < questoes_por_disciplina:
-            # Aviso: poucas questões disponíveis
-            pass
+            deficit = questoes_por_disciplina - len(questoes)
+            avisos.append(
+                f"Disciplina '{disc}': apenas {len(questoes)} de {questoes_por_disciplina} "
+                f"questões disponíveis (déficit de {deficit})"
+            )
         resultado.extend(questoes)
 
-    return resultado
+    return resultado, avisos
 
 
 def registrar_item_diagnostico(
@@ -503,6 +511,17 @@ def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
     sessao.concluido_em = _utcnow()
     db.flush()
     return sessao
+
+
+def obter_item_diagnostico(db: Session, sessao_id: int, ordem: int):
+    """Obtém um item específico do diagnóstico pela ordem (1-based)."""
+    from sqlalchemy import select
+    return db.execute(
+        select(DiagnosticItem).where(
+            DiagnosticItem.sessao_id == sessao_id,
+            DiagnosticItem.id == ordem  # DiagnosticItem.id é autoincrement, serve como ordem
+        )
+    ).scalar_one_or_none()
 
 
 def gerar_relatorio_diagnostico(db: Session, sessao_id: int) -> dict:

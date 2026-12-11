@@ -11,6 +11,7 @@ from athenai.questions.models import (
     PlanBlock,
     StudyBlock,
     StudySession,
+    StudyDifficulty,
     ORIGEM_QUESTAO,
     NIVEL_ASSISTENCIA,
     CAUSA_ERRO,
@@ -57,6 +58,7 @@ from athenai.questions.simulados import (
     gerar_relatorio_simulado,
     listar_simulados,
     obter_simulado,
+    arquivar_simulado,
 )
 from athenai.questions.grafo import (
     KnowledgeGraph,
@@ -116,6 +118,7 @@ __all__ = [
     "gerar_relatorio_simulado",
     "listar_simulados",
     "obter_simulado",
+    "arquivar_simulado",
     # Knowledge Graph
     "KnowledgeGraph",
     "No",

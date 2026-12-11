@@ -112,6 +112,14 @@
                 <i class="bi bi-pause-fill"></i> Interromper (não avança)
             </button>
         </form>
+        {# Etapa 2: dificuldade fica ligada à sessão/bloco/tópico e gera
+           recomendação de reforço ao fim — nunca marca tópico como consolidado. #}
+        <form class="d-flex gap-2" hx-post="/ciclo/dificuldade" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <input type="text" class="form-control" name="motivo" placeholder="o que você não entendeu?" style="max-width:16rem" required>
+            <button class="btn btn-outline" type="submit">
+                <i class="bi bi-exclamation-diamond"></i> Registrar dificuldade
+            </button>
+        </form>
         {% endif %}
 
         {% if ciclo.proximo and not ciclo.sessao_em_andamento %}
@@ -128,6 +136,10 @@
             </button>
         </form>
         {% endif %}
+
+        <button class="btn btn-outline" hx-post="/ciclo/revisoes" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <i class="bi bi-arrow-repeat"></i> Sincronizar revisões vencidas
+        </button>
 
         <button class="btn btn-outline" hx-post="/ciclo/concluir" hx-target="#ciclo-painel" hx-swap="outerHTML">
             <i class="bi bi-box-arrow-right"></i> Encerrar ciclo

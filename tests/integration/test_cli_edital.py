@@ -4,6 +4,7 @@ Fluxo completo: importar → extrair (mock) → revisar → conferir → materia
 Sem rede: provedor falso, PDFs gerados na hora, JSON do fixture.
 """
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -213,6 +214,54 @@ def test_extrair_recusa_se_ja_conferido(db, tmp_path):
     assert any("já conferido" in o for o in outputs)
 
 
+def test_extrair_falha_persiste_estado_e_retry_sem_duplicar(db, tmp_path, monkeypatch):
+    """Falha do provedor grava 'falhou' + auditoria; retry regrava a mesma versão."""
+    _, Sessao = db
+    pdf = gerar_pdf(tmp_path / "edital.pdf", ["EDITAL IBGE 2026. " * 20])
+    outputs = []
+    def mock_print(s): outputs.append(s)
+
+    cmd_edital_importar(Args(arquivo=pdf, chave="ibge-03-2026"), escrever=mock_print, Sessao=Sessao)
+
+    class _ProvedorQuebrado:
+        def gerar_estruturado(self, *a, **k):
+            raise RuntimeError("sem provedor: GEMINI_API_KEY não configurada")
+
+    monkeypatch.setattr(
+        "athenai.llm.gateway.ModelGateway", lambda *a, **k: _ProvedorQuebrado()
+    )
+    outputs.clear()
+    rc = cmd_edital_extrair(Args(chave="ibge-03-2026", json=None), escrever=mock_print, Sessao=Sessao)
+    assert rc == 3
+    assert any("GEMINI_API_KEY" in o for o in outputs)
+    assert any("Estado registrado como 'falhou'" in o for o in outputs)
+
+    with Sessao() as db_session:
+        edital = db_session.query(NoticeVersion).filter_by(chave="ibge-03-2026").first()
+        # estado reflete a realidade — nunca pendente eterno após a falha
+        assert edital.extracao_estado == "falhou"
+        from athenai.core.models import AuditLog
+
+        auditoria = (
+            db_session.query(AuditLog).filter_by(acao="edital_extracao_falhou").all()
+        )
+        assert len(auditoria) == 1
+        assert "extracao" in (auditoria[0].entrada or {}).get("etapa", "")
+
+    # provedor "volta": retry via JSON manual regrava a MESMA versão
+    monkeypatch.undo()
+    outputs.clear()
+    rc = cmd_edital_extrair(
+        Args(chave="ibge-03-2026", json=FIXTURE_JSON), escrever=mock_print, Sessao=Sessao
+    )
+    assert rc == 0
+    with Sessao() as db_session:
+        total = db_session.query(NoticeVersion).filter_by(chave="ibge-03-2026").count()
+        assert total == 1, "retry não pode duplicar versão"
+        edital = db_session.query(NoticeVersion).filter_by(chave="ibge-03-2026").first()
+        assert edital.extracao_estado == "extraido"
+
+
 def test_revisar_recusa_se_nao_extraido(db, tmp_path):
     """Revisão só disponível no estado 'extraido'."""
     _, Sessao = db
@@ -245,3 +294,128 @@ def test_edital_escaneado_marcado(db, tmp_path):
         assert edital.escaneado is True
         assert edital.extracao_estado == "pendente"
 
+
+
+# ===== Acervo agregado por CHAVE (não por versão) =====
+
+
+def _agregar_acervo(linhas):
+    from athenai.cli import _agregar_acervo_por_chave
+
+    _agregar_acervo_por_chave(linhas)
+    return linhas
+
+
+def test_acervo_agregado_prefere_indexado_sobre_ausente():
+    """v25 pendente sem documento não pode esconder os trechos da v11."""
+    linhas = _agregar_acervo([
+        {"chave": "ibge-03-2026", "acervo": {"estado": "ausente", "trechos": 0}},
+        {"chave": "ibge-03-2026", "acervo": {"estado": "indexado", "trechos": 775}},
+        {"chave": "ibge-2026", "acervo": {"estado": "indexado", "trechos": 772}},
+    ])
+
+    assert linhas[0]["acervo_chave"] == {"estado": "indexado", "trechos": 775}
+    assert linhas[1]["acervo_chave"] == {"estado": "indexado", "trechos": 775}
+    assert linhas[2]["acervo_chave"] == {"estado": "indexado", "trechos": 772}
+
+
+def test_acervo_agregado_ordena_estado_e_desempata_por_trechos():
+    linhas = _agregar_acervo([
+        {"chave": "a", "acervo": {"estado": "falhou", "trechos": 10}},
+        {"chave": "a", "acervo": {"estado": "pendente", "trechos": 5}},
+        {"chave": "b", "acervo": {"estado": "indexado", "trechos": 3}},
+        {"chave": "b", "acervo": {"estado": "indexado", "trechos": 9}},
+        {"chave": "c", "acervo": {"estado": "ausente", "trechos": 0}},
+    ])
+
+    assert linhas[0]["acervo_chave"]["estado"] == "pendente"  # > falhou > ausente
+    assert linhas[2]["acervo_chave"]["trechos"] == 9          # empate: maior vence
+    assert linhas[4]["acervo_chave"] == {"estado": "ausente", "trechos": 0}
+
+
+def test_listar_json_traz_acervo_da_chave_com_documento_na_versao_antiga(db, tmp_path):
+    """Integração: 2 versões da mesma chave; só a v1 tem documento indexado."""
+    _, Sessao = db
+
+    pdf_v1 = gerar_pdf(
+        tmp_path / "v1.pdf",
+        ["EDITAL N.º 03/2026 — IBGE. " * 20, "Página dois com requisitos. " * 12],
+    )
+    pdf_v2 = gerar_pdf(
+        tmp_path / "v2.pdf",
+        ["EDITAL N.º 03/2026 RETIFICADO — IBGE. " * 20, "Página dois nova. " * 12],
+    )
+    cmd_edital_importar(Args(arquivo=pdf_v1, chave="ibge-03-2026"), escrever=lambda s: None, Sessao=Sessao)
+    cmd_edital_importar(Args(arquivo=pdf_v2, chave="ibge-03-2026"), escrever=lambda s: None, Sessao=Sessao)
+
+    from athenai.knowledge.models import Document, DocumentStatus, DocumentType
+
+    with Sessao() as sessao:
+        v1 = (
+            sessao.query(NoticeVersion)
+            .filter_by(chave="ibge-03-2026", versao=1)
+            .one()
+        )
+        sessao.add(
+            Document(
+                notice_version_id=v1.id,
+                filename="edital.pdf",
+                original_path="storage/editais/edital.pdf",
+                file_hash="a" * 64,
+                file_size=1024,
+                mime_type="application/pdf",
+                doc_type=DocumentType.PDF,
+                total_pages=2,
+                total_chunks=775,
+                status=DocumentStatus.READY,
+            )
+        )
+        sessao.commit()
+
+    saidas: list[str] = []
+    cmd_edital_listar(Args(json=True), escrever=saidas.append, Sessao=Sessao)
+
+    linhas = json.loads(saidas[-1])
+    assert len(linhas) == 2
+    for linha in linhas:
+        assert linha["acervo_chave"]["estado"] == "indexado"
+        assert linha["acervo_chave"]["trechos"] == 775
+    # a v2 continua sem documento próprio — só o agregado da chave aparece
+    v2 = next(l for l in linhas if l["versao"] == 2)
+    assert v2["acervo"] == {"estado": "ausente", "trechos": 0}
+
+
+def test_cmd_elegibilidade_importa_o_modulo_correto(db):
+    """Regressão: o import dizia `elegibilidade` (typo) e o comando quebrava."""
+    _, Sessao = db
+
+    with Sessao() as sessao:
+        nv = NoticeVersion(
+            chave="ibge-03-2026",
+            arquivo="edital.pdf",
+            hash_sha256="b" * 64,
+            versao=1,
+            texto_por_pagina=[{"pagina": 1, "texto": "texto"}],
+            extracao_estado="conferido",
+        )
+        sessao.add(nv)
+        sessao.commit()
+        sessao.add(
+            Position(
+                notice_version_id=nv.id,
+                nome="Recenseador",
+                origem="declarado e conferido",
+                estado_revisao="confirmado",
+            )
+        )
+        sessao.commit()
+
+    from athenai.cli import cmd_elegibilidade
+
+    saidas: list[str] = []
+    codigo = cmd_elegibilidade(
+        Args(chave="ibge-03-2026"), escrever=saidas.append, Sessao=Sessao
+    )
+
+    assert codigo == 0
+    assert any("Posição 1" in s for s in saidas)

@@ -2,7 +2,7 @@
 
 **Data:** 06/12/2026
 **Status:** **Aceito** — escopo especificado pelo usuário (17 cenários de aceitação);
-Etapa 1 implementada nesta sessão; Etapas 2 e 3 pendentes.
+**Etapas 1 e 2 implementadas nesta sessão**; Etapa 3 pendente.
 **Autor:** Agente (pedido do usuário; auditoria inicial do sistema)
 
 ## Contexto
@@ -98,27 +98,59 @@ planos, blocos semanais, disciplinas, tópicos e histórico anteriores
 permanecem válidos. Testada em banco temporário com dados legados
 existentes (cenário 17) e com `downgrade` de volta para `0011`.
 
-### 5. Limites do que esta decisão NÃO faz
+### 5. Etapa 2 — estados pedagógicos, dificuldades e revisões (06/12/2026)
 
-- **Não** cria estado pedagógico de tópico (Etapa 2 — cenários 7–9).
-- **Não** cria pontuação de prioridade por desempenho (Etapa 3 —
-  cenários 10–14); `planejamento.py` continua com `DOMINIO_PADRAO = 0.5`,
-  risco conhecido registrado na Etapa 0 e que será tratado na Etapa 3
-  (regra: ausência de dados **não** é domínio 50%).
-- **Não** reescreve o Knowledge Engine, não cria segundo módulo de
-  planejamento, não integra TEC Concursos, não usa scraping.
-- Concluir um bloco registra que a **atividade foi feita**, nunca que o
-  conteúdo foi aprendido.
+Migração `0013etapa2` (somente aditiva, `down_revision = 0012ciclo`):
+
+- **`topic.estado_pedagogico`** (`novo` → `em_desenvolvimento` →
+  `consolidado`): estado do **estudo**, não do edital. Estudar ou registrar
+  dificuldade move `novo` → `em_desenvolvimento`; **`consolidado` nunca é
+  definido por estudar nem por ausência de erros** — só por evidência de
+  domínio (Etapa 3). Servidor com `server_default='novo'` preserva dados
+  legados.
+- **`study_difficulty`** (nova): dificuldade registrada durante a sessão,
+  ligada ao **bloco, à sessão e ao tópico** (FK + cópias desnormalizadas).
+  É histórico — retomadas posteriores **acumulam**, nunca apagam o
+  registro anterior (cenário 7). Exige sessão aberta e motivo.
+- **`study_block.card_id`** (nova coluna): bloco de `revisao` ligado ao
+  **cartão SM-2** que o originou — é o que torna a sincronização
+  idempotente sem criar um segundo mecanismo de revisão. SQLite não aceita
+  FK em `ALTER TABLE`, então a migração usa `batch_alter_table`
+  (copy-and-move) preservando dados e constraints existentes.
+- **`sincronizar_revisoes`**: reaproveita `obter_revisoes_pendentes`
+  (mecanismo SM-2 existente em `questions/tentativas.py`) e acrescenta
+  `tipo="revisao"` na sequência do ciclo. Idempotente por vigência: bloco
+  em aberto ou concluído na mesma data de vencimento cobre a revisão;
+  vencer de novo gera nova atividade **preservando** a anterior. O cartão
+  não é alterado — incluir no ciclo é atividade, não reprogramação.
+- **`_recomendar_reforco`**: ao concluir bloco com dificuldade registrada,
+  acrescenta `tipo="reforco"` **no fim da sequência** (não duplica enquanto
+  houver reforço aberto para o mesmo assunto). O ciclo **avança** — o
+  estudante não fica travado no assunto difícil (cenário 8) — e só encerra
+  quando o reforço também for resolvido.
+- CLI: `athenai ciclo dificuldade --motivo` e `athenai ciclo revisoes`
+  (ambos com `--json`); GUI: `POST /ciclo/dificuldade` e
+  `POST /ciclo/revisoes` como camada fina sobre o CLI.
+
+**Limites que a Etapa 2 mantém:** não cria pontuação de prioridade por
+desempenho (Etapa 3 — cenários 10–14); `DOMINIO_PADRAO = 0.5` em
+`planejamento.py` continua sendo risco conhecido, tratado na Etapa 3
+(ausência de dados **não** é domínio 50%). Não reescreve o Knowledge
+Engine, não cria segundo módulo de planejamento, não integra TEC
+Concursos, não usa scraping. Concluir um bloco registra que a
+**atividade foi feita**, nunca que o conteúdo foi aprendido.
 
 ## Consequências
 
-- Cenários **1–6, 15 e 17** (Etapa 1 + transversal) cobertos por 28 testes
-  novos (13 unitários do serviço, 11 de integração CLI/migração, 4 de GUI)
-  em banco temporário; suíte completa verde.
+- **Etapa 1:** cenários **1–6, 15 e 17** cobertos por 28 testes novos
+  (13 unitários do serviço, 11 de integração CLI/migração, 4 de GUI).
+- **Etapa 2:** cenários **7, 8 e 9** cobertos por 21 testes novos
+  (16 unitários do serviço, 4 de integração CLI, 1 de GUI) — todos em
+  banco temporário (`tmp_path`); suíte completa verde (**589 testes**).
 - A GUI `/plano` continua mostrando "Nenhum plano ativo" para planos
   antigos nunca gravados — comportamento existente, não alterado.
-- Etapas 2 e 3 ficam documentadas pelos cenários 7–14 e 16, a implementar
-  em sessões seguintes **sem** antecipar funcionalidade.
+- Etapa 3 (cenários 10–14) fica documentada pelos cenários, a
+  implementar em sessão seguinte **sem** antecipar funcionalidade.
 
 ## Referências
 

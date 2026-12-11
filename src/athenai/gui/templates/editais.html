@@ -3,7 +3,9 @@
 {% block title %}Editais e Trilhas - AthenAI{% endblock %}
 
 {% block topo %}
-<span class="chip"><i class="bi bi-journal-text"></i> {{ lista|length }} edital(is)</span>
+<span class="chip"><i class="bi bi-journal-text"></i>
+    {{ lista|map(attribute='chave')|unique|list|length }} edital(is)
+</span>
 {% endblock %}
 
 {% block content %}

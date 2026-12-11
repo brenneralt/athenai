@@ -357,7 +357,7 @@ class TestDiagnostico:
             assert sessao.edital_chave == edital_chave
 
             # 2. Buscar questões para diagnóstico
-            questoes = buscar_questoes_para_diagnostico(db, sessao.disciplinas, sessao.questoes_por_disciplina)
+            questoes, _ = buscar_questoes_para_diagnostico(db, sessao.disciplinas, sessao.questoes_por_disciplina)
             assert len(questoes) == 6  # 3 por disciplina
 
             # 3. Responder itens do diagnóstico

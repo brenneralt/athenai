@@ -16,6 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, Session
 
 from athenai.core.database import Base
 from athenai.questions.models import Question, NivelAssistencia, TipoSessao
+from athenai.questions.tentativas import registrar_tentativa
 
 
 # --- Estados do simulado ---
@@ -98,7 +99,10 @@ class SimuladoItem(Base):
 
     # Metadados da questão (cache para relatório rápido)
     enunciado: Mapped[str] = mapped_column(Text)
-    gabarito: Mapped[str] = mapped_column(String(10))
+    # Nullable porque `Question.gabarito` pode ser None (questão anulada).
+    # `gerar_simulado` só seleciona questões COM gabarito, então na prática
+    # o item de simulado sempre nasce preenchido.
+    gabarito: Mapped[str | None] = mapped_column(String(10), nullable=True)
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -168,22 +172,36 @@ def gerar_simulado(
         seed: Seed para reprodutibilidade (opcional)
 
     Returns:
-        Simulado criado (estado = rascunho)
+        Simulado criado (estado = rascunho). Atributo transitório ``avisos``
+        (não é coluna) lista o que faltou quando o simulado saiu parcial.
 
     Raises:
-        ErroComposicaoInvalida: se não houver questões suficientes para alguma disciplina
+        ErroComposicaoInvalida: se NENHUMA questão com gabarito estiver
+            disponível para as disciplinas da composição.
+
+    Regra de disponibilidade (decisão do usuário, 2026-12-11): quando faltam
+    questões numa disciplina, gera PARCIAL com as disponíveis e registra o
+    aviso — só falha se o banco não tiver questão alguma. A regra anterior
+    (recusar qualquer composição incompleta) esbarrava em banco pequeno e o
+    usuário nunca conseguia gerar nada.
     """
     if seed is not None:
         random.seed(seed)
 
     # Validar e buscar questões para cada disciplina
     itens_para_criar: list[dict] = []
+    avisos_gerados: list[str] = []
     ordem = 1
 
     for disc_comp in composicao:
-        query = db.query(Question).filter_by(
-            cargo=cargo,
-            disciplina=disc_comp.disciplina
+        # Regra de negócio (Lote B): simulado NUNCA inclui questão sem
+        # gabarito — sem gabarito não há como corrigir a prova do usuário.
+        # O filtro acontece no ponto de SELEÇÃO, então a contagem de
+        # disponibilidade e a amostragem já desconsideram essas questões.
+        query = (
+            db.query(Question)
+            .filter_by(cargo=cargo, disciplina=disc_comp.disciplina)
+            .filter(Question.gabarito.is_not(None))
         )
 
         if disc_comp.assuntos:
@@ -191,14 +209,25 @@ def gerar_simulado(
 
         questoes_disponiveis = query.all()
 
+        if not questoes_disponiveis:
+            avisos_gerados.append(
+                f"Disciplina '{disc_comp.disciplina}': nenhuma questão com gabarito "
+                f"disponível — disciplina pulada (a composição pede {disc_comp.qtd})"
+            )
+            continue
+
+        # Parcial com aviso: usa o que existe e explicita quanto faltou.
+        qtd_efetiva = disc_comp.qtd
         if len(questoes_disponiveis) < disc_comp.qtd:
-            raise ErroComposicaoInvalida(
-                f"Disciplina '{disc_comp.disciplina}': só há {len(questoes_disponiveis)} "
-                f"questão(ões) disponível(is), mas a composição pede {disc_comp.qtd}"
+            qtd_efetiva = len(questoes_disponiveis)
+            avisos_gerados.append(
+                f"Disciplina '{disc_comp.disciplina}': só há {qtd_efetiva} "
+                f"questão(ões) com gabarito — gerando parcial (a composição pede "
+                f"{disc_comp.qtd}; faltam {disc_comp.qtd - qtd_efetiva})"
             )
 
         # Selecionar aleatoriamente sem repetição
-        selecionadas = random.sample(questoes_disponiveis, disc_comp.qtd)
+        selecionadas = random.sample(questoes_disponiveis, qtd_efetiva)
 
         for q in selecionadas:
             itens_para_criar.append({
@@ -218,6 +247,14 @@ def gerar_simulado(
     for i, item in enumerate(itens_para_criar):
         item["ordem"] = i + 1
 
+    # Falha só quando o banco não tem questão alguma para a composição —
+    # nesse caso não há prova a montar (regra de disponibilidade acima).
+    if not itens_para_criar:
+        raise ErroComposicaoInvalida(
+            "nenhuma questão com gabarito disponível no banco para as disciplinas "
+            "da composição — importe questões antes de gerar o simulado"
+        )
+
     # Criar simulado
     total_questoes = len(itens_para_criar)
     composicao_json = {
@@ -235,6 +272,10 @@ def gerar_simulado(
     )
     db.add(simulado)
     db.flush()  # para obter o ID
+
+    # Atributo transitório (não coluna): o que faltou para a composição
+    # pedida. CLI e GUI imprimem antes da confirmação de sucesso.
+    simulado.avisos = avisos_gerados
 
     # Criar itens
     for item_data in itens_para_criar:
@@ -268,6 +309,11 @@ def responder_item_simulado(
     confianca_declarada: int | None = None,
 ) -> SimuladoItem:
     """Registra a resposta do usuário para um item do simulado."""
+    # Normaliza em um lugar só (a CLI envia `.upper()`, a GUI envia o texto
+    # digitado): "pulei"/"PULEI" vira sempre `pulei` minúsculo e as letras
+    # viram maiúsculas — contrato de gravação do modelo inalterado.
+    resposta = resposta.strip()
+    resposta = "pulei" if resposta.upper() == "PULEI" else resposta.upper()
     if resposta not in ("A", "B", "C", "D", "E", "pulei"):
         raise ErroSimulado("Resposta deve ser A, B, C, D, E ou 'pulei'")
 
@@ -300,7 +346,10 @@ def responder_item_simulado(
 
 
 def concluir_simulado(db: Session, simulado_id: int) -> Simulado:
-    """Finaliza o simulado, calcula resultados e atualiza agregados."""
+    """Finaliza o simulado, calcula resultados e atualiza agregados.
+
+    Atômico: um único commit após registrar tudo (simulado + tentativas).
+    """
     simulado = db.get(Simulado, simulado_id)
     if not simulado:
         raise ErroSimulado(f"Simulado {simulado_id} não encontrado")
@@ -343,11 +392,9 @@ def concluir_simulado(db: Session, simulado_id: int) -> Simulado:
     simulado.taxa_acerto = round(taxa, 2)
     simulado.nota_ponderada = round(nota_ponderada, 2) if peso_total > 0 else None
 
-    db.commit()
-
-    # Também registrar tentativas no banco de questões (nível "avaliacao")
+    # Registrar tentativas no banco de questões (nível "avaliacao")
+    # registrar_tentativa faz apenas flush; commit único ao final
     for item in respondidos:
-        from athenai.questions.tentativas import registrar_tentativa
         if item.resposta != "pulei":
             registrar_tentativa(
                 db,
@@ -435,3 +482,39 @@ def listar_simulados(db: Session, edital_chave: str | None = None) -> list[Simul
 def obter_simulado(db: Session, simulado_id: int) -> Simulado | None:
     """Obtém simulado por ID."""
     return db.get(Simulado, simulado_id)
+
+
+def obter_item_simulado(db: Session, simulado_id: int, ordem: int):
+    """Obtém um item específico do simulado pela ordem (1-based)."""
+    from sqlalchemy import select
+    return db.execute(
+        select(SimuladoItem).where(
+            SimuladoItem.simulado_id == simulado_id,
+            SimuladoItem.ordem == ordem
+        )
+    ).scalar_one_or_none()
+
+
+def arquivar_simulado(db: Session, simulado_id: int, *, desarquivar: bool = False) -> Simulado:
+    """Arquiva ou desarquiva um simulado.
+
+    Transições permitidas:
+    - rascunho -> arquivado
+    - concluido -> arquivado
+    - arquivado -> rascunho (desarquivar)
+    """
+    simulado = db.get(Simulado, simulado_id)
+    if not simulado:
+        raise ErroSimulado(f"Simulado {simulado_id} não encontrado")
+
+    if desarquivar:
+        if simulado.estado != "arquivado":
+            raise ErroEstadoInvalido(f"Simulado está em '{simulado.estado}', não está arquivado")
+        simulado.estado = "rascunho"
+    else:
+        if simulado.estado not in ("rascunho", "concluido"):
+            raise ErroEstadoInvalido(f"Simulado está em '{simulado.estado}', só pode arquivar rascunho ou concluído")
+        simulado.estado = "arquivado"
+
+    db.commit()
+    return simulado

@@ -3,6 +3,18 @@
 {% block title %}Simulados - AthenAI{% endblock %}
 
 {% block content %}
+{% set aviso = aviso|default(none) %}
+{% set simulados_lista = simulados_lista|default([]) %}
+{# Seletor de simulado: o valor é o ID (para o CLI), o texto é o rótulo —
+   quem lê a página nunca digita nem vê um ID (ADR-005). #}
+{% macro seletor_simulado(id, placeholder, lista) %}
+<select class="form-select" name="simulado_id" id="{{ id }}">
+    <option value="" selected>{{ placeholder }}</option>
+    {% for s in lista %}
+    <option value="{{ s.id }}">{{ s.nome }} — {{ s.total_questoes }} questões ({{ s.estado }})</option>
+    {% endfor %}
+</select>
+{% endmacro %}
 <div class="page-head revelar">
     <div>
         <h1 class="titulo">Simulados</h1>
@@ -17,6 +29,10 @@
         </button>
     </div>
 </div>
+
+{% if aviso %}
+<div class="chip chip-warn mb-3"><i class="bi bi-exclamation-triangle"></i> {{ aviso }}</div>
+{% endif %}
 
 <div class="panel mb-4 revelar">
     <h2 class="panel-titulo"><i class="bi bi-list-ul"></i> Simulados cadastrados</h2>
@@ -66,44 +82,72 @@
 
 <div class="panel revelar">
     <h2 class="panel-titulo"><i class="bi bi-gear"></i> Ações do simulado</h2>
+    <p class="form-text mb-3">
+        Escolha o simulado no seletor — nenhum campo pede número de ID.
+    </p>
     <div class="grid grid-3">
         <div class="panel" style="box-shadow:none">
             <div style="text-align:center">
                 <i class="bi bi-play-circle kpi-icone" style="width:48px;height:48px;margin:0 auto;font-size:1.4rem"></i>
                 <h6 class="mt-2">Iniciar</h6>
-                <input type="number" class="form-control mt-2" name="simulado_id" id="iniciar-id" placeholder="ID do simulado">
-                <button class="btn btn-primary mt-2 w-100" hx-post="/simulado/iniciar" hx-include="#iniciar-id" hx-target="#acao-result">Iniciar</button>
+                {{ seletor_simulado('iniciar-sid', 'Selecione o simulado…', simulados_lista) }}
+                <button class="btn btn-primary mt-2 w-100" hx-post="/simulado/iniciar" hx-include="#iniciar-sid" hx-target="#acao-result">Iniciar</button>
             </div>
         </div>
         <div class="panel" style="box-shadow:none">
             <div style="text-align:center">
                 <i class="bi bi-pencil-square kpi-icone warn" style="width:48px;height:48px;margin:0 auto;font-size:1.4rem"></i>
-                <h6 class="mt-2">Responder item</h6>
-                <input type="number" class="form-control mt-1" name="simulado_id" id="responder-sid" placeholder="ID simulado">
-                <input type="number" class="form-control mt-1" name="ordem" id="responder-ordem" placeholder="Ordem (1,2,3...)">
-                <input type="text" class="form-control mt-1" name="resposta" id="responder-resp" placeholder="A/B/C/D/E/PULEI">
-                <input type="number" class="form-control mt-1" name="tempo_segundos" id="responder-tempo" placeholder="Tempo (seg)">
-                <input type="number" class="form-control mt-1" name="confianca" id="responder-confianca" placeholder="Confiança 0-100">
-                <button class="btn btn-warning mt-2 w-100" hx-post="/simulado/responder" hx-include="#responder-sid,#responder-ordem,#responder-resp,#responder-tempo,#responder-confianca" hx-target="#acao-result">Responder</button>
+                <h6 class="mt-2">Responder</h6>
+                <p class="form-text mb-2">
+                    Item a item, com as alternativas reais na tela.
+                </p>
+                <a class="btn btn-warning w-100" href="#navegar-simulado">
+                    <i class="bi bi-arrow-down-circle"></i> Ir para as questões
+                </a>
             </div>
         </div>
         <div class="panel" style="box-shadow:none">
             <div style="text-align:center">
                 <i class="bi bi-check-circle kpi-icone ok" style="width:48px;height:48px;margin:0 auto;font-size:1.4rem"></i>
                 <h6 class="mt-2">Concluir</h6>
-                <input type="number" class="form-control mt-2" name="simulado_id" id="concluir-id" placeholder="ID do simulado">
-                <button class="btn btn-success mt-2 w-100" hx-post="/simulado/concluir" hx-include="#concluir-id" hx-target="#acao-result">Concluir</button>
+                {{ seletor_simulado('concluir-sid', 'Selecione o simulado…', simulados_lista) }}
+                <button class="btn btn-success mt-2 w-100" hx-post="/simulado/concluir" hx-include="#concluir-sid" hx-target="#acao-result">Concluir</button>
             </div>
         </div>
         <div class="panel" style="box-shadow:none">
             <div style="text-align:center">
                 <i class="bi bi-file-text kpi-icone info" style="width:48px;height:48px;margin:0 auto;font-size:1.4rem"></i>
                 <h6 class="mt-2">Relatório</h6>
-                <input type="number" class="form-control mt-2" name="simulado_id" id="relatorio-id" placeholder="ID do simulado">
-                <button class="btn btn-info mt-2 w-100" hx-post="/simulado/relatorio" hx-include="#relatorio-id" hx-target="#acao-result">Gerar</button>
+                {{ seletor_simulado('relatorio-sid', 'Selecione o simulado…', simulados_lista) }}
+                <button class="btn btn-info mt-2 w-100" hx-post="/simulado/relatorio" hx-include="#relatorio-sid" hx-target="#acao-result">Gerar</button>
             </div>
         </div>
     </div>
     <div id="acao-result" class="mt-3 output-area p-2 monospace"></div>
 </div>
+
+<div class="panel revelar" id="navegar-simulado">
+    <h2 class="panel-titulo"><i class="bi bi-123"></i> Navegação Questão-a-Questão</h2>
+    <div class="mb-3">
+        <label class="form-label" for="navegar-sid">Simulado</label>
+        <select class="form-select" id="navegar-sid" name="simulado_id"
+                onchange="abrirPrimeiraQuestao(this)">
+            <option value="" selected>Selecione um simulado…</option>
+            {% for s in simulados_lista %}
+            <option value="{{ s.id }}">{{ s.nome }} — {{ s.estado }}</option>
+            {% endfor %}
+        </select>
+        <div class="form-text">
+            Ao escolher, a primeira questão carrega abaixo; responda nos rádios e
+            use Anterior/Próxima. O simulado deve estar em andamento.
+        </div>
+    </div>
+    <div id="simulado-item-container" class="mt-3"></div>
+</div>
+<script>
+    function abrirPrimeiraQuestao(seletor) {
+        if (!seletor.value) { return; }
+        htmx.ajax('GET', '/simulado/' + seletor.value + '/item/1', '#simulado-item-container');
+    }
+</script>
 {% endblock %}

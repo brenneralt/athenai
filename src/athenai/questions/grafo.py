@@ -15,13 +15,18 @@ Entidades (nos):
 - ``material``      — chunk do Knowledge Engine que cobre um assunto
 
 Arestas carregam, por regra (GEMINI 11):
-- ``origem``    — de onde veio a aresta (banco_questoes, edital, inferido, desempenho, knowledge_engine, revisao)
+- ``origem``    — de onde veio a aresta (banco_questoes, edital, usuario,
+  analise_curricular, inferido, desempenho, knowledge_engine, revisao)
 - ``evidencia`` — descrição verificável da evidência
 - ``confianca`` — 0–1
 - ``estado``    — "confirmado" | "inferido" | "hipotese"
 
-"Não crie conexões indiscriminadas": relações inferidas (pré-requisito,
-similaridade) só existem com evidência e confiança explícitas.
+"Não crie conexões indiscriminadas": só existe aresta com evidência e
+confiança explícitas. Pré-requisito é lido de `topic_pre_requisito`
+(evidência estruturada — Lote A); a antiga heurística que encadeava os
+assuntos por ordem alfabética foi removida, porque ordem de nome não é
+evidência de dependência real. Similaridade continua inferida por
+coocorrência de erros, com confiança declarada.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ from typing import Iterable, Literal, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from athenai.contests.models import Discipline, Topic, TopicPreRequisito
 from athenai.questions.models import Attempt, ErrorAnalysis, Question
 
 # ---------------------------------------------------------------------------
@@ -289,7 +295,6 @@ def construir_grafo(
         stmt = stmt.where(Question.banca == banca)
     questoes = list(db.execute(stmt).scalars())
 
-    assuntos_por_disciplina: dict[str, set[str]] = defaultdict(set)
     for q in questoes:
         grafo.adicionar_no(
             No(
@@ -343,7 +348,6 @@ def construir_grafo(
                 estado="confirmado",
             )
         )
-        assuntos_por_disciplina[q.disciplina].add(q.assunto)
 
     # 2) Desempenho → conceitos fracos + aresta fraco_em (inferido)
     _derivar_conceitos_fracos(db, grafo, disciplina=disciplina, banca=banca)
@@ -351,9 +355,13 @@ def construir_grafo(
     # 3) Erros → nós erro_recorrente + aresta erro_em (confirmado)
     _derivar_erros_recorrentes(db, grafo, disciplina=disciplina, banca=banca)
 
-    # 4) Similaridade e pré-requisito (inferido por coocorrência)
+    # 4) Similaridade (inferida por coocorrência de erros)
     _inferir_similaridade(grafo)
-    _inferir_pre_requisitos(grafo, assuntos_por_disciplina)
+
+    # 5) Pré-requisitos: SÓ de evidência estruturada (`topic_pre_requisito`).
+    #    A antiga heurística alfabética foi removida — ordem de nome não é
+    #    evidência de dependência real (Lote A).
+    _carregar_pre_requisitos_estruturados(db, grafo, disciplina=disciplina)
 
     return grafo
 
@@ -516,34 +524,70 @@ def _inferir_similaridade(grafo: KnowledgeGraph) -> None:
             )
 
 
-def _inferir_pre_requisitos(
-    grafo: KnowledgeGraph, assuntos_por_disciplina: dict[str, set[str]]
+def _carregar_pre_requisitos_estruturados(
+    db: Session,
+    grafo: KnowledgeGraph,
+    *,
+    disciplina: str | None,
 ) -> None:
-    """Arestas tem_pre_requisito por adjacência alfabética do edital.
+    """Arestas ``tem_pre_requisito`` vindas de ``topic_pre_requisito``.
 
-    Heurística determinística e transparente: dentro de uma disciplina, um
-    assunto listado antes de outro no conteúdo programático é tratado como
-    pré-requisito fraco do seguinte. A confiança é baixa por ser heurística,
-    e o estado é ``inferido`` (nunca confirmado).
+    Esta é a ÚNICA fonte de pré-requisito do grafo. A heurística anterior
+    (ordenar os nomes em alfabeto e encadear) foi removida no Lote A: ordem
+    alfabética não é evidência de dependência real e produzia conexões
+    discriminadas de propósito.
+
+    Cada aresta carrega exatamente o que foi registrado: confiança, estado
+    (confirmado | inferido | hipotese), origem (edital | usuario |
+    analise_curricular) e a evidência escrita.
     """
-    for disc, assuntos in assuntos_por_disciplina.items():
-        ordenados = sorted(assuntos)
-        for anterior, seguinte in zip(ordenados, ordenados[1:]):
-            a = _id_assunto(disc, anterior)
-            b = _id_assunto(disc, seguinte)
-            grafo.adicionar_aresta(
-                Aresta(
-                    origem_id=b,
-                    destino_id=a,
-                    tipo="tem_pre_requisito",
-                    origem="edital",
-                    evidencia=(
-                        f"ordem alfabética no conteúdo: '{anterior}' precede '{seguinte}'"
-                    ),
-                    confianca=0.4,
-                    estado="inferido",
-                )
+    topicos = {t.id: t for t in db.scalars(select(Topic)).all()}
+    disciplinas = {d.id: d for d in db.scalars(select(Discipline)).all()}
+
+    for pre in db.scalars(select(TopicPreRequisito)).all():
+        topico = topicos.get(pre.topico_id)
+        base = topicos.get(pre.pre_requisito_id)
+        if topico is None or base is None:
+            continue  # FK garante consistência; defensivo contra cascade
+        disc_topico = disciplinas.get(topico.discipline_id)
+        disc_base = disciplinas.get(base.discipline_id)
+        if disc_topico is None or disc_base is None:
+            continue
+        if disciplina and disc_topico.nome != disciplina:
+            continue
+        # Pré-requisito de outra disciplina também é válido (dependência
+        # real entre disciplinas); o nó recebe a disciplina do PRÉ-requisito.
+        origem_id = _id_assunto(disc_topico.nome, topico.texto)
+        destino_id = _id_assunto(disc_base.nome, base.texto)
+
+        grafo.adicionar_no(
+            No(
+                id=origem_id,
+                tipo="assunto",
+                rotulo=topico.texto,
+                atributos={"disciplina": disc_topico.nome},
             )
+        )
+        grafo.adicionar_no(
+            No(
+                id=destino_id,
+                tipo="assunto",
+                rotulo=base.texto,
+                atributos={"disciplina": disc_base.nome},
+            )
+        )
+        grafo.adicionar_aresta(
+            Aresta(
+                origem_id=origem_id,
+                destino_id=destino_id,
+                tipo="tem_pre_requisito",
+                origem=pre.origem,
+                evidencia=pre.evidencia
+                or f"pré-requisito registrado ({pre.origem})",
+                confianca=pre.confianca,
+                estado=pre.estado,  # type: ignore[arg-type]
+            )
+        )
 
 
 # ---------------------------------------------------------------------------

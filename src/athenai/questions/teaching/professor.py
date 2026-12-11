@@ -112,12 +112,13 @@ def _encontrar_fontes_para_assunto(
         assunto: Nome do assunto
         limite: Número máximo de resultados
         buscar_fn: Função opcional de busca (para injeção de dependência/testes).
-                   Se None, retorna lista vazia (sem Knowledge Engine).
+                   Se None, NENHUMA busca é feita — o chamador deve informar
+                   isso ao usuário (GEMINI 4.7); o CLI do Professor sempre
+                   fornece a busca real do Knowledge Engine.
     """
     if buscar_fn is None:
         return []
-    
-    query = f"{disciplina} {assunto}"
+
     return buscar_fn(edital_chave, disciplina, assunto, limite)
 
 
@@ -367,6 +368,21 @@ def gerar_aula_estruturada(
             f"**Fonte principal:** {fontes[0].documento}, pág. {fontes[0].pagina}"
         )
     else:
+        # Falha honesta (GEMINI 4.7, 10.4): o motivo precisa distinguir
+        # "nada foi consultado" de "a busca rodou e não achou nada".
+        if buscar_fn is None:
+            motivo = (
+                "Nenhuma busca no Knowledge Engine foi configurada para esta "
+                "aula, então nenhuma fonte foi consultada."
+            )
+        else:
+            motivo = (
+                f"A busca no acervo foi executada para \"{disciplina} — {assunto}\" "
+                "e não retornou nenhum trecho (sem documentos para este assunto "
+                "ou falha de consulta — o motivo, se houve, está nos logs). "
+                "Indexe material na área de Conhecimento para ter aula com "
+                "referência verificável."
+            )
         teoria = (
             f"# {disciplina} — {assunto}\n\n"
             f"## Conceito fundamental\n"
@@ -375,7 +391,7 @@ def gerar_aula_estruturada(
             f"1. Identifique o tipo de questão e o conceito envolvido\n"
             f"2. Aplique a regra ou fórmula correspondente\n"
             f"3. Verifique a coerência da resposta\n\n"
-            f"*Sem fonte direta no Knowledge Engine.*"
+            f"*Sem fonte direta no Knowledge Engine. {motivo}*"
         )
     
     # Buscar questões do banco para exemplos/exercícios se db disponível

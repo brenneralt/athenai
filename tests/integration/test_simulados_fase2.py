@@ -19,6 +19,7 @@ from athenai.questions import (
     listar_simulados,
     importar_questoes_json,
     SimuladoItem,
+    Simulado,
 )
 from athenai.questions.models import Question, Attempt
 from athenai.contests.models import NoticeVersion, Position, Discipline, ORIGEM_CONFERIDO
@@ -155,22 +156,42 @@ class TestSimulados:
             assert por_disc.get("Língua Portuguesa", 0) == 5
             assert por_disc.get("Raciocínio Lógico", 0) == 3
 
-    def test_gerar_simulado_sem_questoes_suficientes(self, Sessao, db_com_questoes_ibge):
-        """Testa erro quando não há questões suficientes."""
+    def test_gerar_simulado_questoes_insuficientes_gera_parcial_com_aviso(
+        self, Sessao, db_com_questoes_ibge
+    ):
+        """Pedir 100 com 8 no banco: gera parcial com aviso (não falha)."""
         with Sessao() as db:
             edital_chave = db_com_questoes_ibge["edital_chave"]
             cargo = "Recenseador"
 
-            # Pedir mais questões do que existem
             composicao = [
                 DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=100, peso=1.0),
             ]
 
-            with pytest.raises(ErroComposicaoInvalida):
+            simulado = gerar_simulado(
+                db,
+                edital_chave=edital_chave,
+                cargo=cargo,
+                nome="Simulado Parcial",
+                composicao=composicao,
+            )
+
+            assert simulado.total_questoes == 8
+            assert len(simulado.avisos) == 1
+            assert "faltam 92" in simulado.avisos[0]
+
+    def test_gerar_simulado_nenhuma_questao_gera_erro(self, Sessao):
+        """Falha só quando o banco não tem NENHUMA questão para a composição."""
+        with Sessao() as db:
+            composicao = [
+                DisciplinaComposicao(disciplina="Disciplina Inexistente", qtd=10),
+            ]
+
+            with pytest.raises(ErroComposicaoInvalida, match="nenhuma questão"):
                 gerar_simulado(
                     db,
-                    edital_chave=edital_chave,
-                    cargo=cargo,
+                    edital_chave="ibge-03-2026",
+                    cargo="Recenseador",
                     nome="Simulado Impossível",
                     composicao=composicao,
                 )
@@ -405,3 +426,61 @@ class TestSimulados:
             relatorio = gerar_relatorio_simulado(db, simulado.id)
             assert relatorio.total_questoes == 2  # relatório mostra respondidas
             assert relatorio.acertos == 1
+
+    def test_concluir_simulado_atomico_rollback_em_erro(self, Sessao, db_com_questoes_ibge, monkeypatch):
+        """B6: concluir_simulado deve ser atômico - se falhar no meio, estado e tentativas 'avaliacao' fazem rollback."""
+        import athenai.questions.simulados as simulados_mod
+        original_registrar = simulados_mod.registrar_tentativa
+
+        call_count = {"count": 0}
+
+        def registrar_tentativa_com_erro(*args, **kwargs):
+            call_count["count"] += 1
+            if call_count["count"] == 3:  # Falha na 3ª tentativa
+                raise RuntimeError("Erro simulado durante registro")
+            return original_registrar(*args, **kwargs)
+
+        monkeypatch.setattr(simulados_mod, "registrar_tentativa", registrar_tentativa_com_erro)
+
+        with Sessao() as db:
+            edital_chave = db_com_questoes_ibge["edital_chave"]
+            cargo = "Recenseador"
+
+            composicao = [
+                DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=2, peso=1.0),
+                DisciplinaComposicao(disciplina="Raciocínio Lógico", qtd=2, peso=1.0),
+            ]
+
+            simulado = gerar_simulado(
+                db, edital_chave=edital_chave, cargo=cargo, nome="Atomic Test", composicao=composicao
+            )
+            iniciar_simulado(db, simulado.id)
+
+            # Limpar tentativas anteriores de outros testes (banco compartilhado session-scoped)
+            db.query(Attempt).filter_by(tipo_sessao="simulado", nivel_assistencia="avaliacao").delete()
+            db.commit()
+
+            # Definir respostas diretamente nos itens (sem chamar responder_item_simulado que faz commit)
+            itens = db.query(SimuladoItem).filter_by(simulado_id=simulado.id).order_by(SimuladoItem.ordem).all()
+            for item in itens:
+                item.resposta = item.gabarito
+                item.tempo_segundos = 60
+                item.confianca_declarada = 80
+                item.acerto = True
+            # NÃO fazer commit aqui - as respostas ficam na transação
+
+            # Tentar concluir - deve falhar e fazer rollback
+            with pytest.raises(RuntimeError, match="Erro simulado durante registro"):
+                concluir_simulado(db, simulado.id)
+
+            # Verificar rollback: simulado deve permanecer em "em_andamento"
+            db.rollback()  # Limpar estado da sessão após exceção
+            simulado_check = db.get(Simulado, simulado.id)
+            assert simulado_check.estado == "em_andamento"
+            assert simulado_check.concluido_em is None
+            assert simulado_check.acertos == 0  # default, não alterado
+            assert simulado_check.taxa_acerto == 0.0
+
+            # Verificar que nenhuma tentativa 'avaliacao' foi persistida (rollback do concluir_simulado)
+            tentativas_avaliacao = db.query(Attempt).filter_by(tipo_sessao="simulado", nivel_assistencia="avaliacao").all()
+            assert len(tentativas_avaliacao) == 0

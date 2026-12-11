@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +26,225 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
+
+from athenai.core.config import repo_root, salvar_env_var
 
 app = FastAPI(title="AthenAI GUI", version="0.4.0")
 
 BASE_DIR = Path(__file__).parent
+
+# Definir filtros antes de criar o objeto templates
+def _escape_html(text: str) -> str:
+    """Escapa HTML básico sem reinterpretação.
+
+    Só `&<>`: o apóstrofo é mantido literal (as saídas do CLI em `<pre>`
+    mostram o texto exatamente como veio). Aspas são escapadas onde viram
+    atributo — no link do Markdown.
+    """
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _markdown_link(m: "re.Match[str]") -> str:
+    """Link só para http/https; aspas escapadas (atributo inquebrável)."""
+    rotulo, url = m.group(1), m.group(2)
+    if not url.startswith(("http://", "https://")):
+        return m.group(0)
+    # `_escape_html` mantém aspas literais; aqui a URL vira valor de atributo.
+    url_segura = url.replace('"', "&quot;").replace("'", "&#39;")
+    return f'<a href="{url_segura}" target="_blank" rel="noopener">{rotulo}</a>'
+
+
+def _markdown_inline(texto: str) -> str:
+    """Formatação inline: código `...`, negrito, itálico e links.
+
+    O conteúdo entre crases é processado isolado — código nunca vira negrito.
+    """
+    partes = texto.split("`")
+    for indice in range(0, len(partes), 2):
+        pedaco = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", _markdown_link, partes[indice])
+        pedaco = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", pedaco)
+        pedaco = re.sub(r"(?<![*\w])\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", pedaco)
+        partes[indice] = pedaco
+    return "".join(
+        pedaco if indice % 2 == 0 else f"<code>{pedaco}</code>"
+        for indice, pedaco in enumerate(partes)
+    )
+
+
+_RE_TITULO = re.compile(r"^(#{1,6})\s+(.*)$")
+_RE_CITACAO = re.compile(r"^\s*&gt;\s?(.*)$")
+_RE_ITEM = re.compile(r"^\s*[-*]\s+(.*)$")
+_RE_ITEM_ORD = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_RE_PARADA_PARAGRAFO = re.compile(
+    r"^\s*(&gt;|[-*]|\d+[.)]|#{1,6}\s|```)"
+)
+
+
+def renderizar_markdown(texto: str) -> Markup:
+    """Converte Markdown básico para HTML **já seguro** (XSS prevenido).
+
+    Suporta: títulos (h1-h6), negrito, itálico, código inline e em bloco,
+    listas ordenadas e não ordenadas, citação e links http/https.
+
+    O texto é escapado ANTES de qualquer transformação: nenhuma tag vinda do
+    modelo sobrevive. O retorno é `Markup`, então o Jinja não re-escapa a
+    saída (sem `|safe` no template — o HTML renderizado aparece de verdade).
+    """
+    if not texto:
+        return Markup("")
+
+    texto = _escape_html(texto)
+
+    # Blocos de código extraídos antes do laço: um ``` que começa no meio de
+    # uma linha continua virando <pre> (senão as crases viram código inline).
+    blocos_codigo: list[str] = []
+
+    def _guardar_codigo(m: "re.Match[str]") -> str:
+        blocos_codigo.append("<pre><code>" + m.group(1) + "</code></pre>")
+        return f"\x00C{len(blocos_codigo) - 1}\x00"
+
+    texto = re.sub(r"```(.*?)```", _guardar_codigo, texto, flags=re.DOTALL)
+
+    linhas = texto.split("\n")
+    blocos: list[str] = []
+    indice = 0
+
+    while indice < len(linhas):
+        linha = linhas[indice]
+
+        # Bloco de código já extraído (ou ``` sem fechar: vai até o fim)
+        if "\x00" in linha:
+            partes_marcador = re.split(r"(\x00C\d+\x00)", linha)
+            blocos.append(
+                "".join(
+                    parte if parte.startswith("\x00") else _markdown_inline(parte)
+                    for parte in partes_marcador
+                )
+            )
+            indice += 1
+            continue
+
+        if linha.strip().startswith("```"):
+            corpo: list[str] = []
+            indice += 1
+            while indice < len(linhas) and not linhas[indice].strip().startswith("```"):
+                corpo.append(linhas[indice])
+                indice += 1
+            indice += 1  # delimitador final (ou fim do texto)
+            blocos.append("<pre><code>" + "\n".join(corpo) + "</code></pre>")
+            continue
+
+        # Título
+        titulo = _RE_TITULO.match(linha)
+        if titulo:
+            nivel = min(len(titulo.group(1)), 6)
+            blocos.append(
+                f"<h{nivel}>{_markdown_inline(titulo.group(2).strip())}</h{nivel}>"
+            )
+            indice += 1
+            continue
+
+        # Citação
+        citacao = _RE_CITACAO.match(linha)
+        if citacao:
+            partes: list[str] = []
+            while indice < len(linhas):
+                atual = _RE_CITACAO.match(linhas[indice])
+                if atual is None:
+                    break
+                partes.append(atual.group(1))
+                indice += 1
+            blocos.append(
+                "<blockquote>"
+                + "<br>".join(_markdown_inline(p) for p in partes)
+                + "</blockquote>"
+            )
+            continue
+
+        # Lista não ordenada
+        item = _RE_ITEM.match(linha)
+        if item:
+            itens: list[str] = []
+            while indice < len(linhas):
+                atual = _RE_ITEM.match(linhas[indice])
+                if atual is None:
+                    break
+                itens.append(atual.group(1))
+                indice += 1
+            blocos.append(
+                "<ul>"
+                + "".join(f"<li>{_markdown_inline(i)}</li>" for i in itens)
+                + "</ul>"
+            )
+            continue
+
+        # Lista ordenada
+        item_ord = _RE_ITEM_ORD.match(linha)
+        if item_ord:
+            itens_ord: list[str] = []
+            while indice < len(linhas):
+                atual = _RE_ITEM_ORD.match(linhas[indice])
+                if atual is None:
+                    break
+                itens_ord.append(atual.group(1))
+                indice += 1
+            blocos.append(
+                "<ol>"
+                + "".join(f"<li>{_markdown_inline(i)}</li>" for i in itens_ord)
+                + "</ol>"
+            )
+            continue
+
+        # Linha em branco separa blocos
+        if not linha.strip():
+            indice += 1
+            continue
+
+        # Parágrago: linhas seguidas que não abrem outro bloco
+        paragrafo: list[str] = [linha]
+        indice += 1
+        while (
+            indice < len(linhas)
+            and linhas[indice].strip()
+            and "\x00" not in linhas[indice]
+            and _RE_PARADA_PARAGRAFO.match(linhas[indice]) is None
+        ):
+            paragrafo.append(linhas[indice])
+            indice += 1
+        # Processa o parágrafo inteiro: negrito/itálico podem atravessar
+        # a quebra de linha ("**uma\nlinha**").
+        blocos.append(
+            "<p>" + _markdown_inline("\n".join(paragrafo)).replace("\n", "<br>") + "</p>"
+        )
+
+    html = "\n".join(blocos)
+    for numero, bloco in enumerate(blocos_codigo):
+        html = html.replace(f"\x00C{numero}\x00", bloco)
+    return Markup(html)
+
+
+def renderizar_com_rollback(texto: str) -> Markup:
+    """Renderiza Markdown; se algo falhar, devolve texto escapado com `<br>`.
+
+    Nunca lança exceção para a tela e nunca devolve tag viva.
+    """
+    try:
+        return renderizar_markdown(texto)
+    except Exception:  # pragma: no cover - defesa
+        return Markup(_escape_html(texto or "").replace("\n", "<br>\n"))
+
+
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+# Registrar filtros personalizados para os templates
+templates.env.filters["markdown"] = renderizar_markdown
+templates.env.filters["markdown_safe"] = renderizar_com_rollback
 
 # Banco efetivo da interface: fixado uma vez para que os subprocessos
 # `athenai ...` usem exatamente o mesmo arquivo que a interface lê.
@@ -55,11 +271,13 @@ def _comando_athenai() -> list[str]:
     return ["athenai"]
 
 
-def run_cli(args: list[str], timeout: int = 120) -> dict[str, Any]:
+def run_cli(args: list[str], timeout: int = 120, *, etapa: str | None = None) -> dict[str, Any]:
     """Executa o comando `athenai` e devolve exit_code/stdout/stderr.
 
     `timeout` sobe para importações com extração (PDF grande + LLM), onde
     120 s não bastam; o estado continua honesto: estourou = erro claro.
+    `etapa` nomeia a operação para a mensagem de tempo esgotado (o usuário
+    precisa saber o que parou e que repetir é seguro).
     """
     env = os.environ.copy()
     if _DB_PATH:
@@ -79,7 +297,18 @@ def run_cli(args: list[str], timeout: int = 120) -> dict[str, Any]:
             "success": result.returncode == 0,
         }
     except subprocess.TimeoutExpired:
-        return {"exit_code": -1, "stdout": "", "stderr": f"Timeout ({timeout}s)", "success": False}
+        rotulo = etapa or "operação"
+        return {
+            "exit_code": -1,
+            "stdout": "",
+            "timeout": True,
+            "stderr": (
+                f"Tempo esgotado na {rotulo}: não terminou em {timeout}s e foi "
+                "interrompida. Motivo nos logs do processo; tentar de novo é "
+                "seguro — nada é duplicado (idempotência por SHA-256)."
+            ),
+            "success": False,
+        }
     except FileNotFoundError:
         return {"exit_code": -1, "stdout": "", "stderr": "Comando 'athenai' não encontrado no PATH", "success": False}
     except Exception as exc:  # pragma: no cover - defesa
@@ -89,14 +318,6 @@ def run_cli(args: list[str], timeout: int = 120) -> dict[str, Any]:
 def _texto(result: dict[str, Any]) -> str:
     """Texto a exibir: stdout se houver, senão stderr."""
     return result["stdout"].strip() or result["stderr"].strip() or "(sem saída)"
-
-
-def _escape_html(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
 
 
 def cmd_result(result: dict[str, Any]) -> HTMLResponse:
@@ -109,6 +330,26 @@ def cmd_result(result: dict[str, Any]) -> HTMLResponse:
         f'<pre class="saida">{body}</pre>'
     )
     return HTMLResponse(content=html)
+
+
+def _aviso_erro(mensagem: str) -> HTMLResponse:
+    """Aviso amigável no alvo do HTMX (mesmo visual dos resultados do CLI)."""
+    return HTMLResponse(
+        f'<div class="saida-status erro">{_escape_html(mensagem)}</div>'
+    )
+
+
+def _lista_cli(args: list[str]) -> tuple[list[dict[str, Any]], str | None]:
+    """Lista real via CLI (`--json`): a GUI nunca consulta o banco direto."""
+    result = run_cli(args)
+    saida = result["stdout"].strip()
+    if not saida:
+        return [], None if result["success"] else _texto(result)
+    try:
+        dados = json.loads(saida)
+    except json.JSONDecodeError:
+        return [], f"saída ilegível do CLI: {saida[:200]}"
+    return (dados if isinstance(dados, list) else []), None
 
 
 def _resumo() -> dict[str, Any]:
@@ -506,7 +747,11 @@ async def professor_conversar(
     if document_ids is not None and len(document_ids) == 0:
         dados = {
             "pergunta": texto,
-            "resposta": "Sem trechos na seleção: as fontes mencionadas não possuem documentos indexados.",
+            "resposta": (
+                "Sem trechos na seleção: as fontes mencionadas não possuem "
+                "documentos indexados. Confira os IDs das fontes ou remova "
+                "a seleção para buscar no acervo do professor ativo."
+            ),
             "status": "sem_documentos",
             "fontes": [],
             "consultou_documentos": False,
@@ -599,12 +844,16 @@ async def professor_conversar(
 
 @app.get("/simulado", response_class=HTMLResponse)
 async def simulado_page(request: Request):
+    # Texto para leitura (lista atual) + estrutura para os seletor sem ID digitado
     lista = run_cli(["simulado", "listar"])
-    return templates.TemplateResponse(
-        request,
-        "simulado.html",
-        {"simulados": {"raw": _texto(lista) if lista["success"] else ""}},
-    )
+    estruturada, aviso_json = _lista_cli(["simulado", "listar", "--json"])
+    contexto: dict[str, Any] = {
+        "simulados": {"raw": _texto(lista) if lista["success"] else ""},
+        "simulados_lista": estruturada,
+    }
+    if aviso_json:
+        contexto["aviso"] = aviso_json
+    return templates.TemplateResponse(request, "simulado.html", contexto)
 
 
 @app.post("/simulado/gerar")
@@ -655,16 +904,105 @@ async def simulado_relatorio(simulado_id: int = Form(...)):
     return cmd_result(run_cli(["simulado", "relatorio", str(simulado_id)]))
 
 
+@app.get("/simulado/{simulado_id}/item/{ordem}", response_class=HTMLResponse)
+async def simulado_item(request: Request, simulado_id: int, ordem: int):
+    """Obtém questão específica do simulado para navegação questão-a-questão."""
+    resultado = run_cli(["simulado", "item", str(simulado_id), str(ordem), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_simulado_item.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    item = json.loads(_texto(resultado))
+    return templates.TemplateResponse(request, "_simulado_item.html", {"item": item})
+
+
+# ===== Diagnóstico =====
+
+@app.get("/diagnostico", response_class=HTMLResponse)
+async def diagnostico_page(request: Request):
+    lista = run_cli(["diagnostico", "--listar"])
+    return templates.TemplateResponse(
+        request,
+        "diagnostico.html",
+        {"sessoes": {"raw": _texto(lista) if lista["success"] else ""}},
+    )
+
+
+@app.post("/diagnostico/iniciar")
+async def diagnostico_iniciar(
+    edital_chave: str = Form(...),
+    disciplinas: str = Form("[]"),
+    qtd: int = Form(5),
+):
+    import json
+    disc_list = json.loads(disciplinas) if disciplinas else []
+    args = ["diagnostico", edital_chave, "--iniciar", "--qtd", str(qtd)]
+    if disc_list:
+        args += ["--disciplinas"] + disc_list
+    return cmd_result(run_cli(args))
+
+
+@app.get("/diagnostico/{sessao_id}/item/{item_id}", response_class=HTMLResponse)
+async def diagnostico_item(request: Request, sessao_id: int, item_id: int):
+    """Obtém item específico do diagnóstico para navegação questão-a-questão."""
+    resultado = run_cli(["diagnostico", "--sessao", str(sessao_id), "--item", str(item_id), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_diagnostico_item.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    item = json.loads(_texto(resultado))
+    return templates.TemplateResponse(request, "_diagnostico_item.html", {"item": item})
+
+
 # ===== Questões =====
 
 @app.get("/questoes", response_class=HTMLResponse)
 async def questoes_page(request: Request):
     desempenho = run_cli(["questoes", "desempenho"])
-    return templates.TemplateResponse(
-        request,
-        "questoes.html",
-        {"desempenho": {"raw": _texto(desempenho) if desempenho["success"] else ""}},
+    questoes, erro_q = _lista_cli(["questoes", "listar", "--json", "--limite", "200"])
+    tentativas, erro_t = _lista_cli(
+        ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"]
     )
+    contexto: dict[str, Any] = {
+        "desempenho": {"raw": _texto(desempenho) if desempenho["success"] else ""},
+        "questoes": questoes,
+        "tentativas": tentativas,
+    }
+    aviso = erro_q or erro_t
+    if aviso:
+        contexto["aviso"] = aviso
+    return templates.TemplateResponse(request, "questoes.html", contexto)
+
+
+@app.get("/questoes/{questao_id}/alternativas", response_class=HTMLResponse)
+async def questoes_alternativas(request: Request, questao_id: int):
+    """Partial HTMX: radio buttons com o texto real das alternativas da questão.
+
+    A identificação é pelo rótulo legível; o ID só existe no value enviado.
+    O JSON do CLI não traz gabarito — o usuário escolhe antes de ver a resposta.
+    """
+    resultado = run_cli(["questoes", "mostrar", str(questao_id), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_questao_alternativas.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    dados = json.loads(_texto(resultado))
+    return templates.TemplateResponse(request, "_questao_alternativas.html", dados)
 
 
 @app.post("/questoes/desempenho")
@@ -694,13 +1032,21 @@ async def questoes_importar(
 
 @app.post("/questoes/responder")
 async def questoes_responder(
-    questao_id: int = Form(...),
-    resposta: str = Form(...),
+    questao_id: str = Form(""),
+    resposta: str = Form(""),
     assistencia: str = Form("independente"),
     tempo: int | None = Form(None),
     confianca: int | None = Form(None),
 ):
-    args = ["questoes", "responder", str(questao_id), resposta, "--assistencia", assistencia]
+    # Aceita string para devolver aviso amigável (em vez de 422) quando a
+    # pessoa ainda não escolheu a questão (ou a alternativa) no formulário.
+    try:
+        qid = int(questao_id.strip())
+    except ValueError:
+        return _aviso_erro("Selecione uma questão antes de enviar a resposta.")
+    if not resposta.strip():
+        return _aviso_erro("Marque uma alternativa antes de enviar a resposta.")
+    args = ["questoes", "responder", str(qid), resposta.strip(), "--assistencia", assistencia]
     if tempo is not None:
         args += ["--tempo", str(tempo)]
     if confianca is not None:
@@ -710,17 +1056,28 @@ async def questoes_responder(
 
 @app.post("/questoes/erro")
 async def questoes_erro(
-    attempt_id: int = Form(...),
+    attempt_id: str = Form(""),
     causa: str = Form(...),
     origem: str = Form("inferida"),
 ):
-    return cmd_result(run_cli(["questoes", "erro", str(attempt_id), causa, "--origem", origem]))
+    try:
+        aid = int(attempt_id.strip())
+    except ValueError:
+        return _aviso_erro("Selecione uma tentativa antes de registrar a causa.")
+    return cmd_result(run_cli(["questoes", "erro", str(aid), causa, "--origem", origem]))
 
 
 @app.post("/questoes/revisao")
-async def questoes_revisao(listar: bool = Form(True)):
-    # O CLI usa --listar para listar pendentes.
-    return cmd_result(run_cli(["questoes", "revisao", "--listar"]))
+async def questoes_revisao(listar: bool = Form(True), registrar: int | None = Form(None), qualidade: int | None = Form(None)):
+    """Lista revisões pendentes (--listar) ou registra revisão (--registrar ID --qualidade 0-5)."""
+    args = ["questoes", "revisao"]
+    if listar:
+        args.append("--listar")
+    if registrar is not None:
+        args.extend(["--registrar", str(registrar)])
+        if qualidade is not None:
+            args.extend(["--qualidade", str(qualidade)])
+    return cmd_result(run_cli(args))
 
 
 @app.post("/questoes/grafo")
@@ -761,13 +1118,14 @@ async def plano_page(request: Request):
 @app.post("/plano/gerar")
 async def plano_gerar(
     edital_chave: str = Form(...),
-    versao: int | None = Form(None),
+    versao: str | None = Form(None),
     com_conhecimento: bool = Form(False),
 ):
     # `plano` não tem --horas no CLI; horas vêm do perfil/entrevista.
+    # Versão vazia = deixar o resolvedor escolher a melhor utilizável.
     args = ["plano", edital_chave]
-    if versao is not None:
-        args += ["--versao", str(versao)]
+    if versao and versao.strip():
+        args += ["--versao", versao.strip()]
     if com_conhecimento:
         args.append("--com-conhecimento")
     return cmd_result(run_cli(args))
@@ -873,6 +1231,18 @@ async def ciclo_concluir(request: Request):
     return _acao_ciclo(request, ["ciclo", "concluir"])
 
 
+@app.post("/ciclo/dificuldade")
+async def ciclo_dificuldade(request: Request, motivo: str = Form(...)):
+    """Registra dificuldade na sessão aberta (Etapa 2, cenário 7)."""
+    return _acao_ciclo(request, ["ciclo", "dificuldade", "--motivo", motivo.strip()])
+
+
+@app.post("/ciclo/revisoes")
+async def ciclo_revisoes(request: Request):
+    """Inclui revisões SM-2 vencidas no ciclo (Etapa 2, cenário 9)."""
+    return _acao_ciclo(request, ["ciclo", "revisoes"])
+
+
 # ===== Conhecimento =====
 
 @app.get("/conhecimento", response_class=HTMLResponse)
@@ -922,15 +1292,7 @@ async def conhecimento_perguntar(
 
 def _lista_editais() -> tuple[list[dict[str, Any]], str | None]:
     """Lista real de editais (`athenai edital listar --json`)."""
-    result = run_cli(["edital", "listar", "--json"])
-    saida = result["stdout"].strip()
-    if not saida:
-        return [], None if result["success"] else _texto(result)
-    try:
-        dados = json.loads(saida)
-    except json.JSONDecodeError:
-        return [], f"saída ilegível do CLI: {saida[:200]}"
-    return (dados if isinstance(dados, list) else []), None
+    return _lista_cli(["edital", "listar", "--json"])
 
 
 def _detalhe_editais(chave: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -1008,6 +1370,7 @@ def editais_upload(
             "--extrair",
         ],
         timeout=300,
+        etapa="importação do edital (validação, acervo e extração)",
     )
     texto = _texto(result)
     aviso = ("ok", texto) if result["success"] else ("erro", texto)
@@ -1029,7 +1392,11 @@ async def editais_detalhe(request: Request, chave: str):
 @app.post("/editais/{chave}/extrair")
 def editais_extrair(request: Request, chave: str):
     """Tenta de novo a extração estruturada (falha de provedor, PDF novo)."""
-    result = run_cli(["edital", "extrair", chave], timeout=300)
+    result = run_cli(
+        ["edital", "extrair", chave],
+        timeout=300,
+        etapa="extração estruturada do edital",
+    )
     corpo = cmd_result(result).body.decode("utf-8")
     corpo += (
         '<p style="margin-top:var(--s-3)"><a class="btn btn-sm btn-outline-primary" '
@@ -1180,6 +1547,15 @@ async def trilhas_form_criar(request: Request):
     return templates.TemplateResponse(request, "_trilha_form_criar.html", {"csrf_token": ""})
 
 
+@app.get("/trilhas/_form-editar/{nome}", response_class=HTMLResponse)
+async def trilhas_form_editar(request: Request, nome: str):
+    """Formulário de edição de trilha (para carregar via HTMX)."""
+    dados, erro = _dados_trilha_json(nome)
+    if erro:
+        return templates.TemplateResponse(request, "_trilha_form_editar.html", {"trilha": {"nome": nome, "escolaridade": ""}, "mensagem": "erro", "tipo": "erro", "icone": "alert-triangle", "texto": erro, "csrf_token": ""})
+    return templates.TemplateResponse(request, "_trilha_form_editar.html", {"trilha": dados, "csrf_token": ""})
+
+
 @app.get("/trilhas/posicoes")
 async def trilhas_posicoes(q: str | None = None):
     """API para buscar posições disponíveis (para autocompletar)."""
@@ -1254,6 +1630,24 @@ async def trilhas_criar(
     return templates.TemplateResponse(request, "trilhas.html", contexto)
 
 
+@app.post("/trilhas/{nome}/editar", response_class=HTMLResponse)
+async def trilhas_editar(
+    request: Request,
+    nome: str,  # path parameter (nome atual da URL)
+    nome_atual: str = Form(...),  # hidden field com nome atual
+    novo_nome: str = Form(..., alias="nome"),  # campo do form com novo nome
+    escolaridade: str | None = Form(None),
+):
+    """Editar uma trilha existente."""
+    args = ["trilha", "editar", nome_atual]
+    if novo_nome != nome_atual:
+        args += ["--nome", novo_nome]
+    if escolaridade is not None:
+        args += ["--escolaridade", escolaridade]
+    result = run_cli(args)
+    return cmd_result(result)
+
+
 @app.post("/trilhas/{nome}/posicoes/associar")
 async def trilhas_adicionar_posicao(
     nome: str,
@@ -1323,7 +1717,90 @@ async def trilhas_posicoes_disponiveis_page(request: Request, nome: str, q: str 
 
 @app.get("/config", response_class=HTMLResponse)
 async def config_page(request: Request):
-    return templates.TemplateResponse(request, "config.html", {"r": _resumo()})
+    return templates.TemplateResponse(
+        request,
+        "config.html",
+        {"r": _resumo(), "vault": _vault_estado()},
+    )
+
+
+def _vault_estado() -> dict[str, Any]:
+    """Estado do cofre para a página — **leitura pura** (GET nunca escreve)."""
+    from athenai.core.database import get_session
+    from athenai.vault.config import formatar_ultima_sync, obter_config
+
+    try:
+        with get_session() as db:
+            config = obter_config(db, criar=False)
+    except Exception as exc:  # página nunca pode quebrar por isso
+        return {"erro": f"não consegui ler a configuração do cofre: {exc}"}
+    if config is None:
+        return {"vault_path": "", "auto_sync": False, "intervalo": None,
+                "ultima_sync": "nunca"}
+    return {
+        "vault_path": config.vault_path or "",
+        "auto_sync": bool(config.auto_sync),
+        "intervalo": config.sync_interval_minutes,
+        "ultima_sync": formatar_ultima_sync(config.last_sync_at),
+    }
+
+
+def _resposta_cfg(corpo: str) -> HTMLResponse:
+    """Fragmento HTMX padrão da página de configuração."""
+    return HTMLResponse(content=f'<pre class="saida">{_escape_html(corpo)}</pre>')
+
+
+def _testar_cofre(caminho: str) -> str:
+    """Valida o caminho do usuário SEM escrever nele (auditoria A4, B-rotas).
+
+    Antes esta rota rodava `athenai vault exportar --vault <caminho>` direto —
+    ou seja, exportava para o cofre REAL do usuário só de "testar". Agora:
+    1. valida o caminho informado (não destrutivo, sem tocar no disco);
+    2. roda a exportação **real** num cofre temporário (`mkdtemp`) e apaga;
+    3. diz o que aconteceu e que NADA foi gravado no cofre do usuário.
+
+    Exportar de verdade é decisão do usuário, pelo CLI
+    `athenai vault exportar --vault ...` — esta página nunca faz isso.
+    """
+    from athenai.vault.config import dirs_proibidos, validar_vault_path
+
+    try:
+        alvo = validar_vault_path(caminho, proibidos=dirs_proibidos())
+    except ValueError as erro:
+        return (
+            f"caminho INVÁLIDO: {erro}\n"
+            "nada foi gravado no seu cofre (a validação não escreve em lugar nenhum)"
+        )
+
+    temporario = Path(tempfile.mkdtemp(prefix="athenai-vault-teste-"))
+    try:
+        # prova de escrita + exportação de verdade, só no cofre temporário
+        (temporario / ".athenai-prova-de-escrita").write_text("ok", encoding="utf-8")
+        try:
+            r = run_cli(["vault", "exportar", "--vault", str(temporario)])
+        except Exception as erro:  # subprocesso indisponível: honesto, sem inventar
+            r = {"exit_code": -1, "stdout": "", "stderr": str(erro), "success": False}
+        arquivos = sum(1 for p in temporario.rglob("*") if p.is_file())
+        if r["success"]:
+            escrita = (
+                "escrita funcionou: exportação real concluída no cofre temporário "
+                f"({arquivos} arquivo(s))"
+            )
+        else:
+            escrita = (
+                "o caminho é válido e aceita escrita, mas a exportação falhou: "
+                f"{_texto(r)}"
+            )
+    finally:
+        shutil.rmtree(temporario, ignore_errors=True)
+
+    return (
+        f"caminho válido: {alvo}\n"
+        f"{escrita}\n"
+        f"NADA foi gravado no seu cofre ({alvo}) — o teste roda num cofre "
+        "temporário que foi apagado ao final.\n"
+        f"Para exportar de verdade, use o CLI: athenai vault exportar --vault {alvo}"
+    )
 
 
 @app.post("/config/testar")
@@ -1334,17 +1811,185 @@ async def config_testar(
     gemini_key: str | None = Form(None),
 ):
     results: dict[str, Any] = {}
-    if vault_path:
-        r = run_cli(["vault", "exportar", "--vault", vault_path])
-        results["vault"] = "ok" if r["success"] else _texto(r)
+    if vault_path and vault_path.strip():
+        # Nunca escreve no cofre informado: teste em cofre temporário.
+        results["vault"] = _testar_cofre(vault_path.strip())
     if telegram_token and telegram_chat:
         results["telegram"] = "credenciais fornecidas (envio real requer monitor)"
-    if gemini_key:
-        results["gemini"] = "chave fornecida (validação real requer chamada API)"
+    if gemini_key and gemini_key.strip():
+        # Validação de verdade: uma chamada mínima ao Gemini com a chave
+        # informada (mesmo caminho de /config/salvar). Sem chave, nada é
+        # testado — nunca se afirma validação que não foi feita.
+        try:
+            results["gemini"] = _validar_gemini(gemini_key.strip())
+        except Exception as exc:  # o teste nunca pode derrubar a página
+            results["gemini"] = f"não foi possível testar a chave: {exc}"
     if not results:
-        results["aviso"] = "nada para testar"
+        results["aviso"] = "nada para testar (informe a chave do Gemini para validá-la)"
     body = "\n".join(f"{k}: {v}" for k, v in results.items())
     return HTMLResponse(content=f'<pre class="saida">{_escape_html(body)}</pre>')
+
+
+def _validar_gemini(chave: str) -> str:
+    """Valida a chave com uma chamada **real mínima** ao Gemini (honesto).
+
+    Mensagem nunca contém a chave; em recusa (401, cota, rede) devolve o motivo
+    exato do provedor — o usuário vê por que não valeu, sem mistério.
+    """
+    from athenai.llm.erros import ErroProvedor
+    from athenai.llm.provedores import GeminiProvedor
+
+    provedor = GeminiProvedor(api_key=chave)
+    try:
+        resposta = provedor.gerar(
+            modelo="gemini-2.5-flash",
+            prompt="Responda apenas: ok",
+            sistema=None,
+            timeout_s=20.0,
+        )
+    except ErroProvedor as erro:
+        return f"chave recusada pelo Gemini: {erro}"
+    segundos = resposta.latencia_ms / 1000
+    return f"chave válida — gemini-2.5-flash respondeu em {segundos:.1f}s"
+
+
+# valores aceitos para o checkbox `auto_sync` (HTML envia "on")
+_SYNC_LIGADO = {"on", "true", "1", "sim", "yes"}
+
+
+@app.post("/config/salvar")
+async def config_salvar(request: Request):
+    """Salva a configuração do cofre no banco e a chave Gemini no `.env`.
+
+    Cofre (`vault_config`, id=1): caminho validado sem escrever nele, checkbox
+    de sincronização automática e intervalo — persistidos no banco para a fase
+    A3 (worker) usar. Chave Gemini: mantém o comportamento anterior inalterado
+    (`.env` preservando as demais linhas, aplicada no processo e validada com
+    chamada real ao provedor).
+
+    Campos ausentes não são tocados: um POST só com `gemini_key` continua
+    salvando só a chave, como antes. O formulário é lido da `Request` porque
+    Pydantic/FastAPI convertem `""` em `None` em `str | None` — e aqui importa
+    a diferença entre "campo enviado vazio" (recusar com clareza) e "campo não
+    enviado" (não mexer).
+    """
+    form = await request.form()
+
+    def enviado(nome: str) -> bool:
+        return nome in form
+
+    def texto(nome: str) -> str:
+        valor = form.get(nome)
+        return valor if isinstance(valor, str) else ""
+
+    gemini_enviado = enviado("gemini_key")
+    gemini_key = texto("gemini_key")
+    vault_enviado = enviado("vault_path")
+    vault_path = texto("vault_path")
+    auto_enviado = enviado("auto_sync")
+    auto_sync = texto("auto_sync")
+    intervalo_enviado = enviado("sync_interval_minutes")
+    sync_interval_minutes = texto("sync_interval_minutes")
+
+    linhas: list[str] = []
+
+    # ----- cofre Obsidian: banco, nunca o .env -----
+    tem_cofre = vault_enviado or auto_enviado or intervalo_enviado
+    if tem_cofre:
+        from athenai.core.database import get_session
+        from athenai.vault.config import (
+            dirs_proibidos,
+            formatar_ultima_sync,
+            obter_config,
+            salvar_config,
+            validar_vault_path,
+        )
+
+        campos: dict[str, Any] = {}
+        if vault_enviado:
+            try:
+                campos["vault_path"] = str(
+                    validar_vault_path(vault_path, proibidos=dirs_proibidos())
+                )
+            except ValueError as erro:
+                return _resposta_cfg(f"cofre recusado: {erro}\nnada foi salvo.")
+
+        # Checkbox desmarcado NÃO vem no formulário (regra do HTMX). Como o
+        # botão "Salvar cofre" envia sempre os três campos, dentro deste bloco
+        # a ausência de `auto_sync` significa desligar — assim o toggle funciona
+        # nos dois sentidos.
+        ligado = auto_enviado and auto_sync.strip().lower() in _SYNC_LIGADO
+        campos["auto_sync"] = ligado
+
+        if intervalo_enviado and sync_interval_minutes.strip():
+            try:
+                intervalo = int(sync_interval_minutes.strip())
+            except ValueError:
+                intervalo = 0
+            if intervalo < 1:
+                return _resposta_cfg(
+                    "intervalo de sincronização inválido: use um número de "
+                    "minutos maior que zero (ex.: 60)\nnada foi salvo."
+                )
+            campos["sync_interval_minutes"] = intervalo
+
+        try:
+            with get_session() as db:
+                atual = obter_config(db, criar=False)
+                caminho_final = campos.get(
+                    "vault_path", atual.vault_path if atual else None
+                )
+                if ligado and not caminho_final:
+                    return _resposta_cfg(
+                        "informe o caminho do cofre antes de ligar a "
+                        "sincronização automática\nnada foi salvo."
+                    )
+                config = salvar_config(db, **campos)
+                caminho = config.vault_path or "não configurado"
+                ultima = formatar_ultima_sync(config.last_sync_at)
+        except ValueError as erro:
+            return _resposta_cfg(f"cofre recusado: {erro}\nnada foi salvo.")
+        except Exception as erro:  # banco indisponível: dizer, não inventar
+            return _resposta_cfg(
+                f"não consegui salvar a configuração do cofre: {erro}\n"
+                "nada foi salvo."
+            )
+
+        linhas.append(f"cofre salvo no banco (vault_config): {caminho}")
+        linhas.append(
+            "sincronização automática: "
+            f"{'ligada' if config.auto_sync else 'desligada'} — "
+            f"intervalo {config.sync_interval_minutes} min"
+        )
+        linhas.append(f"última sincronização: {ultima}")
+
+    # ----- chave Gemini: .env (comportamento original preservado) -----
+    chave = gemini_key.strip()
+    if not chave:
+        if not tem_cofre:
+            return _resposta_cfg("nenhuma chave informada")
+        if gemini_enviado:
+            linhas.append(
+                "GEMINI_API_KEY: nenhuma chave informada (o .env não foi alterado)"
+            )
+        return _resposta_cfg("\n".join(linhas))
+
+    caminho_env = repo_root() / ".env"
+    try:
+        salvar_env_var(caminho_env, "GEMINI_API_KEY", chave)
+    except OSError as erro:
+        linhas.append(f"não consegui gravar {caminho_env}: {erro}")
+        return _resposta_cfg("\n".join(linhas))
+
+    os.environ["GEMINI_API_KEY"] = chave  # processo atual + subprocessos do run_cli
+    linhas.append(
+        f"GEMINI_API_KEY salva em {caminho_env} (permissão 0600, fora do Git)"
+    )
+    try:
+        linhas.append(f"validação: {_validar_gemini(chave)}")
+    except Exception as exc:  # o teste nunca pode derrubar a página
+        linhas.append(f"validação: não foi possível testar a chave: {exc}")
+    return _resposta_cfg("\n".join(linhas))
 
 
 # ===== Professor CRUD (ADR-007) =====
@@ -1364,20 +2009,38 @@ async def professores_lista_ativos():
 
 
 @app.get("/professores", response_class=HTMLResponse)
-async def professores_page(request: Request):
-    """Página de gerenciamento de professores."""
+async def professores_page(request: Request, materia_filtro: str = ""):
+    """Página de gerenciamento de professores.
+
+    O filtro de matéria é aplicado **no servidor**: o HTMX envia
+    `materia_filtro` e recebe de volta só o conteúdo de `#listaProfessores`
+    (antes o parâmetro era ignorado e a lista nunca filtrava).
+    """
     result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
     professores = []
     if result["success"] and result["stdout"].strip():
         try:
-            professores = json.loads(result["stdout"])
+            dados = json.loads(result["stdout"])
+            if isinstance(dados, list):
+                professores = dados
         except json.JSONDecodeError:
             pass
-    return templates.TemplateResponse(
-        request,
-        "professores.html",
-        {"professores": professores, "materia_filtro": "", "r": _resumo()},
-    )
+
+    filtro = (materia_filtro or "").strip()
+    if filtro:
+        alvo = filtro.lower()
+        professores = [
+            p for p in professores if alvo in str(p.get("materia") or "").lower()
+        ]
+
+    contexto: dict[str, Any] = {
+        "professores": professores,
+        "materia_filtro": filtro,
+        "r": _resumo(),
+    }
+    if (request.headers.get("hx-request") or "").lower() == "true":
+        return templates.TemplateResponse(request, "_professores_lista.html", contexto)
+    return templates.TemplateResponse(request, "professores.html", contexto)
 
 
 @app.get("/professores/_form-criar", response_class=HTMLResponse)

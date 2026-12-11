@@ -1,0 +1,58 @@
+# CI mínima do AthenAI — rede de segurança contra regressões.
+#
+# Escopo deliberadamente enxuto (GEMINI 4.6 monólito modular, 16.5 sem
+# dependências novas pesadas): lint (ruff) + suíte completa (pytest).
+# Sem Docker, sem serviços residentes (Redis/Kafka/etc.), sem matriz de SOs,
+# sem migrations em banco real — a suíte usa tmp_path.
+# Sem segredos/credenciais: apenas `permissions: contents: read`.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/*"
+  pull_request:
+    branches:
+      - main
+      - "feat/*"
+  # Execução manual pela UI do GitHub, se precisar.
+  workflow_dispatch:
+
+# Cancela execuções antigas do mesmo branch (economiza minutos do runner).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-e-testes:
+    name: Ruff + pytest (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.12 (com cache de pip)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Instalar dependências (projeto + extras dev e gui)
+        # gui é obrigatório: a suíte importa athenai.gui.main (FastAPI) nos
+        # testes da GUI. dev traz pytest, pytest-cov, httpx e ruff.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,gui]"
+
+      - name: Lint (ruff check)
+        run: ruff check src tests
+
+      - name: Testes (suíte completa)
+        run: pytest -q

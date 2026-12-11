@@ -209,3 +209,73 @@ def test_payload_de_exemplo_do_gemini_serializa_sem_perda():
     """Sanidade: o corpo da requisição é JSON serializável (contrato do adaptador)."""
     corpo = {"contents": [{"role": "user", "parts": [{"text": "olá"}]}]}
     assert json.loads(json.dumps(corpo, ensure_ascii=False)) == corpo
+
+
+# ===== Timeout por rota (08/12/2026 — extração de edital estourava 30 s) =====
+
+
+class ProvedorRegistraTimeout:
+    """Devolve sempre OK e anota o `timeout_s` recebido."""
+
+    nome = "reg"
+
+    def __init__(self):
+        self.timeouts: list[float] = []
+
+    def gerar(self, *, modelo, prompt, sistema, timeout_s):
+        self.timeouts.append(timeout_s)
+        return RespostaProvedor(texto="ok", tokens_entrada=1, tokens_saida=1, latencia_ms=1)
+
+
+def test_rota_com_timeout_proprio_sobrescreve_o_do_gateway():
+    reg = ProvedorRegistraTimeout()
+    gateway = ModelGateway(
+        provedores={"reg": reg},
+        rotas={"default": [Rota("reg", "m1", timeout_s=300.0)]},
+        timeout_s=30.0,
+    )
+
+    gateway.gerar("edital_analyzer", "extraia")
+
+    assert reg.timeouts == [300.0]
+
+
+def test_rota_sem_timeout_usa_o_do_gateway():
+    reg = ProvedorRegistraTimeout()
+    gateway = ModelGateway(
+        provedores={"reg": reg},
+        rotas={"default": [Rota("reg", "m1")]},
+        timeout_s=30.0,
+    )
+
+    gateway.gerar("qualquer", "pergunta")
+
+    assert reg.timeouts == [30.0]
+
+
+def test_rotas_padrao_dao_mais_tempo_para_a_extracao_de_edital(monkeypatch):
+    """`edital_analyzer` precisa de 300 s e do lite: v25 (270 mil tokens) só sai no lite."""
+    from athenai.llm import rotas_padrao
+
+    monkeypatch.delenv("ATHENAI_GEMINI_MODELO_EXTRACAO", raising=False)
+    rotas = rotas_padrao()
+
+    assert {r.provedor for r in rotas["edital_analyzer"]} == {
+        "gemini",
+        "freellmapi",
+        "openrouter",
+    }
+    assert all(r.timeout_s == 300.0 for r in rotas["edital_analyzer"])
+    gemini = next(r for r in rotas["edital_analyzer"] if r.provedor == "gemini")
+    assert gemini.modelo == "gemini-3.5-flash-lite"  # o flash cheio dava 503/429
+    assert all(r.timeout_s is None for r in rotas["default"])  # 30 s padrão
+
+
+def test_modelo_extracao_sobrescrevivel_por_variavel(monkeypatch):
+    from athenai.llm.gateway import modelo_extracao
+
+    monkeypatch.delenv("ATHENAI_GEMINI_MODELO_EXTRACAO", raising=False)
+    assert modelo_extracao() == "gemini-3.5-flash-lite"
+
+    monkeypatch.setenv("ATHENAI_GEMINI_MODELO_EXTRACAO", "gemini-custom")
+    assert modelo_extracao() == "gemini-custom"

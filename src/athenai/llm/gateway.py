@@ -33,10 +33,17 @@ from athenai.llm.provedores import Provedor, RespostaProvedor
 
 @dataclass(frozen=True)
 class Rota:
-    """Par (provedor, modelo) usado para uma tarefa; a lista é a ordem do fallback."""
+    """Par (provedor, modelo) usado para uma tarefa; a lista é a ordem do fallback.
+
+    `timeout_s` sobrescreve o timeout do gateway **nessa rota** (None = usa o
+    do gateway). Tarefas com resposta grande (extração de edital: ~109 s
+    medidos no freellmapi em 08/12/2026) precisam de mais tempo que as
+    perguntas rápidas do Professor (30 s).
+    """
 
     provedor: str
     modelo: str
+    timeout_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -83,18 +90,56 @@ def modelo_freellm() -> str:
     return os.environ.get("FREELLM_MODELO", "auto")
 
 
-def rotas_padrao() -> dict[str, list[Rota]]:
-    """Rotas padrão: qualquer tarefa → Gemini, com Freellmapi como fallback.
+def modelo_openrouter() -> str:
+    """Modelo do OpenRouter. Padrão `openrouter/free` = Free Models Router.
 
-    Ambos são provedores autorizados (24/11 e 29/11/2026). A ordem da lista é a
-    ordem do fallback (6.2): se o Gemini não tiver chave ou falhar, o gateway
-    tenta o Freellmapi. Rotas por tarefa são adicionadas por módulo.
+    Autorizado em 11/12/2026 (Lote F). O roteador `openrouter/free` escolhe
+    um modelo gratuito por requisição e só cai para outros gratuitos —
+    coerente com Free First (6.2); nunca fatura. Sobrescreva com
+    `OPENROUTER_MODELO` (validar com a chave antes de fixar — 6.2).
+    """
+    return os.environ.get("OPENROUTER_MODELO", "openrouter/free")
+
+
+def modelo_extracao() -> str:
+    """Modelo da extração estruturada de edital (prompt de até ~270 mil tokens).
+
+    `gemini-3.5-flash-lite` (09/12/2026): com a chave nova, o `gemini-3.5-flash`
+    cheio devolvia 503/429 no edital inteiro (144 págs), enquanto o lite
+    extraiu a v25 completa em 11,7–15,0 s com JSON válido. Sobrescreva com
+    `ATHENAI_GEMINI_MODELO_EXTRACAO`.
+    """
+    return os.environ.get("ATHENAI_GEMINI_MODELO_EXTRACAO", "gemini-3.5-flash-lite")
+
+
+def rotas_padrao() -> dict[str, list[Rota]]:
+    """Rotas padrão: qualquer tarefa → Gemini, Freellmapi e OpenRouter.
+
+    Ambos os dois primeiros são provedores autorizados (24/11 e 29/11/2026) e
+    o OpenRouter entrou como último recurso em 11/12/2026 (Lote F): se o
+    Gemini não tiver chave ou falhar, o gateway tenta o Freellmapi (roteador
+    local) e só então o OpenRouter (externo, `openrouter/free` — gratuito).
+    Sem chave, o provedor devolve `ErroProvedor` e o fallback segue: a ordem é
+    a ordem do fallback (6.2). Rotas por tarefa são adicionadas por módulo.
     """
     return {
         "default": [
             Rota("gemini", modelo_padrao()),
             Rota("freellmapi", modelo_freellm()),
-        ]
+            Rota("openrouter", modelo_openrouter()),
+        ],
+        # Extração estruturada de edital: resposta é um JSON grande (milhares
+        # de tokens de saída) e o documento inteiro pode ter ~270 mil tokens de
+        # entrada — 30 s estourava sempre (medido: 109 s reais no freellmapi
+        # para uma versão pequena em 08/12/2026). O Gemini usa o lite, que
+        # processou a v25 completa em ~15 s (09/12/2026); o freellmapi fica
+        # como fallback (502 em prompt gigante — batching segue pendente,
+        # item 7 — "Problemas conhecidos").
+        "edital_analyzer": [
+            Rota("gemini", modelo_extracao(), timeout_s=300.0),
+            Rota("freellmapi", modelo_freellm(), timeout_s=300.0),
+            Rota("openrouter", modelo_openrouter(), timeout_s=300.0),
+        ],
     }
 
 
@@ -153,7 +198,9 @@ class ModelGateway:
                     modelo=rota.modelo,
                     prompt=prompt,
                     sistema=sistema,
-                    timeout_s=self._timeout_s,
+                    timeout_s=(
+                        rota.timeout_s if rota.timeout_s is not None else self._timeout_s
+                    ),
                 )
             except ErroProvedor as erro:
                 falhas.append(f"{rota.provedor}/{rota.modelo}: {erro}")

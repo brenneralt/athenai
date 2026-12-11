@@ -876,12 +876,31 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* texto do modelo exibido como veio (plain text, escapado no servidor) */
-.msg-corpo { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* texto do Professor já vem renderizado do servidor (filtro `markdown_safe`:
+   HTML escapado primeiro, depois tags de Markdown) — por isso `normal`: as
+   quebras saem como <br> e os blocos (<p>, <ul>, <pre>) têm seu próprio
+   espaçamento. O fallback sem formatação também emite <br>. */
+.msg-corpo { white-space: normal; overflow-wrap: anywhere; }
 .msg-balao p { margin: 0 0 0.6em; }
 .msg-balao p:last-child { margin-bottom: 0; }
 .msg-balao ul, .msg-balao ol { margin: 0.4em 0; padding-left: 1.2em; }
 .msg-balao li { margin-bottom: 0.2em; }
+.msg-balao h1, .msg-balao h2, .msg-balao h3,
+.msg-balao h4, .msg-balao h5, .msg-balao h6 {
+  font-size: var(--t-lg);
+  font-weight: 700;
+  margin: 0.8em 0 0.4em;
+  line-height: 1.3;
+}
+.msg-balao h1:first-child, .msg-balao h2:first-child,
+.msg-balao h3:first-child { margin-top: 0; }
+.msg-balao blockquote {
+  margin: 0.4em 0;
+  padding: 0.1em 0 0.1em var(--s-3);
+  border-left: 3px solid var(--c-accent);
+  color: #475569;
+}
+.msg-balao a { color: var(--c-accent-hover); text-decoration: underline; }
 .msg-balao code { font-size: 0.86em; }
 .msg-balao pre {
   background: #0f1c30;

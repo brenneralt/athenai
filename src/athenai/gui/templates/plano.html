@@ -48,7 +48,8 @@
         <i class="bi bi-calendar-x"></i>
         <strong>Nenhum plano ativo</strong>
         <p>
-            {% if conc and conc.chave %}Edital conhecido: {{ conc.chave }} — gere o plano abaixo.
+            {% if conc and conc.chave %}
+            Edital conhecido: <strong>{{ conc.chave }}</strong>{% if conc.versao %} (v{{ conc.versao }}, {{ conc.estado }}){% endif %} — gere o plano abaixo.
             {% else %}Importe um edital para gerar o plano semanal até a prova.{% endif %}
         </p>
     </div>
@@ -61,11 +62,16 @@
         <div>
             <label class="form-label" for="plano-edital">Edital (chave)</label>
             <input type="text" class="form-control" name="edital_chave" id="plano-edital"
-                   value="{{ conc.chave if conc and conc.chave else 'ibge-03-2026' }}">
+                   value="{{ conc.chave if conc and conc.chave else '' }}">
+            {% if conc and conc.versao %}
+            <small class="form-text">usando v{{ conc.versao }}{% if conc.estado == 'conferido' %} — conferida{% endif %}</small>
+            {% endif %}
         </div>
         <div>
             <label class="form-label" for="plano-versao">Versão</label>
-            <input type="number" class="form-control" name="versao" id="plano-versao" value="11">
+            <input type="number" class="form-control" name="versao" id="plano-versao"
+                   value="" placeholder="melhor utilizável" min="1">
+            <small class="form-text">em branco = melhor versão utilizável (conferida, com cargos)</small>
         </div>
         <div class="d-flex align-items-end">
             <div class="form-check">

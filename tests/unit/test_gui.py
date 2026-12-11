@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import re
+from pathlib import Path
 
 import pytest
 
@@ -489,3 +490,408 @@ def test_ciclo_erro_do_cli_aparece_como_alerta(gui, monkeypatch):
     resposta = client.post("/ciclo/bloco/iniciar")
     assert resposta.status_code == 200
     assert "já há uma sessão em andamento" in resposta.text
+
+
+def test_ciclo_acoes_etapa2_dificuldade_e_revisoes(gui, monkeypatch):
+    """Etapa 2: rotas /ciclo/dificuldade e /ciclo/revisoes passam pelo CLI."""
+    _m, client = gui
+    chamadas = _falso_cli(
+        monkeypatch, gui[0],
+        _payload_ciclo(mensagem="Dificuldade registrada em «Porcentagem» — "
+                               "recomendação de reforço adicionada ao fim da sequência."),
+    )
+
+    resposta = client.post("/ciclo/dificuldade", data={"motivo": "não entendi"})
+    assert resposta.status_code == 200
+    assert "recomendação de reforço" in resposta.text
+    # a ação foi o CLI (o painel em seguida consulta `status`)
+    assert ["ciclo", "dificuldade", "--motivo", "não entendi", "--json"] in chamadas
+    assert all(c[-1] == "--json" for c in chamadas)
+
+    segunda = _falso_cli(
+        monkeypatch, gui[0],
+        _payload_ciclo(mensagem="1 revisão(ões) SM-2 vencida(s) incluída(s) no ciclo."),
+    )
+    resposta = client.post("/ciclo/revisoes")
+    assert resposta.status_code == 200
+    assert "revisão(ões) SM-2" in resposta.text
+    assert ["ciclo", "revisoes", "--json"] in segunda
+
+
+# ===== Plano: versão utilizável, nunca fixada no formulário =====
+
+
+def test_pagina_plano_mostra_a_versao_utilizavel_sem_fixar_no_form(gui, monkeypatch):
+    """O campo `versao` fica em branco: o resolvedor escolhe (conferido, com cargos)."""
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        payload={
+            "plano": None,
+            "concurso": {
+                "chave": "ibge-03-2026",
+                "versao": 11,
+                "estado": "conferido",
+                "origem": "edital",
+            },
+        },
+    )
+
+    html = cliente.get("/plano").text
+
+    assert "ibge-03-2026" in html
+    assert "v11" in html  # o usuário vê qual versão será usada
+    assert "melhor utilizável" in html
+    campo = re.search(r'<input[^>]*name="versao"[^>]*>', html)
+    assert campo is not None
+    assert 'value="11"' not in campo.group(0)  # sem versão cravada no formulário
+
+
+def test_plano_gerar_sem_versao_deixa_o_resolvedor_escolher(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, payload={"plano": None})
+
+    resposta = cliente.post("/plano/gerar", data={"edital_chave": "ibge-03-2026"})
+
+    assert resposta.status_code == 200
+    assert chamadas[-1] == ["plano", "ibge-03-2026"]  # sem --versao
+
+
+def test_plano_gerar_com_versao_vazia_nao_passa_flag(gui, monkeypatch):
+    """Input número limpo pelo usuário vira string vazia: não pode quebrar."""
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, payload={"plano": None})
+
+    resposta = cliente.post(
+        "/plano/gerar", data={"edital_chave": "ibge-03-2026", "versao": ""}
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas[-1] == ["plano", "ibge-03-2026"]
+
+
+def test_plano_gerar_com_versao_exata_passa_a_escolha_explicita(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, payload={"plano": None})
+
+    resposta = cliente.post(
+        "/plano/gerar", data={"edital_chave": "ibge-03-2026", "versao": "11"}
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas[-1] == ["plano", "ibge-03-2026", "--versao", "11"]
+
+
+# ===== Markdown do Professor no servidor (escape primeiro, Markup depois) =====
+
+
+def test_professor_renderiza_markdown_como_html_de_verdade(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        _payload_ok(
+            resposta="Use **negrito** e veja [o site](https://exemplo.com).",
+            consultou_documentos=True,
+            fontes=[],
+        ),
+    )
+
+    resposta = cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "Como escrevo?"},
+    )
+
+    html = resposta.text
+    assert "<strong>negrito</strong>" in html  # renderizado de verdade
+    assert "&lt;strong&gt;" not in html  # não re-escapado pelo Jinja
+    assert '<a href="https://exemplo.com"' in html
+
+
+def test_professor_escapa_html_que_venha_do_modelo(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        _payload_ok(resposta="<script>alert('x')</script> e <img src=x onerror=y>"),
+    )
+
+    resposta = cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "Olá"},
+    )
+
+    html = resposta.text
+    assert "<script>" not in html
+    assert "<img src=x" not in html
+    assert "&lt;script&gt;" in html
+
+
+def test_professor_historico_restaura_escapando_e_nao_injeta_html(gui):
+    """localStorage: texto antigo é escapado; HTML do servidor é o único aceito."""
+    _, cliente = gui
+
+    html = cliente.get("/professor").text
+
+    assert "escaparTexto(item.texto" in html
+    assert "item.renderado && typeof item.html === 'string'" in html
+    # rótulo do autocomplete é dado, não marcação
+    assert "rotulo.textContent = item.label" in html
+    assert "el.innerHTML = `<span>${item.label}</span>`" not in html
+
+
+# ===== Configuração: salvar chave Gemini no .env e validar de verdade =====
+
+
+def test_config_salvar_grava_no_env_e_valida_com_chamada_real(gui, monkeypatch, tmp_path):
+    """`POST /config/salvar` persiste a chave no .env e devolve a validação."""
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)  # nunca tocar no .env real
+    monkeypatch.setattr(
+        m, "_validar_gemini", lambda chave: "chave válida — gemini-2.5-flash respondeu em 1,2s"
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "")  # registra o original p/ restaurar
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "AIzaFake123"})
+
+    assert resposta.status_code == 200
+    assert "chave válida" in resposta.text
+    assert "AIzaFake123" not in resposta.text  # a chave nunca é ecoada na resposta
+    env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=AIzaFake123" in env  # persistiu de verdade
+    assert os.environ["GEMINI_API_KEY"] == "AIzaFake123"  # run_cli herda na hora
+
+
+def test_config_salvar_sem_chave_avisa_sem_inventar(gui, monkeypatch, tmp_path):
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "   "})
+
+    assert "nenhuma chave informada" in resposta.text
+    assert not (tmp_path / ".env").exists()  # nada gravado sem chave
+
+
+def test_config_salvar_com_chave_recusa_mostra_o_motivo_exato(gui, monkeypatch, tmp_path):
+    """401 do Gemini vira mensagem honesta (não 'ok' genérico)."""
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        m,
+        "_validar_gemini",
+        lambda chave: "chave recusada pelo Gemini: gemini HTTP 401: API key not valid",
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "AQ.Ab8Invalida"})
+
+    assert "chave recusada pelo Gemini" in resposta.text
+    assert "401" in resposta.text
+    assert "AQ.Ab8Invalida" not in resposta.text  # nem em erro, a chave aparece
+
+
+def test_validar_gemini_trata_erro_do_provedor_honestamente(monkeypatch):
+    """O validador real nunca lança: recusa/erro de rede viram texto claro."""
+    from athenai.llm.erros import ErroProvedor
+    from athenai.llm import provedores
+
+    def recusar(self, *, modelo, prompt, sistema, timeout_s):
+        raise ErroProvedor("gemini HTTP 401: API key not valid")
+
+    monkeypatch.setattr(provedores.GeminiProvedor, "gerar", recusar)
+
+    m = __import__("athenai.gui.main", fromlist=["main"])
+    texto = m._validar_gemini("AQ.Ab8Qualquer")
+
+    assert texto.startswith("chave recusada pelo Gemini:")
+    assert "401" in texto
+
+
+# ===== Configuração do cofre Obsidian no banco (Lote A, fase A4) =====
+
+
+def _cfg_banco(gui):
+    """Lê a linha singleton `vault_config` direto do banco temporário da GUI."""
+    from athenai.core.database import get_session
+    from athenai.core.models import VaultConfig
+
+    with get_session() as db:
+        return db.get(VaultConfig, 1)
+
+
+def _falso_cli_exportacao(monkeypatch, m, destino: list):
+    """Substitui o subprocesso do CLI e registra o destino de cada exportação."""
+
+    def fake(args):
+        destino.append(list(args))
+        return {
+            "exit_code": 0,
+            "stdout": "Cofre: x — 0 nota(s): 0 criada(s).",
+            "stderr": "",
+            "success": True,
+        }
+
+    monkeypatch.setattr(m, "run_cli", fake)
+
+
+def test_config_salvar_persiste_cofre_no_banco(gui, tmp_path):
+    """`POST /config/salvar` grava vault_path/auto_sync/intervalo em `vault_config`."""
+    m, cliente = gui
+    cofre = tmp_path / "cofre-obsidian"  # ainda inexistente: pode ser criado depois
+
+    resposta = cliente.post(
+        "/config/salvar",
+        data={
+            "vault_path": str(cofre),
+            "auto_sync": "on",
+            "sync_interval_minutes": "30",
+        },
+    )
+
+    assert resposta.status_code == 200
+    assert "cofre salvo no banco" in resposta.text
+    cfg = _cfg_banco(gui)
+    assert cfg is not None
+    assert Path(cfg.vault_path) == cofre.resolve()  # expandido e normalizado
+    assert cfg.auto_sync is True
+    assert cfg.sync_interval_minutes == 30
+    assert cfg.last_sync_at is None  # última sincronização é da fase A3
+    # salvar só valida: nada é criado no disco só por gravar a configuração
+    assert not cofre.exists()
+
+
+def test_config_salvar_recusa_cofre_vazio_com_mensagem_clara(gui):
+    """Caminho vazio é recusado com motivo claro e nada é persistido."""
+    _, cliente = gui
+
+    resposta = cliente.post("/config/salvar", data={"vault_path": ""})
+
+    assert "caminho do cofre vazio" in resposta.text
+    assert "nada foi salvo" in resposta.text
+    cfg = _cfg_banco(gui)
+    assert cfg is None or not cfg.vault_path
+
+
+def test_config_salvar_recusa_cofre_dentro_do_storage(gui):
+    """O cofre jamais pode apontar para dentro do diretório do banco real."""
+    from athenai.core.config import repo_root
+
+    _, cliente = gui
+    alvo = repo_root() / "storage" / "cofre"
+
+    resposta = cliente.post("/config/salvar", data={"vault_path": str(alvo)})
+
+    assert "não pode ficar dentro de" in resposta.text
+    assert "nada foi salvo" in resposta.text
+    cfg = _cfg_banco(gui)
+    assert cfg is None or not cfg.vault_path
+
+
+def test_config_testar_nao_cria_nada_no_diretorio_informado(gui, tmp_path, monkeypatch):
+    """O teste do cofre roda em diretório temporário; o informado fica intacto."""
+    m, cliente = gui
+    cofre = tmp_path / "cofre-do-usuario"
+    cofre.mkdir()
+    destinos: list = []
+    _falso_cli_exportacao(monkeypatch, m, destinos)
+
+    resposta = cliente.post("/config/testar", data={"vault_path": str(cofre)})
+
+    assert resposta.status_code == 200
+    # 1) o diretório do usuário continua vazio: nada foi criado nele
+    assert list(cofre.iterdir()) == []
+    # 2) nenhuma chamada de exportação apontou para o caminho do usuário
+    assert destinos, "a exportação real deveria ter sido chamada"
+    for args in destinos:
+        assert str(cofre) not in args
+    # 3) a exportação foi para um cofre temporário, já apagado
+    temporario = Path(destinos[0][-1])
+    assert temporario != cofre
+    assert not temporario.exists()
+    assert "caminho válido" in resposta.text
+
+
+def test_config_testar_confirma_que_nada_foi_gravado_no_cofre(gui, tmp_path, monkeypatch):
+    """Resposta diz, sem rodeio, que o cofre real do usuário não foi tocado."""
+    m, cliente = gui
+    cofre = tmp_path / "cofre-real"
+    cofre.mkdir()
+    destinos: list = []
+    _falso_cli_exportacao(monkeypatch, m, destinos)
+
+    resposta = cliente.post("/config/testar", data={"vault_path": str(cofre)})
+
+    corpo = resposta.text.lower()
+    assert "nada foi gravado no seu cofre" in corpo
+    assert "cofre temporário" in resposta.text
+    # como exportar de verdade (decisão do usuário, via CLI)
+    assert f"athenai vault exportar --vault {cofre.resolve()}" in resposta.text
+    assert list(cofre.iterdir()) == []
+
+
+def test_config_pagina_mostra_estado_salvo(gui, tmp_path):
+    """`GET /config` exibe o cofre salvo, auto_sync, intervalo e última sync."""
+    m, cliente = gui
+    m._resumo = lambda: {"erros": []}
+    cofre = tmp_path / "cofre"
+    cliente.post(
+        "/config/salvar",
+        data={"vault_path": str(cofre), "auto_sync": "on", "sync_interval_minutes": "45"},
+    )
+
+    html = cliente.get("/config").text
+
+    assert str(cofre.resolve()) in html  # caminho salvo visível
+    texto = re.sub(r"\s+", " ", html)
+    assert "sincronização automática: ligada" in texto
+    assert "intervalo: 45 min" in texto
+    assert "última sincronização: nunca" in texto
+    # formulário HTMX para salvar os campos (mesmo padrão da página)
+    assert 'hx-post="/config/salvar"' in html
+    assert 'id="cfg-auto-sync"' in html
+    assert 'id="cfg-intervalo"' in html
+
+
+def test_config_salvar_permite_desligar_auto_sync(gui, tmp_path):
+    """Toggle real: checkbox desmarcado não vem no POST e deve desligar."""
+    _, cliente = gui
+    cofre = tmp_path / "cofre"
+    cliente.post(
+        "/config/salvar", data={"vault_path": str(cofre), "auto_sync": "on"}
+    )
+    assert _cfg_banco(gui).auto_sync is True
+
+    # botão "Salvar cofre" sem o checkbox (HTMX omite input desmarcado)
+    cliente.post(
+        "/config/salvar",
+        data={"vault_path": str(cofre), "sync_interval_minutes": "15"},
+    )
+
+    cfg = _cfg_banco(gui)
+    assert cfg.auto_sync is False
+    assert cfg.sync_interval_minutes == 15
+    assert Path(cfg.vault_path) == cofre.resolve()
+
+
+def test_config_salvar_só_com_gemini_nao_mexe_no_cofre(gui, monkeypatch, tmp_path):
+    """POST só com a chave continua salvando só o .env (não regrede o banco)."""
+    m, cliente = gui
+    monkeypatch.setattr(m, "repo_root", lambda: tmp_path)  # nunca tocar no .env real
+    monkeypatch.setattr(m, "_validar_gemini", lambda chave: "chave válida")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    cofre = tmp_path / "cofre"
+    cliente.post(
+        "/config/salvar", data={"vault_path": str(cofre), "auto_sync": "on"}
+    )
+
+    resposta = cliente.post("/config/salvar", data={"gemini_key": "AIzaFake789"})
+
+    assert "chave válida" in resposta.text
+    assert "GEMINI_API_KEY=AIzaFake789" in (tmp_path / ".env").read_text(encoding="utf-8")
+    cfg = _cfg_banco(gui)  # cofre intacto: caminho e toggle preservados
+    assert Path(cfg.vault_path) == cofre.resolve()
+    assert cfg.auto_sync is True
+
