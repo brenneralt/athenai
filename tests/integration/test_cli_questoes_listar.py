@@ -48,6 +48,11 @@ def db(tmp_path):
             enunciado="Assinale a opção em que há concordância verbal correta. "
             "O trecho do enunciado é longo para exercitar o corte do rótulo.",
             gabarito="C",
+            alternativas={
+                "A": "Os alunos chegaram atrasados.",
+                "B": "Nem os meninos gostaram da aula.",
+                "C": "A maioria dos estudantes foram aprovados.",
+            },
             origem="importado",
         )
         sessao.add(questao)
@@ -104,6 +109,58 @@ def test_listar_json_devolve_rotulo_legivel(db):
     assert "2026" in label
     # rótulo é legível: disciplina e assunto aparecem antes do enunciado
     assert label.index("Língua Portuguesa") < label.index("Concordância verbal")
+
+
+def test_listar_json_inclui_alternativas_sem_gabarito(db):
+    """O JSON da GUI traz alternativas e id_externo, mas nunca o gabarito."""
+    _, Sessao, questao, _, _, _ = db
+    escrever, saidas = _capturar()
+
+    rc = cmd_questoes_listar(Args(json=True), escrever=escrever, Sessao=Sessao)
+
+    assert rc == 0
+    item = json.loads(saidas[0])[0]
+    assert item["alternativas"]["A"] == "Os alunos chegaram atrasados."
+    assert item["alternativas"]["C"] == "A maioria dos estudantes foram aprovados."
+    # identificador externo (quando existir) fica disponível para a GUI
+    assert "id_externo" in item
+    # quem responderia olhando a resposta não pode receber o gabarito
+    assert "gabarito" not in item
+
+
+def test_questoes_mostrar_json_sem_gabarito(db):
+    """`questoes mostrar --json` devolve enunciado/alternativas para os rádios."""
+    from athenai.cli import cmd_questoes_mostrar
+
+    _, Sessao, questao, _, _, _ = db
+    escrever, saidas = _capturar()
+
+    rc = cmd_questoes_mostrar(
+        Args(questao_id=questao.id, json=True), escrever=escrever, Sessao=Sessao
+    )
+
+    assert rc == 0
+    dados = json.loads(saidas[0])
+    assert dados["id"] == questao.id
+    assert "Concordância verbal" in dados["label"]
+    assert dados["enunciado"].startswith("Assinale a opção")
+    assert dados["alternativas"]["B"] == "Nem os meninos gostaram da aula."
+    assert "gabarito" not in dados
+
+
+def test_questoes_mostrar_inexistente_retorna_erro(db):
+    """Questão inexistente retorna código 2 com mensagem clara."""
+    from athenai.cli import cmd_questoes_mostrar
+
+    _, Sessao, _, _, _, _ = db
+    escrever, saidas = _capturar()
+
+    rc = cmd_questoes_mostrar(
+        Args(questao_id=999, json=True), escrever=escrever, Sessao=Sessao
+    )
+
+    assert rc == 2
+    assert "não encontrada" in "\n".join(saidas)
 
 
 def test_listar_texto_sem_questoes_orienta_o_proximo_passo(db):

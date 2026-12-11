@@ -35,7 +35,7 @@ def db_com_simulado(tmp_path):
     Base.metadata.create_all(engine)
     Sessao = make_session_factory(engine)
     with Sessao() as sessao:
-        # Criar 3 questões no banco
+        # Criar 3 questões no banco (com alternativas, como nas importações reais)
         q1 = Question(
             banca="Cebraspe",
             ano=2026,
@@ -45,6 +45,12 @@ def db_com_simulado(tmp_path):
             assunto="Concordância verbal",
             enunciado="Assinale a opção em que há concordância verbal correta.",
             gabarito="C",
+            alternativas={
+                "A": "Os alunos chegaram atrasados.",
+                "B": "Nem os meninos gostaram da aula.",
+                "C": "A maioria dos estudantes foram aprovados.",
+                "D": "Cada um deve apresentar seu documento.",
+            },
             origem="importado",
         )
         q2 = Question(
@@ -56,6 +62,7 @@ def db_com_simulado(tmp_path):
             assunto="Porcentagem",
             enunciado="Se 20% de um número é 40, qual é o número?",
             gabarito="B",
+            alternativas={"A": "80", "B": "200", "C": "160", "D": "2000"},
             origem="importado",
         )
         q3 = Question(
@@ -67,7 +74,7 @@ def db_com_simulado(tmp_path):
             assunto="Excel",
             enunciado="Qual função soma valores em um intervalo?",
             gabarito="A",
-            origem="importado",
+            origem="importado",  # questão antiga sem alternativas cadastradas
         )
         sessao.add_all([q1, q2, q3])
         sessao.flush()
@@ -221,3 +228,52 @@ def test_simulado_item_pulei_mostra_status(db_com_simulado):
     assert rc == 0
     texto = "\n".join(saidas)
     assert "Status: ⏭️ pulou" in texto
+
+
+# ===== Contrato JSON para a GUI (Lote C) =====
+
+
+def _item_json(Sessao, simulado_id, ordem):
+    escrever, saidas = _capturar()
+    rc = cmd_simulado_item(
+        Args(simulado_id=simulado_id, ordem=ordem, json=True),
+        escrever=escrever,
+        Sessao=Sessao,
+    )
+    assert rc == 0
+    return json.loads(saidas[0])
+
+
+def test_simulado_item_json_inclui_alternativas(db_com_simulado):
+    """O JSON traz o texto real das alternativas (a GUI monta os rádios)."""
+    _, Sessao, simulado = db_com_simulado
+    por_disciplina = {
+        d["disciplina"]: d
+        for d in (_item_json(Sessao, simulado.id, ordem) for ordem in (1, 2, 3))
+    }
+
+    dados = por_disciplina["Língua Portuguesa"]
+    assert dados["alternativas"]["A"] == "Os alunos chegaram atrasados."
+    assert dados["alternativas"]["C"] == "A maioria dos estudantes foram aprovados."
+    # gabarito continua no JSON; quem exibe é o template, e só depois da resposta
+    assert dados["gabarito"] == "C"
+    assert dados["resposta_usuario"] == ""
+
+    # questão antiga sem alternativas -> None (o template cai no select A–E)
+    assert por_disciplina["Informática"]["alternativas"] is None
+
+
+def test_simulado_item_json_apos_responder_mantem_alternativas(db_com_simulado):
+    """Depois de responder, resposta/acerto mudam e as alternativas continuam lá."""
+    _, Sessao, simulado = db_com_simulado
+    antes = _item_json(Sessao, simulado.id, 1)
+
+    from athenai.questions.simulados import responder_item_simulado
+    with Sessao() as sessao:
+        responder_item_simulado(sessao, simulado.id, 1, antes["gabarito"])
+        sessao.commit()
+
+    depois = _item_json(Sessao, simulado.id, 1)
+    assert depois["resposta_usuario"] == antes["gabarito"]
+    assert depois["acerto"] == "acerto"
+    assert depois["alternativas"] == antes["alternativas"]

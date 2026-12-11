@@ -53,7 +53,7 @@ def gui(tmp_path, monkeypatch):
 
 
 def _falso_cli_simulado(monkeypatch, m, *, listar=None, gerar=None, iniciar=None,
-                        responder=None, concluir=None, relatorio=None,
+                        responder=None, concluir=None, relatorio=None, item=None,
                         exit_code=0, stderr=""):
     """Substitui o subprocesso do CLI por respostas fixas para simulados."""
     chamadas: list[list[str]] = []
@@ -74,6 +74,8 @@ def _falso_cli_simulado(monkeypatch, m, *, listar=None, gerar=None, iniciar=None
             corpo = json.dumps(concluir or {}, ensure_ascii=False)
         elif args[:1] == ["simulado"] and args[1] == "relatorio":
             corpo = json.dumps(relatorio or {}, ensure_ascii=False)
+        elif args[:1] == ["simulado"] and args[1] == "item":
+            corpo = json.dumps(item or {}, ensure_ascii=False)
         else:
             corpo = ""
         return {
@@ -156,6 +158,38 @@ RESPOSTA_FIXTURE = {
     "confianca_declarada": 80,
 }
 
+ITEM_ALTERNATIVAS = {
+    "simulado_id": 1,
+    "simulado_nome": "Simulado 1 - IBGE Recenseador",
+    "ordem": 1,
+    "total": 7,
+    "disciplina": "Língua Portuguesa",
+    "assunto": "Concordância verbal",
+    "peso": 1.0,
+    "enunciado": "Assinale a opção em que a concordância verbal está correta:",
+    "gabarito": "C",
+    "alternativas": {
+        "A": "Os alunos chegaram atrasados.",
+        "B": "A maioria dos estudantes foram aprovados.",
+        "C": "Cada um deve apresentar seu documento.",
+    },
+    "texto_apoio": None,
+    "resposta_usuario": "",
+    "acerto": "pendente",
+    "tempo_segundos": None,
+    "confianca_declarada": None,
+}
+
+ITEM_SEM_ALTERNATIVAS = {**ITEM_ALTERNATIVAS, "alternativas": None}
+
+ITEM_RESPONDIDO = {
+    **ITEM_ALTERNATIVAS,
+    "resposta_usuario": "A",
+    "acerto": "erro",
+    "tempo_segundos": 60,
+    "confianca_declarada": 80,
+}
+
 
 # ===== Página =====
 
@@ -216,6 +250,118 @@ def test_pagina_simulado_sem_recurso_remoto(gui, monkeypatch):
     html = cliente.get("/simulado").text
     externos = re.findall(r'(?:src|href)="(https?://[^"]+)"', html)
     assert externos == [], f"recursos externos: {externos}"
+
+
+# ===== Seletores no lugar de IDs digitados (ADR-005) =====
+
+
+def test_pagina_simulado_sem_input_numerico_de_id(gui, monkeypatch):
+    """Nenhum campo pede ID de simulado digitado: tudo vira <select>."""
+    m, cliente, _ = gui
+    _falso_cli_simulado(monkeypatch, m, listar=[SIMULADO_FIXTURE])
+
+    html = cliente.get("/simulado").text
+
+    # nenhum input numérico com name="simulado_id" (qualquer ordem de atributos)
+    entradas_numericas = re.findall(r"<input[^>]*type=\"number\"[^>]*>", html)
+    assert not any('name="simulado_id"' in e for e in entradas_numericas), entradas_numericas
+    # nem placeholders pedindo ID / ordem manual
+    assert "ID do simulado" not in html
+    assert "ID simulado" not in html
+    assert "Digite o ID" not in html
+    assert "Ordem (1,2,3...)" not in html
+    # quatro seletor: Iniciar, Concluir, Relatório e navegação
+    assert html.count('name="simulado_id"') >= 4
+
+
+def test_pagina_simulado_seletores_populados_com_rotulo(gui, monkeypatch):
+    """Os seletor vêm de `simulado listar --json` e mostram rótulo, não ID."""
+    m, cliente, _ = gui
+    _falso_cli_simulado(monkeypatch, m, listar=[SIMULADO_FIXTURE])
+
+    html = cliente.get("/simulado").text
+
+    assert 'value="1"' in html
+    assert "Simulado 1 - IBGE Recenseador — 7 questões (rascunho)" in html
+    assert "Selecione o simulado…" in html
+    # o ID pode ser o value (enviado ao CLI), mas nunca aparece como texto
+    assert 'value="1">1<' not in html
+
+
+def test_pagina_simulado_carrega_estrutura_para_seletores(gui, monkeypatch):
+    """A página consome `simulado listar --json` além da lista em texto."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_simulado(monkeypatch, m, listar=[SIMULADO_FIXTURE])
+
+    cliente.get("/simulado")
+
+    assert ["simulado", "listar"] in chamadas
+    assert ["simulado", "listar", "--json"] in chamadas
+
+
+def test_pagina_simulado_responder_leva_ao_fluxo_de_navegacao(gui, monkeypatch):
+    """O bloco manual de resposta virou link para a navegação questão-a-questão."""
+    m, cliente, _ = gui
+    _falso_cli_simulado(monkeypatch, m, listar=[SIMULADO_FIXTURE])
+
+    html = cliente.get("/simulado").text
+
+    assert 'href="#navegar-simulado"' in html
+    assert 'id="navegar-simulado"' in html
+    assert 'id="simulado-item-container"' in html
+    # o antigo formulário manual (ordem/resposta digitados) não existe mais
+    assert 'id="responder-ordem"' not in html
+    assert 'id="responder-resp"' not in html
+
+
+# ===== Navegação questão-a-questão (partial do item) =====
+
+
+def test_item_do_simulado_mostra_alternativas_com_texto_real(gui, monkeypatch):
+    """O partial renderiza rádios com o texto de cada alternativa (sem ID na tela)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_simulado(monkeypatch, m, item=ITEM_ALTERNATIVAS)
+
+    resposta = cliente.get("/simulado/1/item/1")
+
+    assert resposta.status_code == 200
+    html = resposta.text
+    assert ["simulado", "item", "1", "1", "--json"] in chamadas
+    assert 'type="radio"' in html
+    assert 'name="resposta"' in html
+    assert "Os alunos chegaram atrasados." in html
+    assert "A maioria dos estudantes foram aprovados." in html
+    assert 'value="PULEI"' in html
+    # gabarito não aparece antes da resposta (GEMINI 5.6)
+    assert "Gabarito" not in html
+    # sem ID técnico visível
+    assert "#1" not in html
+
+
+def test_item_sem_alternativas_cai_no_select(gui, monkeypatch):
+    """Questão antiga sem alternativas: compatibilidade com o select A–E/PULEI."""
+    m, cliente, _ = gui
+    _falso_cli_simulado(monkeypatch, m, item=ITEM_SEM_ALTERNATIVAS)
+
+    html = cliente.get("/simulado/1/item/1").text
+
+    assert 'type="radio"' not in html
+    assert '<select' in html
+    assert 'name="resposta"' in html
+    for letra in ["A", "B", "C", "D", "E", "PULEI"]:
+        assert f'value="{letra}"' in html
+
+
+def test_item_apos_responder_mostra_gabarito(gui, monkeypatch):
+    """Depois que resposta_usuario existe, o gabarito pode aparecer."""
+    m, cliente, _ = gui
+    _falso_cli_simulado(monkeypatch, m, item=ITEM_RESPONDIDO)
+
+    html = cliente.get("/simulado/1/item/1").text
+
+    assert "Gabarito" in html
+    assert "Sua resposta" in html
+    assert "❌ Errou" in html
 
 
 # ===== POST /simulado/gerar =====

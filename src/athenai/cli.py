@@ -1849,6 +1849,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sim_listar = sub_sim.add_parser("listar", help="listar simulados")
     sim_listar.add_argument("--edital", default=None, help="filtrar por edital")
+    sim_listar.add_argument("--json", action="store_true", help="saída estruturada para a GUI")
 
     sim_arquivar = sub_sim.add_parser("arquivar", help="arquivar simulado (concluído ou rascunho)")
     sim_arquivar.add_argument("simulado_id", type=int)
@@ -1875,6 +1876,12 @@ def main(argv: list[str] | None = None) -> int:
     lst_q.add_argument("--limite", type=int, default=50)
     lst_q.add_argument("--disciplina", default=None)
     lst_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    show_q = sub_quest.add_parser(
+        "mostrar", help="mostrar uma questão com alternativas (a GUI consome --json; sem gabarito)"
+    )
+    show_q.add_argument("questao_id", type=int, help="ID da questão")
+    show_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     tent_q = sub_quest.add_parser("tentativas", help="listar tentativas recentes (a GUI consome --json)")
     tent_q.add_argument("--limite", type=int, default=20)
@@ -2133,6 +2140,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_questoes_importar(args)
         if args.subcomando == "listar":
             return cmd_questoes_listar(args)
+        if args.subcomando == "mostrar":
+            return cmd_questoes_mostrar(args)
         if args.subcomando == "tentativas":
             return cmd_questoes_tentativas(args)
         if args.subcomando == "responder":
@@ -2210,6 +2219,8 @@ def cmd_questoes_listar(
         linhas = [
             {
                 "id": q.id,
+                # id_externo: coluna opcional (Lote B); ausente = None sem quebrar
+                "id_externo": getattr(q, "id_externo", None),
                 "label": _rotulo_questao(q),
                 "disciplina": q.disciplina,
                 "assunto": q.assunto,
@@ -2217,6 +2228,9 @@ def cmd_questoes_listar(
                 "ano": q.ano,
                 "orgao": q.orgao,
                 "cargo": q.cargo,
+                # alternativas para a GUI montar o formulário de resposta.
+                # NUNCA gabarito aqui: o usuário responderia olhando a resposta.
+                "alternativas": q.alternativas,
             }
             for q in questoes
         ]
@@ -2231,6 +2245,34 @@ def cmd_questoes_listar(
     escrever(f"Questões ({len(linhas)}):")
     for linha in linhas:
         escrever(f"  #{linha['id']} {linha['label']}")
+    return 0
+
+
+def cmd_questoes_mostrar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra uma questão (rótulo, enunciado e alternativas) em JSON.
+
+    Consome a GUI (rota de alternativas). Não expõe `gabarito`: o usuário
+    escolhe a alternativa antes de ver a resposta correta (GEMINI 5.6).
+    """
+    from athenai.questions.models import Question
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        questao = db.get(Question, args.questao_id)
+        if not questao:
+            escrever(f"Questão {args.questao_id} não encontrada")
+            return 2
+        dados = {
+            "id": questao.id,
+            "id_externo": getattr(questao, "id_externo", None),
+            "label": _rotulo_questao(questao),
+            "enunciado": questao.enunciado,
+            "alternativas": questao.alternativas,
+            "texto_apoio": questao.texto_apoio,
+        }
+    escrever(json.dumps(dados, ensure_ascii=False))
     return 0
 
 
@@ -3298,12 +3340,27 @@ def cmd_simulado_relatorio(
 def cmd_simulado_listar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
-    """Lista simulados."""
+    """Lista simulados (o texto é para leitura; `--json` alimenta os seletors da GUI)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         simulados = listar_simulados(db, args.edital)
         if not simulados:
-            escrever("Nenhum simulado encontrado.")
+            escrever("[]" if args.json else "Nenhum simulado encontrado.")
+            return 0
+
+        if args.json:
+            dados = [
+                {
+                    "id": s.id,
+                    "nome": s.nome,
+                    "estado": s.estado,
+                    "total_questoes": s.total_questoes,
+                    # taxa_acerto só é significativa depois de concluído
+                    "taxa_acerto": s.taxa_acerto if s.estado == "concluido" else None,
+                }
+                for s in simulados
+            ]
+            escrever(json.dumps(dados, ensure_ascii=False))
             return 0
 
         for s in simulados:
@@ -3384,6 +3441,9 @@ def cmd_simulado_item(
                 "peso": item.peso,
                 "enunciado": item.enunciado,
                 "gabarito": item.gabarito,
+                # texto real das alternativas para a GUI renderizar rádios;
+                # o gabarito só é exibido pelo template depois da resposta
+                "alternativas": item.questao.alternativas if item.questao else None,
                 "texto_apoio": item.texto_apoio,
                 "resposta_usuario": resposta_usuario,
                 "acerto": acerto_str,

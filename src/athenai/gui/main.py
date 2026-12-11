@@ -844,12 +844,16 @@ async def professor_conversar(
 
 @app.get("/simulado", response_class=HTMLResponse)
 async def simulado_page(request: Request):
+    # Texto para leitura (lista atual) + estrutura para os seletor sem ID digitado
     lista = run_cli(["simulado", "listar"])
-    return templates.TemplateResponse(
-        request,
-        "simulado.html",
-        {"simulados": {"raw": _texto(lista) if lista["success"] else ""}},
-    )
+    estruturada, aviso_json = _lista_cli(["simulado", "listar", "--json"])
+    contexto: dict[str, Any] = {
+        "simulados": {"raw": _texto(lista) if lista["success"] else ""},
+        "simulados_lista": estruturada,
+    }
+    if aviso_json:
+        contexto["aviso"] = aviso_json
+    return templates.TemplateResponse(request, "simulado.html", contexto)
 
 
 @app.post("/simulado/gerar")
@@ -980,6 +984,27 @@ async def questoes_page(request: Request):
     return templates.TemplateResponse(request, "questoes.html", contexto)
 
 
+@app.get("/questoes/{questao_id}/alternativas", response_class=HTMLResponse)
+async def questoes_alternativas(request: Request, questao_id: int):
+    """Partial HTMX: radio buttons com o texto real das alternativas da questão.
+
+    A identificação é pelo rótulo legível; o ID só existe no value enviado.
+    O JSON do CLI não traz gabarito — o usuário escolhe antes de ver a resposta.
+    """
+    resultado = run_cli(["questoes", "mostrar", str(questao_id), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_questao_alternativas.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    dados = json.loads(_texto(resultado))
+    return templates.TemplateResponse(request, "_questao_alternativas.html", dados)
+
+
 @app.post("/questoes/desempenho")
 async def questoes_desempenho():
     return cmd_result(run_cli(["questoes", "desempenho"]))
@@ -1008,18 +1033,20 @@ async def questoes_importar(
 @app.post("/questoes/responder")
 async def questoes_responder(
     questao_id: str = Form(""),
-    resposta: str = Form(...),
+    resposta: str = Form(""),
     assistencia: str = Form("independente"),
     tempo: int | None = Form(None),
     confianca: int | None = Form(None),
 ):
     # Aceita string para devolver aviso amigável (em vez de 422) quando a
-    # pessoa ainda não escolheu a questão no seletor.
+    # pessoa ainda não escolheu a questão (ou a alternativa) no formulário.
     try:
         qid = int(questao_id.strip())
     except ValueError:
         return _aviso_erro("Selecione uma questão antes de enviar a resposta.")
-    args = ["questoes", "responder", str(qid), resposta, "--assistencia", assistencia]
+    if not resposta.strip():
+        return _aviso_erro("Marque uma alternativa antes de enviar a resposta.")
+    args = ["questoes", "responder", str(qid), resposta.strip(), "--assistencia", assistencia]
     if tempo is not None:
         args += ["--tempo", str(tempo)]
     if confianca is not None:

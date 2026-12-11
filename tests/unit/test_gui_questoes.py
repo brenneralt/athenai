@@ -52,7 +52,7 @@ def gui(tmp_path, monkeypatch):
     importlib.reload(m)
 
 
-def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None,
+def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None, mostrar=None,
                         desempenho="", importar="", revisao="", grafo="", professor="",
                         exit_code=0, stderr=""):
     """Substitui o subprocesso do CLI por respostas fixas para questões."""
@@ -64,6 +64,8 @@ def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None,
             corpo = ""
         elif args[:2] == ["questoes", "listar"]:
             corpo = json.dumps(questoes or [], ensure_ascii=False)
+        elif args[:2] == ["questoes", "mostrar"]:
+            corpo = json.dumps(mostrar or {}, ensure_ascii=False)
         elif args[:2] == ["questoes", "tentativas"]:
             corpo = json.dumps(tentativas or [], ensure_ascii=False)
         elif args[:2] == ["questoes", "desempenho"]:
@@ -111,6 +113,22 @@ TENTATIVA_FIXTURE = {
     "causa": "desconhecimento",
     "data": "05/12/2026 10:32",
 }
+
+MOSTRAR_FIXTURE = {
+    "id": 7,
+    "id_externo": None,
+    "label": "Língua Portuguesa · Concordância verbal — Cebraspe · 2026 · IBGE: "
+    "Assinale a opção em que há concordância verbal correta…",
+    "enunciado": "Assinale a opção em que há concordância verbal correta.",
+    "alternativas": {
+        "A": "Os alunos, bem como o professor, chegaram atrasados.",
+        "B": "Nem os meninos nem a menina gostaram da aula.",
+        "C": "A maioria dos estudantes foram aprovados.",
+    },
+    "texto_apoio": None,
+}
+
+MOSTRAR_SEM_ALTERNATIVAS = {**MOSTRAR_FIXTURE, "alternativas": None}
 
 
 # ===== Página =====
@@ -195,6 +213,70 @@ def test_pagina_questoes_sem_recurso_remoto(gui, monkeypatch):
     assert externos == [], f"recursos externos: {externos}"
 
 
+# ===== Responder com alternativas reais (sem campo cru A/B/C/D) =====
+
+
+def test_pagina_questoes_sem_campo_abcd_cru(gui, monkeypatch):
+    """O input de texto A/B/C/D virou seletor + contêiner de rádios via HTMX."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, questoes=[QUESTAO_FIXTURE])
+
+    html = cliente.get("/questoes").text
+
+    assert 'placeholder="A/B/C/D"' not in html
+    assert 'id="resp-resposta"' not in html
+    # seletor de questões + contêiner que recebe os rádios
+    assert 'name="questao_id"' in html
+    assert 'id="resp-alternativas"' in html
+    assert "carregarAlternativas" in html
+    assert 'hx-include="#resp-qid,#resp-alternativas,#resp-assistencia"' in html
+    # a letra enviada vem do rádio marcado dentro do contêiner (carregado
+    # pela rota de alternativas) — nada de letra digitada na página
+    assert 'name="resposta"' not in html
+
+
+def test_rota_alternativas_renderiza_radio_com_texto_real(gui, monkeypatch):
+    """GET /questoes/{id}/alternativas devolve rádios com o texto de cada opção."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m, mostrar=MOSTRAR_FIXTURE)
+
+    resposta = cliente.get("/questoes/7/alternativas")
+
+    assert resposta.status_code == 200
+    html = resposta.text
+    assert ["questoes", "mostrar", "7", "--json"] in chamadas
+    assert 'type="radio"' in html
+    assert 'name="resposta"' in html
+    assert "Os alunos, bem como o professor, chegaram atrasados." in html
+    assert "A maioria dos estudantes foram aprovados." in html
+    # o gabarito não pode aparecer antes da tentativa (GEMINI 5.6)
+    assert "gabarito" not in html.lower()
+
+
+def test_rota_alternativas_questao_sem_alternativas(gui, monkeypatch):
+    """Estado vazio honesto: questão antiga sem alternativas no banco."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, mostrar=MOSTRAR_SEM_ALTERNATIVAS)
+
+    html = cliente.get("/questoes/7/alternativas").text
+
+    assert 'type="radio"' not in html
+    assert "não tem alternativas" in html
+
+
+def test_rota_alternativas_erro_devolve_404(gui, monkeypatch):
+    """Falha do CLI vira 404 com a mensagem, sem quebrar a página."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(
+        monkeypatch, m, exit_code=2, stderr="Questão 99 não encontrada"
+    )
+
+    resposta = cliente.get("/questoes/99/alternativas")
+
+    assert resposta.status_code == 404
+    assert "Questão 99 não encontrada" in resposta.text
+
+
 # ===== Ações =====
 
 
@@ -226,6 +308,21 @@ def test_responder_com_selecao_chama_cli(gui, monkeypatch):
     assert resposta.status_code == 200
     assert ["questoes", "responder", "7", "B", "--assistencia", "com_ajuda"] in chamadas
     assert "concluído" in resposta.text
+
+
+def test_responder_sem_alternativa_marcada_devolve_aviso(gui, monkeypatch):
+    """Sem rádio marcado (nenhuma alternativa enviada), aviso amigável, não 422."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/questoes/responder",
+        data={"questao_id": "7", "resposta": "", "assistencia": "independente"},
+    )
+
+    assert resposta.status_code == 200
+    assert "Marque uma alternativa" in resposta.text
+    assert not any(c[:2] == ["questoes", "responder"] for c in chamadas)
 
 
 def test_erro_sem_tentativa_devolve_aviso_amigavel(gui, monkeypatch):

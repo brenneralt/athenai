@@ -40,8 +40,9 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-pencil"></i> Responder Questão</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-6">
-                        <select class="form-select" name="questao_id" id="resp-qid">
+                    <div class="col-7">
+                        <select class="form-select" name="questao_id" id="resp-qid"
+                                onchange="carregarAlternativas(this)">
                             {% if questoes %}
                             <option value="" selected>Selecione a questão…</option>
                             {% for q in questoes %}
@@ -55,8 +56,7 @@
                         <div class="form-text">Importe um JSON no card acima para responder.</div>
                         {% endif %}
                     </div>
-                    <div class="col-2"><input type="text" class="form-control" name="resposta" id="resp-resposta" placeholder="A/B/C/D" maxlength="1"></div>
-                    <div class="col-4">
+                    <div class="col-5">
                         <select class="form-select" name="assistencia" id="resp-assistencia">
                             <option value="independente">Independente</option>
                             <option value="com_ajuda">Com ajuda</option>
@@ -65,7 +65,9 @@
                         </select>
                     </div>
                 </div>
-                <button class="btn btn-outline-primary mt-2 w-100" hx-post="/questoes/responder" hx-include="#resp-qid,#resp-resposta,#resp-assistencia" hx-target="#q-result">
+                {# Alternativas reais da questão escolhida, carregadas via HTMX #}
+                <div id="resp-alternativas" class="mt-2"></div>
+                <button class="btn btn-outline-primary mt-2 w-100" hx-post="/questoes/responder" hx-include="#resp-qid,#resp-alternativas,#resp-assistencia" hx-target="#q-result">
                     <i class="bi bi-send"></i> Enviar Resposta
                 </button>
             </div>
@@ -214,4 +216,13 @@
     <div class="card-header"><h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5></div>
     <div class="card-body"><div id="q-result" class="output-area p-3 monospace"></div></div>
 </div>
+<script>
+    // Carrega as alternativas reais da questão escolhida (radio buttons).
+    // O ID fica só no value enviado; na tela o usuário lê o rótulo (ADR-005).
+    function carregarAlternativas(seletor) {
+        var alvo = document.getElementById('resp-alternativas');
+        if (!seletor.value) { alvo.innerHTML = ''; return; }
+        htmx.ajax('GET', '/questoes/' + seletor.value + '/alternativas', '#resp-alternativas');
+    }
+</script>
 {% endblock %}
