@@ -48,7 +48,17 @@ class ParametrosPlanejamento:
     RESERVA_REVISAO = 0.20          # 20% para revisões
     RESERVA_SIMULADO = 0.10         # 10% para simulados
     RESERVA_FOLGA = 0.10            # 10% para folga/imprevistos
-    DOMINIO_PADRAO = 0.5            # domínio assumido sem medição (baixa evidência)
+    # ADR-010 (ausência de dados ≠ domínio 50%): constante legada, mantida
+    # apenas como registro histórico/parâmetro de diagnóstico em
+    # `PlanoSemanal.parametros`. NÃO é mais aplicada no cálculo de
+    # prioridade — ver `DOMINIO_NAO_MEDIDO`/`LACUNA_SEM_MEDIACAO`.
+    DOMINIO_PADRAO = 0.5
+    # ADR-010: disciplina SEM medição de domínio fica com valor `None`
+    # ("não medido"). No cálculo, ausência de evidência vira LACUNA TOTAL
+    # (`LACUNA_SEM_MEDIACAO`): o tópico é tratado como NÃO dominado e o
+    # planejamento agenda estudo. Nunca se assume domínio médio (GEMINI 4.7).
+    DOMINIO_NAO_MEDIDO: float | None = None
+    LACUNA_SEM_MEDIACAO = 1.0
     MIN_HORAS_DISCIPLINA = 2.0      # mínimo por disciplina eliminatória
 
 
@@ -57,8 +67,10 @@ class DisciplinaPlano:
     """Uma disciplina no plano de estudos."""
     nome: str
     peso: float
-    dominio: float  # 0 a 1 (medido ou padrão)
-    prioridade: float  # peso × (1 - dominio)
+    # ADR-010: `None` = sem medição ("não medido"); nunca é preenchido por
+    # suposição. O cálculo usa lacuna total quando é `None`.
+    dominio: float | None
+    prioridade: float  # peso × lacuna (lacuna = 1 - dominio; sem medição, lacuna total)
     horas_sugeridas: float
     topicos: list[str] = field(default_factory=list)
     eliminatoria: bool = False
@@ -233,11 +245,24 @@ def _calcular_prioridades(
     disciplinas: list[dict], 
     dominios: dict[str, float]
 ) -> list[DisciplinaPlano]:
-    """Calcula prioridade = peso × (1 - domínio) para cada disciplina."""
+    """Calcula prioridade = peso × lacuna para cada disciplina.
+
+    ADR-010 (ausência de dados ≠ domínio 50%): disciplina sem medição em
+    `dominios` fica com `dominio = None` ("não medido") e recebe lacuna
+    TOTAL (`LACUNA_SEM_MEDIACAO`), ou seja, é tratada como NÃO dominada —
+    o planejamento agenda estudo. Antes desta correção o padrão era
+    `DOMINIO_PADRAO = 0.5`, o que transformava silenciosamente "sem dado"
+    em "50% dominado" e subestimava a prioridade (GEMINI 4.7).
+    """
     resultado = []
     for d in disciplinas:
-        dominio = dominios.get(d["nome"].lower(), ParametrosPlanejamento.DOMINIO_PADRAO)
-        prioridade = d["peso"] * (1 - dominio)
+        dominio = dominios.get(d["nome"].lower())  # None = sem medição (ADR-010)
+        lacuna = (
+            ParametrosPlanejamento.LACUNA_SEM_MEDIACAO
+            if dominio is None
+            else 1.0 - dominio
+        )
+        prioridade = d["peso"] * lacuna
         resultado.append(DisciplinaPlano(
             nome=d["nome"],
             peso=d["peso"],
@@ -540,7 +565,11 @@ def gerar_plano_semanal(
             "reserva_revisao": p.RESERVA_REVISAO,
             "reserva_simulado": p.RESERVA_SIMULADO,
             "reserva_folga": p.RESERVA_FOLGA,
+            # ADR-010: disciplina sem medição é reportada como "não medido"
+            # (não como 50%). `dominio_padrao` permanece só como registro do
+            # parâmetro legado — não é aplicado em `_calcular_prioridades`.
             "dominio_padrao": p.DOMINIO_PADRAO,
+            "dominio_ausente": "nao_medido",
             "horas_semana_declaradas": hs,
             "horas_fim_semana_declaradas": hf,
         },
@@ -569,9 +598,15 @@ def imprimir_plano(plano: PlanoSemanal, escrever: callable = print) -> None:
     escrever(f"  Simulados: {plano.horas_simulado:.1f}h")
     escrever(f"  Folga: {plano.horas_folga:.1f}h")
     
-    escrever("\n--- Disciplinas (prioridade = peso × (1 - domínio)) ---")
+    escrever("\n--- Disciplinas (prioridade = peso × lacuna; lacuna = 1 - domínio) ---")
     for d in plano.disciplinas:
-        dom = f"{d.dominio:.0%}" if d.dominio < 1 else "medido"
+        # ADR-010: sem medição, exibe "não medido" — nunca 50%.
+        if d.dominio is None:
+            dom = "não medido"
+        elif d.dominio < 1:
+            dom = f"{d.dominio:.0%}"
+        else:
+            dom = "medido"
         escrever(f"  {d.nome}: peso={d.peso}, domínio={dom}, "
                 f"prioridade={d.prioridade:.2f}, horas={d.horas_sugeridas:.1f}h")
         if d.topicos:

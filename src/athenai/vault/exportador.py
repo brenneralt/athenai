@@ -436,9 +436,11 @@ def _conteudo_plano(plano) -> str:
     if plano.disciplinas:
         linhas += ["", "## Disciplinas (prioridade = peso × lacuna)", ""]
         for d in plano.disciplinas:
+            # ADR-010: sem medição de domínio, exibe "não medido" — nunca 50%.
+            dom_txt = "não medido" if d.dominio is None else f"{d.dominio:.0%}"
             linhas.append(
                 f"- {d.nome}: {d.horas_sugeridas:.1f}h — peso {d.peso}, "
-                f"domínio {d.dominio:.0%}, prioridade {d.prioridade:.2f}"
+                f"domínio {dom_txt}, prioridade {d.prioridade:.2f}"
             )
 
     if plano.semanas:
