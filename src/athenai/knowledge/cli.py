@@ -668,7 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tg.add_argument(
         "--privados",
         action="store_true",
-        help="Incluir também grupos privados (padrão: só canais e supergrupos públicos)",
+        help="Incluir também grupos e canais privados (padrão: só canais e supergrupos públicos)",
     )
     p_tg.add_argument(
         "--termos",

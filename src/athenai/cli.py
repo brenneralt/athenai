@@ -1939,7 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
     tg_k.add_argument("caminho", type=Path, help="pasta da exportação (com result.json) ou o result.json")
     tg_k.add_argument("--oportunidade", type=int, default=None, help="ID da oportunidade")
     tg_k.add_argument("--edital", type=int, default=None, help="ID do edital")
-    tg_k.add_argument("--privados", action="store_true", help="incluir grupos privados")
+    tg_k.add_argument("--privados", action="store_true", help="incluir grupos e canais privados")
     tg_k.add_argument(
         "--termos",
         default="curso,apostila,material,edital,concurso,videoaula,pdf",
