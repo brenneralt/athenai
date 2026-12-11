@@ -1,0 +1,162 @@
+{# Partial: questão do simulado para navegação questão-a-questão #}
+{% if erro %}
+<div class="saida-status erro">
+    <i class="bi bi-exclamation-triangle"></i> {{ erro }}
+</div>
+{% else %}
+<div class="simulado-item" data-simulado-id="{{ item.simulado_id }}" data-ordem="{{ item.ordem }}" data-total="{{ item.total }}">
+    <div class="simulado-item-header mb-3">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <h5 class="mb-0">
+                {{ item.simulado_nome }}
+                <span class="badge bg-secondary ms-2">#{{ item.simulado_id }}</span>
+            </h5>
+            <div class="btn-group" role="group">
+                {% if item.ordem > 1 %}
+                <a class="btn btn-outline-primary btn-sm" 
+                   hx-get="/simulado/{{ item.simulado_id }}/item/{{ item.ordem - 1 }}" 
+                   hx-target="#simulado-item-container"
+                   hx-push-url="true"
+                   title="Questão anterior">
+                    <i class="bi bi-chevron-left"></i> Anterior
+                </a>
+                {% else %}
+                <button class="btn btn-outline-primary btn-sm" disabled title="Primeira questão">
+                    <i class="bi bi-chevron-left"></i> Anterior
+                </button>
+                {% endif %}
+                
+                <span class="btn btn-outline-secondary btn-sm disabled px-3">
+                    {{ item.ordem }} / {{ item.total }}
+                </span>
+                
+                {% if item.ordem < item.total %}
+                <a class="btn btn-outline-primary btn-sm" 
+                   hx-get="/simulado/{{ item.simulado_id }}/item/{{ item.ordem + 1 }}" 
+                   hx-target="#simulado-item-container"
+                   hx-push-url="true"
+                   title="Próxima questão">
+                    Próxima <i class="bi bi-chevron-right"></i>
+                </a>
+                {% else %}
+                <button class="btn btn-outline-primary btn-sm" disabled title="Última questão">
+                    Próxima <i class="bi bi-chevron-right"></i>
+                </button>
+                {% endif %}
+            </div>
+        </div>
+        <div class="text-muted small mt-1">
+            <i class="bi bi-tag"></i> {{ item.disciplina }} / {{ item.assunto }} 
+            <span class="ms-2"><i class="bi bi-scale"></i> peso {{ item.peso }}</span>
+        </div>
+    </div>
+
+    <div class="simulado-item-enunciado p-3 mb-3 bg-light rounded">
+        {{ item.enunciado | safe }}
+    </div>
+
+    {% if item.texto_apoio %}
+    <div class="simulado-item-apoio p-3 mb-3 bg-info bg-opacity-10 border border-info rounded">
+        <strong>Apoio:</strong> {{ item.texto_apoio | safe }}
+    </div>
+    {% endif %}
+
+    {% if item.resposta_usuario %}
+    <div class="simulado-item-resposta mb-3 p-3 rounded 
+        {% if item.acerto == 'acerto' %}bg-success bg-opacity-10 border border-success
+        {% elif item.acerto == 'erro' %}bg-danger bg-opacity-10 border border-danger
+        {% elif item.acerto == 'pulou' %}bg-warning bg-opacity-10 border border-warning
+        {% else %}bg-secondary bg-opacity-10 border border-secondary{% endif %}">
+        <h6 class="mb-2">Sua resposta: <strong>{{ item.resposta_usuario }}</strong></h6>
+        {% if item.acerto != 'pulou' %}
+        <p class="mb-1">Gabarito: <strong>{{ item.gabarito }}</strong></p>
+        {% endif %}
+        {% if item.tempo_segundos %}
+        <p class="mb-1"><i class="bi bi-stopwatch"></i> Tempo: {{ item.tempo_segundos }}s</p>
+        {% endif %}
+        {% if item.confianca_declarada is not none %}
+        <p class="mb-0"><i class="bi bi-target"></i> Confiança: {{ item.confianca_declarada }}%</p>
+        {% endif %}
+        <div class="mt-2">
+            <span class="badge 
+                {% if item.acerto == 'acerto' %}bg-success
+                {% elif item.acerto == 'erro' %}bg-danger
+                {% elif item.acerto == 'pulou' %}bg-warning text-dark
+                {% else %}bg-secondary{% endif %}">
+                {% if item.acerto == 'acerto' %}✅ Acertou
+                {% elif item.acerto == 'erro' %}❌ Errou
+                {% elif item.acerto == 'pulou' %}⏭️ Pulou
+                {% else %}⏳ Pendente{% endif %}
+            </span>
+        </div>
+    </div>
+
+    {% if item.ordem < item.total %}
+    <div class="text-center">
+        <a class="btn btn-primary" 
+           hx-get="/simulado/{{ item.simulado_id }}/item/{{ item.ordem + 1 }}" 
+           hx-target="#simulado-item-container"
+           hx-push-url="true">
+            Próxima questão <i class="bi bi-chevron-right"></i>
+        </a>
+    </div>
+    {% else %}
+    <div class="text-center mt-3">
+        <a class="btn btn-success" 
+           hx-get="/simulado/{{ item.simulado_id }}/item/{{ 1 }}" 
+           hx-target="#simulado-item-container"
+           hx-push-url="true">
+            <i class="bi bi-arrow-counterclockwise"></i> Recomeçar
+        </a>
+        <a class="btn btn-outline-secondary ms-2" 
+           href="/simulado">
+            <i class="bi bi-list-ul"></i> Voltar à lista
+        </a>
+    </div>
+    {% endif %}
+
+    {% else %}
+    <div class="simulado-item-responder">
+        <div class="alert alert-info">
+            <i class="bi bi-info-circle"></i> Esta questão ainda não foi respondida.
+        </div>
+        
+        <form hx-post="/simulado/responder" 
+              hx-target="#simulado-item-container" 
+              hx-swap="outerHTML"
+              hx-push-url="true">
+            <input type="hidden" name="simulado_id" value="{{ item.simulado_id }}">
+            <input type="hidden" name="ordem" value="{{ item.ordem }}">
+            
+            <div class="mb-3">
+                <label class="form-label">Sua resposta</label>
+                <select class="form-select" name="resposta" required>
+                    <option value="">Selecione...</option>
+                    <option value="A">A</option>
+                    <option value="B">B</option>
+                    <option value="C">C</option>
+                    <option value="D">D</option>
+                    <option value="E">E</option>
+                    <option value="PULEI">PULEI</option>
+                </select>
+            </div>
+            
+            <div class="row mb-3">
+                <div class="col-md-6">
+                    <label class="form-label">Tempo (segundos, opcional)</label>
+                    <input type="number" class="form-control" name="tempo_segundos" min="0" placeholder="60">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">Confiança 0-100 (opcional)</label>
+                    <input type="number" class="form-control" name="confianca" min="0" max="100" placeholder="80">
+                </div>
+            </div>
+            
+            <button type="submit" class="btn btn-primary w-100">
+                <i class="bi bi-send"></i> Enviar resposta
+            </button>
+        </form>
+    </div>
+    {% endif %}
+</div>
+{% endif %}
