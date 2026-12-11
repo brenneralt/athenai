@@ -54,7 +54,7 @@ def gui(tmp_path, monkeypatch):
 
 def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None, mostrar=None,
                         desempenho="", importar="", revisao="", grafo="", professor="",
-                        exit_code=0, stderr=""):
+                        deletar="", exit_code=0, stderr=""):
     """Substitui o subprocesso do CLI por respostas fixas para questões."""
     chamadas: list[list[str]] = []
 
@@ -78,6 +78,8 @@ def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None, mostr
             corpo = grafo
         elif args[:2] == ["questoes", "professor"]:
             corpo = professor
+        elif args[:2] == ["questoes", "deletar"]:
+            corpo = deletar
         else:
             corpo = ""
         return {
@@ -639,3 +641,60 @@ def test_api_fontes_buscar_cli_falha_retorna_lista_parcial(gui, monkeypatch):
     # Apenas edital deve ter retornado resultado
     assert len(data["fontes"]) == 1
     assert data["fontes"][0]["tipo"] == "notice_version"
+
+
+# ===== POST /questoes/deletar =====
+
+
+def test_questoes_deletar_sem_id_retorna_422(gui, monkeypatch):
+    """Campo questao_id obrigatório vazio retorna 422."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(monkeypatch, m)
+
+    resposta = cliente.post("/questoes/deletar", data={"questao_id": ""})
+
+    assert resposta.status_code == 422
+    assert not any(c[:2] == ["questoes", "deletar"] for c in chamadas)
+
+
+def test_questoes_deletar_com_id_chama_cli(gui, monkeypatch):
+    """Com questao_id válido, o CLI recebe o comando correto."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m,
+        deletar='{"status": "ok", "mensagem": "Questão 7 removida com sucesso."}',
+    )
+
+    resposta = cliente.post("/questoes/deletar", data={"questao_id": "7", "forcar": "true"})
+
+    assert resposta.status_code == 200
+    chamada = [c for c in chamadas if c[:2] == ["questoes", "deletar"]][0]
+    assert chamada[:3] == ["questoes", "deletar", "7"]
+    assert "--forcar" in chamada
+    assert "removida com sucesso" in resposta.text
+
+
+def test_questoes_deletar_sem_forcar_chama_cli_sem_forcar(gui, monkeypatch):
+    """Sem --forcar, o CLI é chamado sem a flag (modo interativo)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m,
+        deletar='{"status": "ok", "mensagem": "Questão 7 removida com sucesso."}',
+    )
+
+    resposta = cliente.post("/questoes/deletar", data={"questao_id": "7"})
+
+    assert resposta.status_code == 200
+    chamada = [c for c in chamadas if c[:2] == ["questoes", "deletar"]][0]
+    assert "--forcar" not in chamada
+
+
+def test_questoes_deletar_cli_falha_mostra_erro(gui, monkeypatch):
+    """Erro do CLI ao deletar aparece na resposta."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, exit_code=2, stderr="Questão 99 não encontrada")
+
+    resposta = cliente.post("/questoes/deletar", data={"questao_id": "99", "forcar": "true"})
+
+    assert resposta.status_code == 200
+    assert "Questão 99 não encontrada" in resposta.text

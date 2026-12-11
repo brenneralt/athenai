@@ -1117,6 +1117,14 @@ async def questoes_professor(
     return cmd_result(run_cli(args))
 
 
+@app.post("/questoes/deletar")
+async def questoes_deletar(questao_id: int = Form(...), forcar: bool = Form(False)):
+    args = ["questoes", "deletar", str(questao_id)]
+    if forcar:
+        args.append("--forcar")
+    return cmd_result(run_cli(args))
+
+
 # ===== Plano =====
 
 @app.get("/plano", response_class=HTMLResponse)

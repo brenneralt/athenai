@@ -120,6 +120,40 @@
 
     <div class="col-md-6 mb-4">
         <div class="card h-100">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-trash"></i> Deletar Questão</h5></div>
+            <div class="card-body">
+                <div class="row g-2">
+                    <div class="col-7">
+                        <select class="form-select" name="questao_id" id="del-qid">
+                            {% if questoes %}
+                            <option value="" selected>Selecione a questão…</option>
+                            {% for q in questoes %}
+                            <option value="{{ q.id }}">{{ q.label }}</option>
+                            {% endfor %}
+                            {% else %}
+                            <option value="" selected>Nenhuma questão no banco</option>
+                            {% endif %}
+                        </select>
+                        {% if not questoes %}
+                        <div class="form-text">Importe um JSON no card acima para deletar.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-5">
+                        <div class="form-check mt-4">
+                            <input class="form-check-input" type="checkbox" name="forcar" id="del-forcar" value="true">
+                            <label class="form-check-label" for="del-forcar">Confirmar (não perguntar)</label>
+                        </div>
+                    </div>
+                </div>
+                <button class="btn btn-danger mt-2 w-100" hx-post="/questoes/deletar" hx-include="#del-qid,#del-forcar" hx-target="#q-result">
+                    <i class="bi bi-trash"></i> Deletar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-6 mb-4">
+        <div class="card h-100">
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-arrow-repeat"></i> Revisões Pendentes</h5></div>
             <div class="card-body">
                 <input type="number" class="form-control" name="limite" id="rev-limite" value="20" placeholder="Limite">

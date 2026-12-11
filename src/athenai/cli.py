@@ -1665,6 +1665,10 @@ def main(argv: list[str] | None = None) -> int:
     plano.add_argument("--versao", type=int, default=None, help="versão específica")
     plano.add_argument("--com-conhecimento", action="store_true", help="incluir referências de material do Knowledge Engine (Fase 3)")
 
+    # Foco / Bloqueio de distrações (inspirado no open-turkey)
+    from athenai.focus.cli import montar_parser_foco
+    montar_parser_foco(sub)
+
     # Ciclo contínuo de estudos (ADR-010, Etapa 1)
     ciclo = sub.add_parser("ciclo", help="ciclo contínuo de estudos: sequência, retomada e execução (ADR-010)")
     sub_ciclo = ciclo.add_subparsers(dest="subcomando", required=True)
@@ -2028,6 +2032,10 @@ def main(argv: list[str] | None = None) -> int:
     grafo_cmd.add_argument("--fracos", action="store_true", help="listar conceitos fracos")
     grafo_cmd.add_argument("--exportar", action="store_true", help="exportar grafo como Markdown (links [[...]])")
 
+    del_q = sub_quest.add_parser("deletar", help="remover uma questão do banco")
+    del_q.add_argument("questao_id", type=int, help="ID da questão a remover")
+    del_q.add_argument("--forcar", "-f", action="store_true", help="não perguntar confirmação")
+
     prof_cmd = sub_quest.add_parser("professor", help="professor adaptativo: aula, resolução guiada, desafio (10.4, 12)")
     prof_cmd.add_argument("modo", choices=["aula", "guiada", "desafio", "dependencia"],
                           help="aula estruturada | resolução guiada | desafio deliberado | dependência de ajuda")
@@ -2097,6 +2105,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "plano":
         return cmd_plano(args)
 
+    if args.comando == "foco":
+        from athenai.focus.cli import executar_foco
+        return executar_foco(args)
+
     if args.comando == "ciclo":
         return cmd_ciclo(args)
 
@@ -2154,6 +2166,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_questoes_desempenho(args)
         if args.subcomando == "grafo":
             return cmd_questoes_grafo(args)
+        if args.subcomando == "deletar":
+            return cmd_questoes_deletar(args)
         if args.subcomando == "professor":
             return cmd_questoes_professor(args)
 
@@ -2559,6 +2573,42 @@ def cmd_questoes_grafo(
                     f"{f['taxa_acerto']}% de acerto "
                     f"(amostra {f['amostra']}, confiança {f['confianca']})"
                 )
+    return 0
+
+
+def cmd_questoes_deletar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Remove uma questão do banco (com confirmação, a menos que --forcar)."""
+    from sqlalchemy import select
+
+    from athenai.questions.models import Question, Attempt
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        questao = db.get(Question, args.questao_id)
+        if not questao:
+            escrever(f"Erro: questão {args.questao_id} não encontrada.")
+            return 2
+
+        # Verificar se há tentativas associadas
+        tentativas = db.execute(
+            select(Attempt).where(Attempt.question_id == args.questao_id)
+        ).scalars().all()
+
+        if tentativas and not args.forcar:
+            escrever(
+                f"Questão {args.questao_id} tem {len(tentativas)} tentativa(s) associada(s). "
+                f"Tem certeza que deseja remover? [s/N] "
+            )
+            # Em modo não-interativo (testes/GUI), --forcar é obrigatório
+            return 2
+
+        # Deletar em cascata: tentativas, erros, cartões de revisão, itens de diagnóstico,
+        # nós/arestas do grafo — o SQLAlchemy cuida via FK ON DELETE CASCADE nas migrations
+        db.delete(questao)
+        db.commit()
+        escrever(f"Questão {args.questao_id} removida com sucesso.")
     return 0
 
 
