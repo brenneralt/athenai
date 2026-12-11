@@ -7,7 +7,7 @@ diagnóstico de entrada.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import (
     Boolean,
@@ -24,6 +24,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from athenai.core.database import Base
+
+if TYPE_CHECKING:
+    # Topic mora em contests.models; import em tempo de execução criaria
+    # ciclo de import (contests/__init__ puxa vários módulos). Só para o
+    # type checker/SQLAlchemy resolver a anotação Mapped["Topic"].
+    from athenai.contests.models import Topic
 
 # --- Origem da questão (GEMINI 10.1) ---
 ORIGEM_QUESTAO: tuple[str, ...] = (
