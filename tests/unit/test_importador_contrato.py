@@ -352,13 +352,39 @@ class TestSimuladoSemGabarito:
         assert all(item.gabarito is not None for item in itens)
         assert {item.question_id for item in itens} == set(ids_com_gabarito)
 
-    def test_gerar_simulado_sem_gabarito_suficiente_levanta_erro(
+    def test_gerar_simulado_sem_gabarito_suficiente_gera_parcial_com_aviso(
         self, db_session
     ):
-        """Só há 1 questão com gabarito; pedir 2 não vale contar as anuladas."""
-        _semear_questoes(db_session, com_gabarito=1, sem_gabarito=2)
+        """Só há 1 questão com gabarito; pedir 2 gera parcial e avisa (não falha)."""
+        ids = _semear_questoes(db_session, com_gabarito=1, sem_gabarito=2)
 
-        with pytest.raises(ErroComposicaoInvalida, match="com gabarito"):
+        simulado = gerar_simulado(
+            db_session,
+            edital_chave="ibge-03-2026",
+            cargo="Recenseador",
+            nome="Simulado parcial",
+            composicao=[
+                DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=2)
+            ],
+        )
+
+        itens = db_session.query(SimuladoItem).filter_by(
+            simulado_id=simulado.id
+        ).all()
+        assert len(itens) == 1
+        assert {item.question_id for item in itens} == set(ids)
+        # Aviso explícito do que faltou (regra: parcial com aviso)
+        assert len(simulado.avisos) == 1
+        assert "parcial" in simulado.avisos[0]
+        assert "faltam 1" in simulado.avisos[0]
+
+    def test_gerar_simulado_nenhuma_questao_disponivel_levanta_erro(
+        self, db_session
+    ):
+        """Falha só quando NENHUMA questão com gabarito existe para a composição."""
+        _semear_questoes(db_session, com_gabarito=0, sem_gabarito=2)
+
+        with pytest.raises(ErroComposicaoInvalida, match="nenhuma questão"):
             gerar_simulado(
                 db_session,
                 edital_chave="ibge-03-2026",
@@ -368,6 +394,30 @@ class TestSimuladoSemGabarito:
                     DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=2)
                 ],
             )
+
+    def test_gerar_simulado_disciplina_sem_questao_pula_com_aviso(self, db_session):
+        """Disciplina zera, mas outra tem: a zera é pulada com aviso."""
+        _semear_questoes(db_session, com_gabarito=3, sem_gabarito=0)
+
+        simulado = gerar_simulado(
+            db_session,
+            edital_chave="ibge-03-2026",
+            cargo="Recenseador",
+            nome="Simulado misto",
+            composicao=[
+                DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=3),
+                DisciplinaComposicao(disciplina="Matemática", qtd=5),
+            ],
+        )
+
+        itens = db_session.query(SimuladoItem).filter_by(
+            simulado_id=simulado.id
+        ).all()
+        assert len(itens) == 3
+        assert all(item.disciplina == "Língua Portuguesa" for item in itens)
+        assert len(simulado.avisos) == 1
+        assert "Matemática" in simulado.avisos[0]
+        assert "nenhuma questão" in simulado.avisos[0]
 
 
 # ------------------------------------------------------------ migração 0019

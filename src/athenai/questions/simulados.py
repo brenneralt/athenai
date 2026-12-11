@@ -172,16 +172,25 @@ def gerar_simulado(
         seed: Seed para reprodutibilidade (opcional)
 
     Returns:
-        Simulado criado (estado = rascunho)
+        Simulado criado (estado = rascunho). Atributo transitório ``avisos``
+        (não é coluna) lista o que faltou quando o simulado saiu parcial.
 
     Raises:
-        ErroComposicaoInvalida: se não houver questões suficientes para alguma disciplina
+        ErroComposicaoInvalida: se NENHUMA questão com gabarito estiver
+            disponível para as disciplinas da composição.
+
+    Regra de disponibilidade (decisão do usuário, 2026-12-11): quando faltam
+    questões numa disciplina, gera PARCIAL com as disponíveis e registra o
+    aviso — só falha se o banco não tiver questão alguma. A regra anterior
+    (recusar qualquer composição incompleta) esbarrava em banco pequeno e o
+    usuário nunca conseguia gerar nada.
     """
     if seed is not None:
         random.seed(seed)
 
     # Validar e buscar questões para cada disciplina
     itens_para_criar: list[dict] = []
+    avisos_gerados: list[str] = []
     ordem = 1
 
     for disc_comp in composicao:
@@ -200,15 +209,25 @@ def gerar_simulado(
 
         questoes_disponiveis = query.all()
 
+        if not questoes_disponiveis:
+            avisos_gerados.append(
+                f"Disciplina '{disc_comp.disciplina}': nenhuma questão com gabarito "
+                f"disponível — disciplina pulada (a composição pede {disc_comp.qtd})"
+            )
+            continue
+
+        # Parcial com aviso: usa o que existe e explicita quanto faltou.
+        qtd_efetiva = disc_comp.qtd
         if len(questoes_disponiveis) < disc_comp.qtd:
-            raise ErroComposicaoInvalida(
-                f"Disciplina '{disc_comp.disciplina}': só há {len(questoes_disponiveis)} "
-                f"questão(ões) com gabarito disponível(is), mas a composição pede "
-                f"{disc_comp.qtd}"
+            qtd_efetiva = len(questoes_disponiveis)
+            avisos_gerados.append(
+                f"Disciplina '{disc_comp.disciplina}': só há {qtd_efetiva} "
+                f"questão(ões) com gabarito — gerando parcial (a composição pede "
+                f"{disc_comp.qtd}; faltam {disc_comp.qtd - qtd_efetiva})"
             )
 
         # Selecionar aleatoriamente sem repetição
-        selecionadas = random.sample(questoes_disponiveis, disc_comp.qtd)
+        selecionadas = random.sample(questoes_disponiveis, qtd_efetiva)
 
         for q in selecionadas:
             itens_para_criar.append({
@@ -228,6 +247,14 @@ def gerar_simulado(
     for i, item in enumerate(itens_para_criar):
         item["ordem"] = i + 1
 
+    # Falha só quando o banco não tem questão alguma para a composição —
+    # nesse caso não há prova a montar (regra de disponibilidade acima).
+    if not itens_para_criar:
+        raise ErroComposicaoInvalida(
+            "nenhuma questão com gabarito disponível no banco para as disciplinas "
+            "da composição — importe questões antes de gerar o simulado"
+        )
+
     # Criar simulado
     total_questoes = len(itens_para_criar)
     composicao_json = {
@@ -245,6 +272,10 @@ def gerar_simulado(
     )
     db.add(simulado)
     db.flush()  # para obter o ID
+
+    # Atributo transitório (não coluna): o que faltou para a composição
+    # pedida. CLI e GUI imprimem antes da confirmação de sucesso.
+    simulado.avisos = avisos_gerados
 
     # Criar itens
     for item_data in itens_para_criar:

@@ -156,22 +156,42 @@ class TestSimulados:
             assert por_disc.get("Língua Portuguesa", 0) == 5
             assert por_disc.get("Raciocínio Lógico", 0) == 3
 
-    def test_gerar_simulado_sem_questoes_suficientes(self, Sessao, db_com_questoes_ibge):
-        """Testa erro quando não há questões suficientes."""
+    def test_gerar_simulado_questoes_insuficientes_gera_parcial_com_aviso(
+        self, Sessao, db_com_questoes_ibge
+    ):
+        """Pedir 100 com 8 no banco: gera parcial com aviso (não falha)."""
         with Sessao() as db:
             edital_chave = db_com_questoes_ibge["edital_chave"]
             cargo = "Recenseador"
 
-            # Pedir mais questões do que existem
             composicao = [
                 DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=100, peso=1.0),
             ]
 
-            with pytest.raises(ErroComposicaoInvalida):
+            simulado = gerar_simulado(
+                db,
+                edital_chave=edital_chave,
+                cargo=cargo,
+                nome="Simulado Parcial",
+                composicao=composicao,
+            )
+
+            assert simulado.total_questoes == 8
+            assert len(simulado.avisos) == 1
+            assert "faltam 92" in simulado.avisos[0]
+
+    def test_gerar_simulado_nenhuma_questao_gera_erro(self, Sessao):
+        """Falha só quando o banco não tem NENHUMA questão para a composição."""
+        with Sessao() as db:
+            composicao = [
+                DisciplinaComposicao(disciplina="Disciplina Inexistente", qtd=10),
+            ]
+
+            with pytest.raises(ErroComposicaoInvalida, match="nenhuma questão"):
                 gerar_simulado(
                     db,
-                    edital_chave=edital_chave,
-                    cargo=cargo,
+                    edital_chave="ibge-03-2026",
+                    cargo="Recenseador",
                     nome="Simulado Impossível",
                     composicao=composicao,
                 )

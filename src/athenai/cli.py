@@ -3218,6 +3218,9 @@ def cmd_simulado_gerar(
             escrever(f"Erro ao gerar simulado: {e}")
             return 2
 
+        for aviso in getattr(simulado, "avisos", []):
+            escrever(f"  ⚠ {aviso}")
+
         escrever(f"\n✅ Simulado #{simulado.id} gerado com {simulado.total_questoes} questões (estado: rascunho)")
         escrever("Use 'athenai simulado iniciar <ID>' para começar.")
     return 0
