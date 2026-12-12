@@ -1,5 +1,5 @@
-"""CLI do Coordenador (ADR-011 §5.2) — etapa 2: `rodar`, `caixa`, `pausar`
-e `retomar`.
+"""CLI do Coordenador (ADR-011 §5.2) — etapas 2–3: `rodar`, `caixa`,
+`pausar`, `retomar` e `responder` (perguntas, §3.5).
 
 GUI e CLI chamam os mesmos serviços (`tick.executar_tick`,
 `tick.caixa_de_entrada` e `pausa.pausar/retomar`); nenhuma regra é
@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
-from athenai.coordenador import pausa
+from athenai.coordenador import pausa, perguntas
 from athenai.coordenador.tick import (
     ErroCoordenador,
     caixa_de_entrada,
@@ -55,6 +55,8 @@ def executar_coordenador(
             return _pausar(args, escrever, Sessao)
         if args.subcomando == "retomar":
             return _retomar(args, escrever, Sessao)
+        if args.subcomando == "responder":
+            return _responder(args, escrever, Sessao)
     except SQLAlchemyError as exc:
         # mensagem limpa (nunca traceback): a GUI exibe o stdout na banner
         causa = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
@@ -93,6 +95,7 @@ def _rodar(args, escrever, Sessao) -> int:
         "obsoletas": resultado.obsoletas,
         "expiradas": resultado.expiradas,
         "suprimidas": resultado.suprimidas,
+        "perguntas_suprimidas": resultado.perguntas_suprimidas,
         "executadas": resultado.executadas,
         "falharam": resultado.falharam,
         "pendentes": resultado.pendentes,
@@ -178,6 +181,32 @@ def _retomar(args, escrever, Sessao) -> int:
     return 0
 
 
+def _responder(args, escrever, Sessao) -> int:
+    """Responde a uma pergunta pendente (ADR-011 §3.5) — mesma regra da GUI."""
+    with Sessao() as db:
+        try:
+            dados = perguntas.responder(
+                db,
+                args.id,
+                texto=getattr(args, "resposta", None),
+                nao_sei=bool(getattr(args, "nao_sei", False)),
+                pular=bool(getattr(args, "pular", False)),
+            )
+        except perguntas.ErroPergunta as exc:
+            db.rollback()
+            if getattr(args, "json", False):
+                escrever(json.dumps({"erro": str(exc)}, ensure_ascii=False))
+            else:
+                escrever(f"✗ {exc}")
+            return 2
+        db.commit()
+    if getattr(args, "json", False):
+        escrever(json.dumps(dados, ensure_ascii=False))
+        return 0
+    escrever(f"Pergunta #{dados['proposta_id']} respondida ({dados['resposta_tipo']}): {dados['efeito']}")
+    return 0
+
+
 def _caixa(args, escrever, Sessao) -> int:
     """Lista a caixa de entrada (propostas + painel de saúde)."""
     estado = getattr(args, "estado", None) or "pendente"
@@ -231,10 +260,20 @@ def _caixa(args, escrever, Sessao) -> int:
                 f"{ev['data']}, confiança {ev['confianca']}{amostra}"
             )
         acao_tipo = p["acao"].get("tipo")
-        if p["estado"] == "aplicada" and p["nivel"] == "1":
+        if p.get("resposta_tipo"):
+            escrever(f"  resposta: {p['resposta_tipo']} — {p.get('resposta_texto') or '(sem texto)'}")
+        elif p["estado"] == "aplicada" and p["nivel"] == "1":
             escrever(
                 f"  ação: {acao_tipo} — executada automaticamente "
                 "(nível 1, auditada)"
+            )
+        elif p["nivel"] == "pergunta" and p["estado"] == "pendente":
+            escrever(
+                f"  ação proposta: {acao_tipo} — NÃO executada (aguarda sua resposta)"
+            )
+            escrever(
+                f"  responda com: athenai coordenador responder {p['id']} "
+                "\"<sua resposta>\" | --nao-sei | --pular"
             )
         else:
             escrever(

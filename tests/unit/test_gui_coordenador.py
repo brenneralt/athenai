@@ -137,6 +137,7 @@ def _falso_cli(monkeypatch, m, payload: dict | None, exit_code: int = 0,
             ["coordenador", "rodar"],
             ["coordenador", "pausar"],
             ["coordenador", "retomar"],
+            ["coordenador", "responder"],
         ):
             stdout = acao_texto
         else:
@@ -249,3 +250,51 @@ def test_falha_do_pausar_vira_erro_honesto(gui, monkeypatch):
     assert resp.status_code == 200
     assert "falha de banco de dados" in resp.text   # erro visível
     assert "Coordenador pausado" not in resp.text   # nunca sucesso falso
+
+
+# ============================================ etapa 3: perguntas (§3.5)
+
+
+def test_pagina_mostra_formulario_de_resposta_na_pergunta(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(monkeypatch, m, CAIXA_COM_PROPOSTA)
+
+    resp = cliente.get("/coordenador")
+    assert resp.status_code == 200
+    assert "/coordenador/pergunta/responder" in resp.text
+    assert "Não sei" in resp.text
+    assert "reagendar" in resp.text.lower()
+
+
+def test_responder_texto_dispara_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, CAIXA_VAZIA,
+                          acao_texto="Pergunta #7 respondida (substantiva)")
+
+    resp = cliente.post(
+        "/coordenador/pergunta/responder",
+        data={"id": 7, "acao": "responder", "resposta": "reagendar"},
+    )
+    assert resp.status_code == 200
+    assert ["coordenador", "responder", "7", "--json", "--resposta", "reagendar"] in chamadas
+    assert "respondida" in resp.text
+
+
+def test_responder_nao_sei_e_pular_disparam_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, CAIXA_VAZIA)
+
+    resp = cliente.post(
+        "/coordenador/pergunta/responder",
+        data={"id": 7, "acao": "nao_sei", "resposta": ""},
+    )
+    assert resp.status_code == 200
+    assert ["coordenador", "responder", "7", "--json", "--nao-sei"] in chamadas
+
+    chamadas.clear()
+    resp = cliente.post(
+        "/coordenador/pergunta/responder",
+        data={"id": 7, "acao": "pular", "resposta": ""},
+    )
+    assert resp.status_code == 200
+    assert ["coordenador", "responder", "7", "--json", "--pular"] in chamadas

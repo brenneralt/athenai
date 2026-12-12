@@ -15,6 +15,12 @@ Estados possíveis de proposta (ADR-011 §4): ``pendente``, ``aplicada``,
 ``falhou``, ``obsoleta``. A etapa 1 produzia ``pendente`` e ``obsoleta``;
 a etapa 2 acrescenta ``aplicada`` (executor nível 1), ``expirada``
 (validade vencida) e ``falhou`` (falha honesta de ação — §10.14).
+
+A etapa 3 acrescenta a resposta às propostas ``nivel="pergunta"``
+(§3.5): ``resposta_tipo`` (``substantiva`` | ``nao_sei`` | ``pulada``) e
+``resposta_texto`` na própria linha da proposta — a resposta em si segue
+o caminho de escrita existente do motor de entrevista quando a pergunta
+é de perfil; aqui fica só o registro da decisão sobre a pergunta.
 """
 
 from __future__ import annotations
@@ -53,6 +59,22 @@ ESTADOS_ATIVOS = ("pendente", "aprovada", "adiada")
 #: com a mesma ``dedup_key`` dentro desta janela suprime a recriação —
 #: dois ticks consecutivos não repetem o efeito do alerta (§10.2).
 JANELA_REAPLICACAO_HORAS = 24
+
+# --- Orçamento de perguntas (ADR-011 §3.5, etapa 3) ---
+#: máximo de perguntas NOVAS por dia (ticks do mesmo dia não estouram)
+PERGUNTAS_POR_DIA = 3
+#: dias até uma pergunta sem resposta expirar (validade já é 7 nos detectores)
+PERGUNTA_EXPIRA_DIAS = 7
+#: após ignorada/expirada/recusada, a mesma pergunta (mesmo fingerprint)
+#: não reaparece por este prazo — salvo mudança material das evidências
+SUPRESSAO_PERGUNTA_DIAS = 14
+
+#: tipos de resposta a uma pergunta (§3.5): substantiva cria fato/efeito;
+#: "nao_sei" é ausência de conhecimento (sem fato); "pulada" não é negativa
+RESPOSTA_SUBSTANTIVA = "substantiva"
+RESPOSTA_NAO_SEI = "nao_sei"
+RESPOSTA_PULADA = "pulada"
+TIPOS_RESPOSTA = (RESPOSTA_SUBSTANTIVA, RESPOSTA_NAO_SEI, RESPOSTA_PULADA)
 
 
 def _utcnow() -> datetime:
@@ -127,6 +149,12 @@ class CoordinatorProposal(Base):
     decidido_em: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    #: resposta a proposta ``nivel="pergunta"`` (etapa 3, §3.5): tipo
+    #: (substantiva|nao_sei|pulada) e texto livre declarado pelo usuário.
+    #: Null enquanto a pergunta está pendente.
+    resposta_tipo: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    resposta_texto: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(

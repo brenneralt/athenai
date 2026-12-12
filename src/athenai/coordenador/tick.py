@@ -44,7 +44,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from athenai.core.audit import registrar_auditoria
-from athenai.coordenador import execucao, pausa
+from athenai.coordenador import execucao, pausa, perguntas
 from athenai.coordenador.detectores import (
     PropostaSugerida,
     Retrato,
@@ -90,6 +90,7 @@ class ResultadoTick:
     obsoletas: int = 0
     expiradas: int = 0
     suprimidas: int = 0
+    perguntas_suprimidas: int = 0  # orçamento/supressão de perguntas (etapa 3)
     executadas: int = 0
     falharam: int = 0
     pendentes: int = 0
@@ -159,8 +160,11 @@ def _executar(
             raise ErroCoordenador(_sanificar_erro(exc)) from exc
         return _registrar_falha(db, gatilho, exc)
 
-    # dry-run: devolve sem gravar nada (§6 — sem escrita, nem registro)
+    # dry-run: devolve sem gravar nada (§6 — sem escrita, nem registro).
+    # O orçamento de perguntas (§3.5) já vale na simulação: pergunta além
+    # do limite diário ou suprimida há <14 dias não aparece nem aqui.
     if dry_run:
+        visiveis, suprimidas_dry = _filtrar_orcamento_perguntas(db, sugeridas)
         return ResultadoTick(
             resultado="dry_run",
             dry_run=True,
@@ -175,9 +179,10 @@ def _executar(
                     ),
                     persistida=False,
                 )
-                for s in sugeridas
+                for s in visiveis
             ],
-            pendentes=len(sugeridas),
+            perguntas_suprimidas=suprimidas_dry,
+            pendentes=len(visiveis),
         )
 
     # registro da execução (falhas parciais nunca aparecem como sucesso)
@@ -192,7 +197,7 @@ def _executar(
         expiradas = _expirar_vencidas(db)
 
         chaves_atuais = {s.dedup_key for s in sugeridas}
-        novas, atualizadas, obsoletas, suprimidas = _aplicar_propostas(
+        novas, atualizadas, obsoletas, suprimidas, perg_suprimidas = _aplicar_propostas(
             db, run, sugeridas
         )
 
@@ -213,6 +218,7 @@ def _executar(
             "obsoletas": obsoletas,
             "expiradas": expiradas,
             "suprimidas": suprimidas,
+            "perguntas_suprimidas": perg_suprimidas,
             "executadas": rodada.executadas,
             "falharam": rodada.falhadas,
             "pendentes": pendentes,
@@ -251,6 +257,7 @@ def _executar(
             obsoletas=obsoletas,
             expiradas=expiradas,
             suprimidas=suprimidas,
+            perguntas_suprimidas=perg_suprimidas,
             executadas=rodada.executadas,
             falharam=rodada.falhadas,
             pendentes=pendentes,
@@ -285,11 +292,16 @@ def _registrar_pausada(db: Session, gatilho: str) -> ResultadoTick:
 
 
 def _expirar_vencidas(db: Session) -> int:
-    """Marca ``expirada`` as pendentes cuja ``validade`` já passou (§4)."""
+    """Marca ``expirada`` pendentes/adiadas cuja ``validade`` já passou (§4).
+
+    Adiadas entram porque "pular" uma pergunta (etapa 3) a adia com
+    validade de 14 dias: vencida, expira e a supressão de 14 dias passa
+    a valer a partir da decisão — a pergunta só então pode voltar.
+    """
     agora = datetime.now(timezone.utc)
     vencidas = db.scalars(
         select(CoordinatorProposal).where(
-            CoordinatorProposal.estado == "pendente",
+            CoordinatorProposal.estado.in_(("pendente", "adiada")),
             CoordinatorProposal.validade.is_not(None),
             CoordinatorProposal.validade < agora,
         )
@@ -299,6 +311,30 @@ def _expirar_vencidas(db: Session) -> int:
         proposta.decidido_em = agora
     db.flush()
     return len(vencidas)
+
+
+def _filtrar_orcamento_perguntas(
+    db: Session, sugeridas: list[PropostaSugerida]
+) -> tuple[list[PropostaSugerida], int]:
+    """Dry-run: aplica o orçamento de perguntas (§3.5) só com leitura.
+
+    Devolve (visíveis, suprimidas): pergunta fora do limite diário ou
+    suprimida há <14 dias (mesmo fingerprint) fica de fora da simulação.
+    """
+    visiveis: list[PropostaSugerida] = []
+    suprimidas = 0
+    novas_perguntas = 0
+    for sug in sugeridas:
+        if sug.nivel == "pergunta":
+            fp = fingerprint_evidencias([e.para_dict() for e in sug.evidencias])
+            if perguntas.deve_suprimir(db, dedup_key=sug.dedup_key, fingerprint=fp) or not perguntas.cabe_no_orcamento(
+                db, novas_hoje_ate_agora=novas_perguntas
+            ):
+                suprimidas += 1
+                continue
+            novas_perguntas += 1
+        visiveis.append(sug)
+    return visiveis, suprimidas
 
 
 def _registrar_falha(db: Session, gatilho: str, exc: BaseException) -> ResultadoTick:
@@ -325,7 +361,7 @@ def _registrar_falha(db: Session, gatilho: str, exc: BaseException) -> Resultado
 
 def _aplicar_propostas(
     db: Session, run: CoordinatorRun, sugeridas: list[PropostaSugerida]
-) -> tuple[list[CoordinatorProposal], int, int, int]:
+) -> tuple[list[CoordinatorProposal], int, int, int, int]:
     """Grava propostas novas, reavalia as pendentes e obsoleta as que sumiram.
 
     Dedup avançada (etapa 2, §10.2): além das chaves ativas, uma proposta
@@ -333,9 +369,14 @@ def _aplicar_propostas(
     ``JANELA_REAPLICACAO_HORAS`` suprime a recriação — dois ticks
     consecutivos não repetem o efeito do alerta.
 
+    Orçamento de perguntas (etapa 3, §3.5/§10.10): pergunta nova só é
+    criada dentro do limite diário e fora da supressão de 14 dias após
+    ignorada/expirada/recusada com o mesmo fingerprint.
+
     Returns:
         (propostas novas, reavaliadas/atualizadas, marcadas como obsoletas,
-        criações suprimidas pela janela de reaplicação)
+        criações suprimidas pela janela de reaplicação,
+        perguntas suprimidas pelo orçamento/supressão)
     """
     ativas = db.scalars(
         select(CoordinatorProposal).where(
@@ -360,6 +401,8 @@ def _aplicar_propostas(
     novas: list[CoordinatorProposal] = []
     atualizadas = 0
     suprimidas = 0
+    perguntas_suprimidas = 0
+    novas_perguntas_neste_tick = 0
 
     for sug in sugeridas:
         evidencias = [e.para_dict() for e in sug.evidencias]
@@ -381,6 +424,15 @@ def _aplicar_propostas(
             # reaplicação dentro da janela: o alerta já vale; não recria
             suprimidas += 1
             continue
+
+        if sug.nivel == "pergunta":
+            # orçamento §3.5: limite diário + supressão pós-ignorar (§10.10)
+            if perguntas.deve_suprimir(db, dedup_key=sug.dedup_key, fingerprint=fp) or not perguntas.cabe_no_orcamento(
+                db, novas_hoje_ate_agora=novas_perguntas_neste_tick
+            ):
+                perguntas_suprimidas += 1
+                continue
+            novas_perguntas_neste_tick += 1
 
         proposta = CoordinatorProposal(
             run=run,
@@ -417,7 +469,7 @@ def _aplicar_propostas(
             p.decidido_em = datetime.now(timezone.utc)
             obsoletas += 1
 
-    return novas, atualizadas, obsoletas, suprimidas
+    return novas, atualizadas, obsoletas, suprimidas, perguntas_suprimidas
 
 
 def caixa_de_entrada(db: Session, *, estado: str | None = "pendente") -> dict:
@@ -462,6 +514,8 @@ def caixa_de_entrada(db: Session, *, estado: str | None = "pendente") -> dict:
             ),
             "pausa": pausa.resumo_pausa(db),
             "pendentes": len(pendentes),
+            "perguntas_abertas": sum(1 for p in pendentes if p.nivel == "pergunta"),
+            "perguntas_hoje": perguntas.contar_perguntas_hoje(db),
             "erros_recentes": [
                 {"iniciado_em": r.iniciado_em.isoformat(), "erro": r.erro}
                 for r in erros
@@ -482,6 +536,8 @@ def caixa_de_entrada(db: Session, *, estado: str | None = "pendente") -> dict:
                 "validade": p.validade.isoformat() if p.validade else None,
                 "criado_em": p.criado_em.isoformat(),
                 "decidido_em": p.decidido_em.isoformat() if p.decidido_em else None,
+                "resposta_tipo": p.resposta_tipo,
+                "resposta_texto": p.resposta_texto,
             }
             for p in propostas
         ],

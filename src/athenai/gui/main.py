@@ -2567,6 +2567,26 @@ async def coordenador_retomar(request: Request):
     return _coordenador_acao(request, ["coordenador", "retomar"])
 
 
+@app.post("/coordenador/pergunta/responder")
+async def coordenador_pergunta_responder(
+    request: Request,
+    id: int = Form(...),
+    acao: str = Form("responder"),
+    resposta: str = Form(""),
+):
+    """Responde a uma pergunta (etapa 3) via CLI — mesma regra do terminal."""
+    args = ["coordenador", "responder", str(id), "--json"]
+    if acao == "nao_sei":
+        args.append("--nao-sei")
+    elif acao == "pular":
+        args.append("--pular")
+    elif resposta.strip():
+        args += ["--resposta", resposta.strip()]
+    else:
+        return _coordenador_acao(request, ["coordenador", "responder", str(id), "--json"])
+    return _coordenador_acao(request, args)
+
+
 if __name__ == "__main__":
     import uvicorn
 

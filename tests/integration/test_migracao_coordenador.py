@@ -44,14 +44,14 @@ def _tabelas(db_path: Path) -> set[str]:
     return {linha[0] for linha in linhas}
 
 
-def test_cadeia_atual_e_0024():
-    """A cadeia real termina em 0024_coordinator_config (nada presumido)."""
+def test_cadeia_atual_e_0025():
+    """A cadeia real termina em 0025 (etapa 3) sobre a 0024 (nada presumido)."""
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0024_coordinator_config"
-    revisao = script.get_revision("0024_coordinator_config")
-    assert revisao.down_revision == "0023_coordinator"
+    assert script.get_current_head() == "0025_coordinator_pergunta_resp"
+    revisao = script.get_revision("0025_coordinator_pergunta_resp")
+    assert revisao.down_revision == "0024_coordinator_config"
 
 
 def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
@@ -69,14 +69,19 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
-    rodar("downgrade", "-1")              # 0024 → 0023: só a tabela nova some
+    rodar("downgrade", "-1")              # 0025 → 0024: só as colunas somem
 
     tabelas = _tabelas(db_path)
-    assert "coordinator_config" not in tabelas
+    assert "coordinator_config" in tabelas
     assert "coordinator_run" in tabelas       # etapa 1 intacta
     assert "coordinator_proposal" in tabelas
     assert "question" in tabelas              # pré-existente intacta
     assert "focus_config" in tabelas          # migrations anteriores intactas
+
+    rodar("downgrade", "-1")              # 0024 → 0023: só a config some
+    tabelas = _tabelas(db_path)
+    assert "coordinator_config" not in tabelas
+    assert "coordinator_proposal" in tabelas
 
     rodar("downgrade", "-1")              # 0023 → 0022: tabelas da etapa 1
     tabelas = _tabelas(db_path)
@@ -119,7 +124,10 @@ def test_colunas_e_defaults_da_proposta(alembic_env):
 
     assert {"id", "run_id", "tipo", "nivel", "estado", "titulo", "justificativa",
             "evidencias", "acao", "reversivel", "dedup_key", "fingerprint",
-            "validade", "decidido_em", "criado_em", "atualizado_em"} <= set(cols_proposta)
+            "validade", "decidido_em", "criado_em", "atualizado_em",
+            "resposta_tipo", "resposta_texto"} <= set(cols_proposta)
+    assert cols_proposta["resposta_tipo"][3] == 0     # nullable (etapa 3)
+    assert cols_proposta["resposta_texto"][3] == 0    # nullable (etapa 3)
     assert cols_proposta["estado"][3] == 1       # NOT NULL
     assert {"id", "gatilho", "dry_run", "iniciado_em", "terminado_em",
             "resultado", "resumo", "erro"} <= cols_run
@@ -168,9 +176,44 @@ def test_0024_coordinator_config_schema_e_defaults(alembic_env):
     assert any(nome.startswith("sqlite_autoindex_coordinator_config")
                for nome in indices)
 
-    # downgrade remove só a tabela nova; re-upgrade recria
-    rodar("downgrade", "-1")
+    # downgrade da 0024 remove só a tabela nova; re-upgrade recria.
+    # (head atual é a 0025: -1 volta à 0024 e -2 sai da etapa 2)
+    rodar("downgrade", "-1")                        # 0025 → 0024
+    assert "coordinator_config" in _tabelas(db_path)
+    rodar("downgrade", "-1")                        # 0024 → 0023
     assert "coordinator_config" not in _tabelas(db_path)
     assert "coordinator_proposal" in _tabelas(db_path)   # 0023 intacta
     rodar("upgrade", "head")
     assert "coordinator_config" in _tabelas(db_path)
+
+
+def _cols(db_path: Path, tabela: str) -> set[str]:
+    con = sqlite3.connect(db_path)
+    try:
+        return {linha[1] for linha in con.execute(f"PRAGMA table_info({tabela})")}
+    finally:
+        con.close()
+
+
+def test_0025_resposta_pergunta_aditiva_e_reversivel(alembic_env):
+    """§3.5 (etapa 3) — colunas de resposta nullable, sem backfill.
+
+    Upgrade a partir da 0024 adiciona resposta_tipo/resposta_texto;
+    downgrade as remove sem tocar nas tabelas; re-upgrade as recria.
+    """
+    rodar, db_path = alembic_env
+    rodar("upgrade", "0024_coordinator_config")     # estado pré-etapa-3
+    cols = _cols(db_path, "coordinator_proposal")
+    assert "resposta_tipo" not in cols and "resposta_texto" not in cols
+
+    rodar("upgrade", "head")
+    cols = _cols(db_path, "coordinator_proposal")
+    assert {"resposta_tipo", "resposta_texto"} <= cols
+
+    rodar("downgrade", "-1")                        # volta à 0024
+    cols = _cols(db_path, "coordinator_proposal")
+    assert "resposta_tipo" not in cols and "resposta_texto" not in cols
+    assert "coordinator_config" in _tabelas(db_path)   # etapas 1–2 intactas
+
+    rodar("upgrade", "head")
+    assert {"resposta_tipo", "resposta_texto"} <= _cols(db_path, "coordinator_proposal")

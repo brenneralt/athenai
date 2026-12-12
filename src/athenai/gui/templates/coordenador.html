@@ -8,7 +8,8 @@
         <h1 class="titulo">Coordenador de estudos</h1>
         <p class="subtitulo">
             Observa os módulos, detecta pendências e propõe ações — executa
-            sozinho apenas rotinas seguras de nível 1 (ADR-011, etapa 2).
+            sozinho apenas rotinas seguras de nível 1 e faz no máximo
+            3 perguntas por dia, que você responde aqui (ADR-011, etapa 3).
         </p>
     </div>
 </div>
@@ -67,7 +68,9 @@
     <p class="form-text">Nenhuma execução registrada ainda — rode o tick abaixo.</p>
     {% endif %}
 
-    <p class="panel-sub">Pendentes aguardando decisão: <strong>{{ dados.saude.pendentes if dados else 0 }}</strong></p>
+    <p class="panel-sub">Pendentes aguardando decisão: <strong>{{ dados.saude.pendentes if dados else 0 }}</strong>
+    · Perguntas abertas: <strong>{{ dados.saude.perguntas_abertas if dados and dados.saude else 0 }}</strong>
+    · Perguntas de hoje: <strong>{{ dados.saude.perguntas_hoje if dados and dados.saude else 0 }}/3</strong></p>
 
     {% if dados and dados.saude.erros_recentes %}
     <details class="mb-2">
@@ -165,6 +168,24 @@
                   {% endif %}
               </span>
               <span class="form-text">fingerprint {{ p.fingerprint[:12] }}…</span>
+              {% if p.resposta_tipo %}
+              <span><strong>Sua resposta:</strong> {{ p.resposta_tipo }}{% if p.resposta_texto %} — “{{ p.resposta_texto }}”{% endif %}</span>
+              {% elif p.nivel == 'pergunta' and p.estado == 'pendente' %}
+              <form method="post" action="/coordenador/pergunta/responder" class="mt-2">
+                  <input type="hidden" name="id" value="{{ p.id }}">
+                  <label class="form-text" for="resp-{{ p.id }}">Sua resposta
+                      {% if p.tipo == 'bloco_adiado' %}(“reagendar” ou “manter adiado”){% endif %}
+                  </label>
+                  <div class="d-flex gap-2 flex-wrap">
+                      <input id="resp-{{ p.id }}" name="resposta" type="text" class="form-control" style="max-width:340px"
+                             placeholder="Escreva sua resposta" autocomplete="off">
+                      <button class="btn btn-primary btn-sm" type="submit" name="acao" value="responder">Responder</button>
+                      <button class="btn btn-outline-secondary btn-sm" type="submit" name="acao" value="nao_sei">Não sei</button>
+                      <button class="btn btn-outline-secondary btn-sm" type="submit" name="acao" value="pular">Pular (14 dias)</button>
+                  </div>
+                  <span class="form-text">“Não sei” e “Pular” não criam fatos de perfil (ADR-011 §3.5).</span>
+              </form>
+              {% endif %}
           </span>
       </article>
       {% endfor %}

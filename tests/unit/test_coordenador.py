@@ -16,6 +16,10 @@ Cenários cobertos por este arquivo (§10 do ADR-011):
       (etapa 2)
   16. CLI expõe JSON que a GUI consome (mesmos serviços, sem regra duplicada)
 
+Cenários 9–11 (perguntas: "não sei"/"pular" sem fato, orçamento diário e
+supressão de 14 dias, resposta determinística) ficam em
+`test_coordenador_perguntas.py` (etapa 3).
+
 Testes de migration (cenário 17) ficam em
 `tests/integration/test_migracao_coordenador.py`.
 
@@ -218,6 +222,7 @@ def test_tick_sem_pendencias_registra_execucao(db):
         "obsoletas": 0,
         "expiradas": 0,
         "suprimidas": 0,
+        "perguntas_suprimidas": 0,
         "executadas": 0,
         "falharam": 0,
         "pendentes": 0,

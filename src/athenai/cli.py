@@ -2105,6 +2105,16 @@ def main(argv: list[str] | None = None) -> int:
     c_retomar = sub_coord.add_parser("retomar", help="retomar o Coordenador após pausa")
     c_retomar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    c_responder = sub_coord.add_parser(
+        "responder",
+        help="responder a uma pergunta do Coordenador (ADR-011 §3.5): texto, --nao-sei ou --pular",
+    )
+    c_responder.add_argument("id", type=int, help="ID da proposta-pergunta (veja `coordenador caixa`)")
+    c_responder.add_argument("--resposta", default=None, help="sua resposta substantiva")
+    c_responder.add_argument("--nao-sei", action="store_true", help="não sei (sem criar fato)")
+    c_responder.add_argument("--pular", action="store_true", help="pular por 14 dias (sem criar fato)")
+    c_responder.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     args = parser.parse_args(argv)
 
     if args.comando == "gui":
