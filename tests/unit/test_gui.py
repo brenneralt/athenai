@@ -53,6 +53,7 @@ ORDEM_MENU = [
     "/simulado",
     "/questoes",
     "/ciclo",
+    "/coordenador",
     "/plano",
     "/conhecimento",
     "/editais",

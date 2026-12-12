@@ -1,0 +1,120 @@
+"""Migration 0023_coordinator (ADR-011 §4.1) — cenário §10.17.
+
+Testes de migration usam bancos temporários em tmp_path (AGENTS.md §4);
+nunca `storage/athenai.db`. Cobrem upgrade, downgrade, re-upgrade e a
+preservação da cadeia Alembic existente.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+RAIZ = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture()
+def alembic_env(tmp_path, monkeypatch):
+    """Banco novo em tmp_path + runner do Alembic (padrão do repositório)."""
+    db_path = tmp_path / "migracao.db"
+    monkeypatch.setenv("ATHENAI_DB_PATH", str(db_path))
+
+    cfg = Config(str(RAIZ / "alembic.ini"))
+    cfg.set_main_option("script_location", str(RAIZ / "migrations"))
+
+    def rodar(comando, *args):
+        getattr(command, comando)(cfg, *args)
+
+    yield rodar, db_path
+
+
+def _tabelas(db_path: Path) -> set[str]:
+    con = sqlite3.connect(db_path)
+    try:
+        linhas = con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    finally:
+        con.close()
+    return {linha[0] for linha in linhas}
+
+
+def test_cadeia_atual_e_0023():
+    """A cadeia real termina em 0023_coordinator (nada presumido — auditada)."""
+    cfg = Config(str(RAIZ / "alembic.ini"))
+    cfg.set_main_option("script_location", str(RAIZ / "migrations"))
+    script = ScriptDirectory.from_config(cfg)
+    assert script.get_current_head() == "0023_coordinator"
+    revisao = script.get_revision("0023_coordinator")
+    assert revisao.down_revision == "0022_diagnostic_item_resposta_nullable"
+
+
+def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
+    rodar, db_path = alembic_env
+    rodar("upgrade", "head")
+
+    tabelas = _tabelas(db_path)
+    assert {"coordinator_run", "coordinator_proposal"} <= tabelas
+    # tabelas pré-existentes continuam presentes (nada foi removido)
+    assert "question" in tabelas
+    assert "study_block" in tabelas
+
+
+def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
+    rodar, db_path = alembic_env
+    rodar("upgrade", "head")
+    rodar("downgrade", "-1")
+
+    tabelas = _tabelas(db_path)
+    assert "coordinator_run" not in tabelas
+    assert "coordinator_proposal" not in tabelas
+    assert "question" in tabelas          # pré-existente intacta
+    assert "focus_config" in tabelas      # migrations anteriores intactas
+
+    rodar("upgrade", "head")
+    assert {"coordinator_run", "coordinator_proposal"} <= _tabelas(db_path)
+
+
+def test_colunas_e_defaults_da_proposta(alembic_env):
+    """Schema bate com o modelo: colunas, FK e índices essenciais."""
+    rodar, db_path = alembic_env
+    rodar("upgrade", "head")
+
+    con = sqlite3.connect(db_path)
+    try:
+        cols_proposta = {
+            linha[1]: linha for linha in con.execute(
+                "PRAGMA table_info(coordinator_proposal)"
+            ).fetchall()
+        }
+        cols_run = {
+            linha[1] for linha in con.execute(
+                "PRAGMA table_info(coordinator_run)"
+            ).fetchall()
+        }
+        indices = {
+            linha[1] for linha in con.execute(
+                "PRAGMA index_list(coordinator_proposal)"
+            ).fetchall()
+        }
+        fk = con.execute(
+            "PRAGMA foreign_key_list(coordinator_proposal)"
+        ).fetchall()
+    finally:
+        con.close()
+
+    assert {"id", "run_id", "tipo", "nivel", "estado", "titulo", "justificativa",
+            "evidencias", "acao", "reversivel", "dedup_key", "fingerprint",
+            "validade", "decidido_em", "criado_em", "atualizado_em"} <= set(cols_proposta)
+    assert cols_proposta["estado"][3] == 1       # NOT NULL
+    assert {"id", "gatilho", "dry_run", "iniciado_em", "terminado_em",
+            "resultado", "resumo", "erro"} <= cols_run
+    assert {"ix_coordinator_proposal_run_id",
+            "ix_coordinator_proposal_estado",
+            "ix_coordinator_proposal_dedup_key"} <= indices
+    assert fk and fk[0][2] == "coordinator_run"  # FK run_id → coordinator_run

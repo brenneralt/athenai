@@ -2061,10 +2061,32 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--item", type=int, default=None, help="ver item específico do diagnóstico (navegação questão-a-questão)")
     diag.add_argument("--json", action="store_true", help="saída JSON para GUI")
 
+    # Coordenador de estudos (ADR-011, etapa 1 aprovada em 12/12/2026)
+    coord = sub.add_parser("coordenador", help="coordenador de estudos: detecta pendências e propõe ações (ADR-011)")
+    sub_coord = coord.add_subparsers(dest="subcomando", required=True)
+
+    c_rodar = sub_coord.add_parser("rodar", help="executar um tick do Coordenador")
+    c_rodar.add_argument("--dry-run", action="store_true", help="mostra as propostas sem gravar nada (ADR-011 §6)")
+    c_rodar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_caixa = sub_coord.add_parser("caixa", help="caixa de entrada: propostas e painel de saúde")
+    c_caixa.add_argument(
+        "--estado",
+        default="pendente",
+        choices=["pendente", "aprovada", "adiada", "aplicada", "recusada",
+                 "desfeita", "expirada", "falhou", "obsoleta", "todos"],
+        help="filtrar propostas por estado (padrão: pendente)",
+    )
+    c_caixa.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     args = parser.parse_args(argv)
 
     if args.comando == "gui":
         return cmd_gui(args)
+
+    if args.comando == "coordenador":
+        from athenai.coordenador.cli import executar_coordenador
+        return executar_coordenador(args)
 
     if args.comando == "resumo":
         return cmd_resumo(args)

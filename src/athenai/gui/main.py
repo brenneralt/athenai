@@ -2341,6 +2341,61 @@ async def health():
     return {"status": "ok", "service": "athenai-gui"}
 
 
+# ===== Coordenador (ADR-011, etapa 1) =====
+# Camada fina: a página só exibe o que `athenai coordenador` reporta e
+# dispara o tick dele — mesma regra das demais páginas, sem regra duplicada.
+
+def _coordenador_dados() -> dict[str, Any]:
+    """Estado da caixa de entrada via CLI `--json` (nunca toca no banco)."""
+    result = run_cli(["coordenador", "caixa", "--json", "--estado", "todos"])
+    saida = result["stdout"].strip()
+    if result["success"] and saida:
+        try:
+            dados = json.loads(saida)
+            dados.setdefault("saude", {})
+            dados.setdefault("propostas", [])
+            return dados
+        except json.JSONDecodeError:
+            pass
+    return {
+        "saude": {"ultima_execucao": None, "pendentes": 0, "erros_recentes": []},
+        "propostas": [],
+        "erro": _texto(result) or "não foi possível ler a caixa de entrada",
+    }
+
+def _coordenador_acao(request: Request, args: list[str]) -> HTMLResponse:
+    """Executa um tick e re-renderiza a página com o resultado honesto."""
+    result = run_cli(args, timeout=60)
+    texto = _texto(result).strip()
+    if result["success"]:
+        contexto: dict[str, Any] = {
+            "dados": _coordenador_dados(),
+            "mensagem": texto or "tick executado",
+            "erro": None,
+        }
+    else:
+        contexto = {
+            "dados": _coordenador_dados(),
+            "mensagem": None,
+            "erro": texto or "falha ao executar o tick",
+        }
+    return templates.TemplateResponse(request, "coordenador.html", contexto)
+
+@app.get("/coordenador", response_class=HTMLResponse)
+async def coordenador_page(request: Request):
+    return templates.TemplateResponse(
+        request, "coordenador.html", {"dados": _coordenador_dados()}
+    )
+
+@app.post("/coordenador/rodar")
+async def coordenador_rodar(request: Request):
+    return _coordenador_acao(request, ["coordenador", "rodar"])
+
+@app.post("/coordenador/rodar/dry-run")
+async def coordenador_rodar_dry_run(request: Request):
+    return _coordenador_acao(request, ["coordenador", "rodar", "--dry-run"])
+
+
 if __name__ == "__main__":
     import uvicorn
 
