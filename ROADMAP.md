@@ -1,8 +1,10 @@
 # Roadmap futuro — AthenAI
 
-> **Status:** proposta registrada em 10/12/2026. Não implementada e fora do escopo de desenvolvimento atual. A execução depende de priorização e autorização explícita do usuário.
+> **Status:** propostas registradas em 10 e 12/12/2026. Não implementadas e fora do escopo de desenvolvimento atual. A execução depende de priorização e autorização explícita do usuário.
 >
 > Este arquivo registra funcionalidades futuras sem antecipar código, tabelas, migrações ou dependências. A Especificação Mestra (GEMINI.md) continua sendo a referência normativa; qualquer mudança de escopo exige revisão formal.
+>
+> **Backlog de aprendizagem:** as propostas de motor adaptativo, próxima melhor atividade, sessões integradas, simulados, Professor fundamentado, versionamento de editais, aferição do material, estratégias pedagógicas e FSRS/Anki estão detalhadas em [docs/PROPOSTAS_FUTURAS_APRENDIZAGEM.md](docs/PROPOSTAS_FUTURAS_APRENDIZAGEM.md). Esse documento também define a sequência sugerida, dependências, critérios e limites de reutilização das referências externas.
 
 ## Chefinho — coordenador pessoal integrado ao AthenAI
 
