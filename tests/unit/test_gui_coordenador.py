@@ -29,7 +29,32 @@ import athenai.focus.models  # noqa: F401
 import athenai.coordenador.models  # noqa: F401
 
 CAIXA_VAZIA = {
-    "saude": {"ultima_execucao": None, "pendentes": 0, "erros_recentes": []},
+    "saude": {
+        "ultima_execucao": None,
+        "pendentes": 0,
+        "erros_recentes": [],
+        "pausa": {"pausada": False, "pausada_em": None,
+                  "pausada_por": None, "motivo": None},
+    },
+    "propostas": [],
+}
+
+CAIXA_PAUSADA = {
+    "saude": {
+        "ultima_execucao": {
+            "id": 1,
+            "gatilho": "cli",
+            "iniciado_em": "2026-12-12T10:00:00+00:00",
+            "terminado_em": "2026-12-12T10:00:01+00:00",
+            "resultado": "pausada",
+            "resumo": {"pausada": True, "propostas_novas": 0},
+            "erro": None,
+        },
+        "pendentes": 0,
+        "erros_recentes": [],
+        "pausa": {"pausada": True, "pausada_em": "2026-12-12T09:00:00+00:00",
+                  "pausada_por": "usuario", "motivo": "prova próxima"},
+    },
     "propostas": [],
 }
 
@@ -99,8 +124,8 @@ def _falso_cli(monkeypatch, m, payload: dict | None, exit_code: int = 0,
                stderr: str = "", acao_texto: str = "tick executado: 0 proposta(s)"):
     """Substitui o subprocesso do CLI por uma resposta fixa.
 
-    Chamadas `coordenador rodar` devolvem `acao_texto` (texto corrido, como o
-    CLI real); as demais devolvem o JSON de `payload`.
+    Chamadas de ação (`rodar`, `pausar`, `retomar`) devolvem `acao_texto`
+    (texto corrido, como o CLI real); as demais devolvem o JSON de `payload`.
     """
     chamadas: list[list[str]] = []
 
@@ -108,7 +133,11 @@ def _falso_cli(monkeypatch, m, payload: dict | None, exit_code: int = 0,
         chamadas.append(list(args))
         if exit_code != 0:
             stdout = ""                      # CLI real: falha não imprime stdout
-        elif list(args[:2]) == ["coordenador", "rodar"]:
+        elif list(args[:2]) in (
+            ["coordenador", "rodar"],
+            ["coordenador", "pausar"],
+            ["coordenador", "retomar"],
+        ):
             stdout = acao_texto
         else:
             stdout = json.dumps(payload, ensure_ascii=False) if payload else ""
@@ -178,3 +207,45 @@ def test_falha_do_cli_vira_erro_honesto(gui, monkeypatch):
     assert "no such table: coordinator_run" in resp.text   # erro visível
     assert "tick executado" not in resp.text               # nunca sucesso falso
     assert ["coordenador", "rodar"] in chamadas
+
+
+# ============================================ etapa 2: pausa global (§10.4)
+
+
+def test_botao_pausar_e_retomar_disparam_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, CAIXA_VAZIA,
+                          acao_texto="Coordenador pausado — ações autônomas "
+                                     "ficam suspensas.")
+
+    resp = cliente.post("/coordenador/pausar")
+    assert resp.status_code == 200
+    assert ["coordenador", "pausar"] in chamadas
+    assert "pausado" in resp.text
+
+    chamadas.clear()
+    resp = cliente.post("/coordenador/retomar")
+    assert resp.status_code == 200
+    assert ["coordenador", "retomar"] in chamadas
+
+
+def test_pagina_mostra_pausa_ativa(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(monkeypatch, m, CAIXA_PAUSADA)
+
+    resp = cliente.get("/coordenador")
+    assert resp.status_code == 200
+    assert "Coordenador pausado" in resp.text      # aviso de pausa
+    assert "prova próxima" in resp.text            # motivo exibido
+    assert "pausada" in resp.text                  # badge da última execução
+
+
+def test_falha_do_pausar_vira_erro_honesto(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(monkeypatch, m, None, exit_code=1,
+               stderr="falha de banco de dados")
+
+    resp = cliente.post("/coordenador/pausar")
+    assert resp.status_code == 200
+    assert "falha de banco de dados" in resp.text   # erro visível
+    assert "Coordenador pausado" not in resp.text   # nunca sucesso falso

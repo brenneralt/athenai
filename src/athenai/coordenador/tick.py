@@ -1,21 +1,34 @@
 """Tick do Coordenador (ADR-011 §3.2) — função curta, sem daemon, sem LLM.
 
-Ordem do tick (§3.2): trava → retrato somente-leitura → detectores puros →
-propostas tipadas com fingerprint → deduplicação/reavaliação → registro da
-execução → auditoria. A política de autonomia e as ações são etapas
-posteriores (2+); aqui **nenhuma ação é executada**.
+Ordem do tick (§3.2): trava → **pausa global** → retrato somente-leitura →
+detectores puros → propostas tipadas com fingerprint → deduplicação/
+reavaliação/expiração → **execução das ações nível 1** → registro da
+execução → auditoria.
+
+Pausa global (§3.2 item 2, §10.4): com a pausa ativa, o tick de verdade
+registra uma execução ``pausada`` e encerra sem ações — nenhuma ação
+autônoma acontece. O dry-run é somente leitura e continua disponível
+mesmo pausado.
+
+Execução nível 1 (§3.4): propostas pendentes nível 1 com ação na
+allowlist fechada (``execucao.ACOES_NIVEL_1``) são executadas e
+auditadas com evidências e resultado (§10.5). Falha de ação vira estado
+``falhou`` com erro sanitizado e não derruba o tick (§10.14). Propostas
+de nível 2, 3 e perguntas continuam apenas pendentes na caixa.
 
 Dry-run (§6): ``dry_run=True`` não escreve nada em banco — nem run, nem
 proposta, nem auditoria — e devolve o que seria proposto.
 
-Idempotência (§6): dois ticks seguidos não duplicam propostas — a chave de
-deduplicação é verificada contra propostas ativas; evidências mudadas
-atualizam a proposta pendente (reavaliação, §3.4) e a ausência da situação
-atual a marca como ``obsoleta`` (cenário 8: nada é executado silenciosamente
-com evidências velhas).
+Idempotência (§6): dois ticks seguidos não duplicam propostas, perguntas
+nem efeitos (§10.2) — a chave de deduplicação é verificada contra
+propostas ativas **e** contra ``aplicada`` dentro da janela
+``JANELA_REAPLICACAO_HORAS``; evidências mudadas atualizam a proposta
+pendente (reavaliação, §3.4) e a ausência da situação atual a marca como
+``obsoleta`` (cenário 8). Pendentes com ``validade`` vencida viram
+``expirada`` no início do tick.
 
 Concorrência: uma execução por vez via trava em processo (GUI e CLI são
-processos separados — para a etapa 1 isso basta; controle otimista em
+processos separados — para a etapa 2 isso basta; controle otimista em
 banco fica para quando houver agendamento concorrente).
 """
 
@@ -31,6 +44,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from athenai.core.audit import registrar_auditoria
+from athenai.coordenador import execucao, pausa
 from athenai.coordenador.detectores import (
     PropostaSugerida,
     Retrato,
@@ -39,6 +53,7 @@ from athenai.coordenador.detectores import (
 )
 from athenai.coordenador.models import (
     ESTADOS_ATIVOS,
+    JANELA_REAPLICACAO_HORAS,
     TIPOS_PROPOSTA,
     CoordinatorProposal,
     CoordinatorRun,
@@ -67,12 +82,16 @@ class PropostaOut:
 
 @dataclass
 class ResultadoTick:
-    resultado: str                 # "ok" | "dry_run" | "falhou"
+    resultado: str                 # "ok" | "dry_run" | "pausada" | "falhou"
     dry_run: bool
     run_id: int | None = None
     propostas_novas: list[PropostaOut] = field(default_factory=list)
     atualizadas: int = 0
     obsoletas: int = 0
+    expiradas: int = 0
+    suprimidas: int = 0
+    executadas: int = 0
+    falharam: int = 0
     pendentes: int = 0
     erro: str | None = None
 
@@ -124,7 +143,11 @@ def executar_tick(
 def _executar(
     db: Session, *, gatilho: str, dry_run: bool, hoje
 ) -> ResultadoTick:
-    # 1–2. (pausa global é etapa 2 — hoje não existe; tick segue)
+    # 2. pausa global (§3.2 item 2): execução real registra "pausada" e
+    #    encerra sem ações; dry-run é somente leitura e continua disponível.
+    if not dry_run and pausa.esta_pausado(db):
+        return _registrar_pausada(db, gatilho)
+
     # 3–4. retrato somente leitura + detectores puros
     try:
         desde = _desde_ultima_execucao(db)
@@ -163,7 +186,20 @@ def _executar(
     db.flush()
 
     try:
-        novas, atualizadas, obsoletas = _aplicar_propostas(db, run, sugeridas)
+        # expiração (§4): pendente com validade vencida vira "expirada"
+        # antes da reavaliação — sai de ESTADOS_ATIVOS e pode ser recriada
+        # com evidências novas.
+        expiradas = _expirar_vencidas(db)
+
+        chaves_atuais = {s.dedup_key for s in sugeridas}
+        novas, atualizadas, obsoletas, suprimidas = _aplicar_propostas(
+            db, run, sugeridas
+        )
+
+        # execução nível 1 (§3.4): pendentes com ação na allowlist,
+        # revalidadas; falha honesta por proposta (§10.14)
+        rodada = execucao.executar_pendentes_nivel_1(db, chaves_atuais)
+
         pendentes = len(
             db.scalars(
                 select(CoordinatorProposal).where(
@@ -175,6 +211,10 @@ def _executar(
             "propostas_novas": len(novas),
             "atualizadas": atualizadas,
             "obsoletas": obsoletas,
+            "expiradas": expiradas,
+            "suprimidas": suprimidas,
+            "executadas": rodada.executadas,
+            "falharam": rodada.falhadas,
             "pendentes": pendentes,
         }
         run.terminado_em = datetime.now(timezone.utc)
@@ -209,10 +249,56 @@ def _executar(
             ],
             atualizadas=atualizadas,
             obsoletas=obsoletas,
+            expiradas=expiradas,
+            suprimidas=suprimidas,
+            executadas=rodada.executadas,
+            falharam=rodada.falhadas,
             pendentes=pendentes,
         )
     except Exception as exc:  # noqa: BLE001 — toda falha é registrada e relatada
         return _registrar_falha(db, gatilho, exc)
+
+
+def _registrar_pausada(db: Session, gatilho: str) -> ResultadoTick:
+    """Pausa ativa (§3.2 item 2, §10.4): execução 'pausada', sem ações."""
+    agora = datetime.now(timezone.utc)
+    run = CoordinatorRun(
+        gatilho=gatilho,
+        dry_run=False,
+        iniciado_em=agora,
+        terminado_em=agora,
+        resultado="pausada",
+        resumo={"pausada": True, "propostas_novas": 0},
+    )
+    db.add(run)
+    db.flush()
+    registrar_auditoria(
+        db,
+        ator="sistema",
+        acao="coordenador_tick",
+        entrada={"gatilho": gatilho},
+        resultado={"pausada": True},
+        reversivel=True,
+    )
+    db.commit()
+    return ResultadoTick(resultado="pausada", dry_run=False, run_id=run.id)
+
+
+def _expirar_vencidas(db: Session) -> int:
+    """Marca ``expirada`` as pendentes cuja ``validade`` já passou (§4)."""
+    agora = datetime.now(timezone.utc)
+    vencidas = db.scalars(
+        select(CoordinatorProposal).where(
+            CoordinatorProposal.estado == "pendente",
+            CoordinatorProposal.validade.is_not(None),
+            CoordinatorProposal.validade < agora,
+        )
+    ).all()
+    for proposta in vencidas:
+        proposta.estado = "expirada"
+        proposta.decidido_em = agora
+    db.flush()
+    return len(vencidas)
 
 
 def _registrar_falha(db: Session, gatilho: str, exc: BaseException) -> ResultadoTick:
@@ -239,11 +325,17 @@ def _registrar_falha(db: Session, gatilho: str, exc: BaseException) -> Resultado
 
 def _aplicar_propostas(
     db: Session, run: CoordinatorRun, sugeridas: list[PropostaSugerida]
-) -> tuple[list[CoordinatorProposal], int, int]:
+) -> tuple[list[CoordinatorProposal], int, int, int]:
     """Grava propostas novas, reavalia as pendentes e obsoleta as que sumiram.
 
+    Dedup avançada (etapa 2, §10.2): além das chaves ativas, uma proposta
+    ``aplicada`` com a mesma ``dedup_key`` dentro da janela
+    ``JANELA_REAPLICACAO_HORAS`` suprime a recriação — dois ticks
+    consecutivos não repetem o efeito do alerta.
+
     Returns:
-        (propostas novas, reavaliadas/atualizadas, marcadas como obsoletas)
+        (propostas novas, reavaliadas/atualizadas, marcadas como obsoletas,
+        criações suprimidas pela janela de reaplicação)
     """
     ativas = db.scalars(
         select(CoordinatorProposal).where(
@@ -251,10 +343,23 @@ def _aplicar_propostas(
         )
     ).all()
     por_chave = {p.dedup_key: p for p in ativas}
-    chaves_atuais = {s.dedup_key for s in sugeridas}
+
+    # janela de reaplicação: "aplicada" recente com a mesma chave
+    agora = datetime.now(timezone.utc)
+    corte = agora - timedelta(hours=JANELA_REAPLICACAO_HORAS)
+    aplicadas_recentes = set(
+        db.scalars(
+            select(CoordinatorProposal.dedup_key).where(
+                CoordinatorProposal.estado == "aplicada",
+                CoordinatorProposal.decidido_em.is_not(None),
+                CoordinatorProposal.decidido_em >= corte,
+            )
+        ).all()
+    )
 
     novas: list[CoordinatorProposal] = []
     atualizadas = 0
+    suprimidas = 0
 
     for sug in sugeridas:
         evidencias = [e.para_dict() for e in sug.evidencias]
@@ -271,6 +376,11 @@ def _aplicar_propostas(
                 existente.acao = sug.acao
                 atualizadas += 1
             continue  # deduplicação: nada novo com chave já ativa
+
+        if sug.dedup_key in aplicadas_recentes:
+            # reaplicação dentro da janela: o alerta já vale; não recria
+            suprimidas += 1
+            continue
 
         proposta = CoordinatorProposal(
             run=run,
@@ -293,6 +403,7 @@ def _aplicar_propostas(
     db.flush()
 
     # obsolescência (cenário 8): pendente cuja situação não existe mais
+    chaves_atuais = {s.dedup_key for s in sugeridas}
     pendentes = db.scalars(
         select(CoordinatorProposal).where(
             CoordinatorProposal.estado == "pendente",
@@ -306,7 +417,7 @@ def _aplicar_propostas(
             p.decidido_em = datetime.now(timezone.utc)
             obsoletas += 1
 
-    return novas, atualizadas, obsoletas
+    return novas, atualizadas, obsoletas, suprimidas
 
 
 def caixa_de_entrada(db: Session, *, estado: str | None = "pendente") -> dict:
@@ -349,6 +460,7 @@ def caixa_de_entrada(db: Session, *, estado: str | None = "pendente") -> dict:
                 if ultima
                 else None
             ),
+            "pausa": pausa.resumo_pausa(db),
             "pendentes": len(pendentes),
             "erros_recentes": [
                 {"iniciado_em": r.iniciado_em.isoformat(), "erro": r.erro}

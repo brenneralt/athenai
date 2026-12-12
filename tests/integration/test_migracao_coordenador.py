@@ -44,14 +44,14 @@ def _tabelas(db_path: Path) -> set[str]:
     return {linha[0] for linha in linhas}
 
 
-def test_cadeia_atual_e_0023():
-    """A cadeia real termina em 0023_coordinator (nada presumido — auditada)."""
+def test_cadeia_atual_e_0024():
+    """A cadeia real termina em 0024_coordinator_config (nada presumido)."""
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0023_coordinator"
-    revisao = script.get_revision("0023_coordinator")
-    assert revisao.down_revision == "0022_diagnostic_item_resposta_nullable"
+    assert script.get_current_head() == "0024_coordinator_config"
+    revisao = script.get_revision("0024_coordinator_config")
+    assert revisao.down_revision == "0023_coordinator"
 
 
 def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
@@ -59,7 +59,8 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
     rodar("upgrade", "head")
 
     tabelas = _tabelas(db_path)
-    assert {"coordinator_run", "coordinator_proposal"} <= tabelas
+    assert {"coordinator_run", "coordinator_proposal",
+            "coordinator_config"} <= tabelas
     # tabelas pré-existentes continuam presentes (nada foi removido)
     assert "question" in tabelas
     assert "study_block" in tabelas
@@ -68,16 +69,24 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
-    rodar("downgrade", "-1")
+    rodar("downgrade", "-1")              # 0024 → 0023: só a tabela nova some
 
+    tabelas = _tabelas(db_path)
+    assert "coordinator_config" not in tabelas
+    assert "coordinator_run" in tabelas       # etapa 1 intacta
+    assert "coordinator_proposal" in tabelas
+    assert "question" in tabelas              # pré-existente intacta
+    assert "focus_config" in tabelas          # migrations anteriores intactas
+
+    rodar("downgrade", "-1")              # 0023 → 0022: tabelas da etapa 1
     tabelas = _tabelas(db_path)
     assert "coordinator_run" not in tabelas
     assert "coordinator_proposal" not in tabelas
-    assert "question" in tabelas          # pré-existente intacta
-    assert "focus_config" in tabelas      # migrations anteriores intactas
+    assert "focus_config" in tabelas
 
     rodar("upgrade", "head")
-    assert {"coordinator_run", "coordinator_proposal"} <= _tabelas(db_path)
+    assert {"coordinator_run", "coordinator_proposal",
+            "coordinator_config"} <= _tabelas(db_path)
 
 
 def test_colunas_e_defaults_da_proposta(alembic_env):
@@ -118,3 +127,50 @@ def test_colunas_e_defaults_da_proposta(alembic_env):
             "ix_coordinator_proposal_estado",
             "ix_coordinator_proposal_dedup_key"} <= indices
     assert fk and fk[0][2] == "coordinator_run"  # FK run_id → coordinator_run
+
+
+def test_0024_coordinator_config_schema_e_defaults(alembic_env):
+    """§10.4 — coordinator_config: singleton aditivo, defaults seguros.
+
+    Upgrade cria a tabela (vazia: linha singleton é lazy); downgrade remove
+    apenas ela; re-upgrade recria. Nenhum backfill de dados.
+    """
+    rodar, db_path = alembic_env
+    rodar("upgrade", "0023_coordinator")     # estado pré-etapa-2
+    assert "coordinator_config" not in _tabelas(db_path)
+
+    rodar("upgrade", "head")
+    con = sqlite3.connect(db_path)
+    try:
+        cols = {
+            linha[1]: linha for linha in con.execute(
+                "PRAGMA table_info(coordinator_config)"
+            ).fetchall()
+        }
+        linhas = con.execute(
+            "SELECT COUNT(*) FROM coordinator_config"
+        ).fetchone()[0]
+        indices = {
+            linha[1] for linha in con.execute(
+                "PRAGMA index_list(coordinator_config)"
+            ).fetchall()
+        }
+    finally:
+        con.close()
+
+    assert {"id", "pausada", "pausada_em", "pausada_por", "motivo",
+            "atualizado_em"} <= set(cols)
+    assert cols["pausada"][3] == 1               # NOT NULL
+    assert cols["pausada"][4] == "0"             # server_default false
+    assert cols["atualizado_em"][3] == 1         # NOT NULL
+    assert linhas == 0                           # sem backfill: linha é lazy
+    # UNIQUE(id) vira autoindex no SQLite (índice único presente)
+    assert any(nome.startswith("sqlite_autoindex_coordinator_config")
+               for nome in indices)
+
+    # downgrade remove só a tabela nova; re-upgrade recria
+    rodar("downgrade", "-1")
+    assert "coordinator_config" not in _tabelas(db_path)
+    assert "coordinator_proposal" in _tabelas(db_path)   # 0023 intacta
+    rodar("upgrade", "head")
+    assert "coordinator_config" in _tabelas(db_path)

@@ -1,7 +1,7 @@
 # ADR-011 — Coordenador de estudos (agente semi-autônomo com caixa de entrada)
 
 **Data:** 08/12/2026  
-**Status:** **Aprovado em 12/12/2026 pelo usuário — autoriza a Fase 1** (detectores, tick em dry-run, persistência `coordinator_*`, caixa de entrada GUI/CLI). As etapas seguintes (ações nível 1+, LLM, Telegram bidirecional) exigem aprovação própria.  
+**Status:** **Aprovado em 12/12/2026 pelo usuário — autoriza a Fase 1** (detectores, tick em dry-run, persistência `coordinator_*`, caixa de entrada GUI/CLI). **Em 12/12/2026 o usuário autorizou explicitamente todas as etapas restantes deste ADR (2 a 6)**, a serem implementadas em ordem, uma etapa por commit, respeitando os critérios de avanço da §9. A etapa 1 foi concluída no commit `dcc31bd`.  
 **Autor:** Agente, a pedido do usuário; revisão arquitetural posterior.  
 **Relaciona-se com:** ADR-001 (orquestração), ADR-009 (memória de aprendizagem — confirmado em `docs/decisions/ADR-009-memoria-de-aprendizagem-sem-tabelas-novas.md`), ADR-010 (ciclo de estudos adaptativo), ADR-005 (GUI/execução pela CLI), GEMINI.md (regras de autonomia, proveniência, segurança e congelamento).
 
@@ -278,4 +278,4 @@ Mitigações: dry-run, orçamento de notificações, evidências com proveniênc
 
 A proposta não suspende nem altera o congelamento de funcionalidades definido nos documentos normativos. Antes de iniciar, verificar a data e as exceções vigentes no `GEMINI.md` e ADRs relacionados. A aprovação deste documento, se concedida, deve ser explícita; a implementação de cada etapa também respeitará o processo de autorização e validação do projeto.
 
-**Estado atual deste ADR:** **aprovado em 12/12/2026 para a Fase 1** (detectores, tick em dry-run, persistência e caixa de entrada). Nenhuma ação de nível 1/2/3 é autorizada por este documento — cada etapa posterior depende de aprovação explícita.
+**Estado atual deste ADR:** **aprovado em 12/12/2026 para a Fase 1** (detectores, tick em dry-run, persistência e caixa de entrada) — concluída no commit `dcc31bd`. **Em 12/12/2026 o usuário autorizou as etapas 2 a 6 deste ADR**, implementadas em ordem, uma etapa por commit, sem antecipar etapas por conveniência (§9).

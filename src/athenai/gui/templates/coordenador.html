@@ -7,8 +7,8 @@
     <div>
         <h1 class="titulo">Coordenador de estudos</h1>
         <p class="subtitulo">
-            Observa os módulos, detecta pendências e propõe ações — nada é
-            executado sem aprovação (ADR-011, etapa 1).
+            Observa os módulos, detecta pendências e propõe ações — executa
+            sozinho apenas rotinas seguras de nível 1 (ADR-011, etapa 2).
         </p>
     </div>
 </div>
@@ -25,6 +25,15 @@
 </div>
 {% endif %}
 
+{% if dados and dados.saude and dados.saude.pausa and dados.saude.pausa.pausada %}
+<div class="alert alert-warning revelar" role="alert">
+    <i class="bi bi-pause-circle"></i>
+    <strong>Coordenador pausado</strong> — nenhuma ação autônoma será
+    executada até você retomar.
+    {% if dados.saude.pausa.motivo %}Motivo: {{ dados.saude.pausa.motivo }}.{% endif %}
+</div>
+{% endif %}
+
 <section class="panel mb-4 revelar">
     <h2 class="panel-titulo"><i class="bi bi-heart-pulse"></i> Saúde</h2>
     {% if dados and dados.saude.ultima_execucao %}
@@ -37,6 +46,8 @@
         <span class="badge text-bg-success">ok</span>
         {% elif dados.saude.ultima_execucao.resultado == 'falhou' %}
         <span class="badge text-bg-danger">falhou</span>
+        {% elif dados.saude.ultima_execucao.resultado == 'pausada' %}
+        <span class="badge text-bg-warning">pausada</span>
         {% else %}
         <span class="badge text-bg-secondary">{{ dados.saude.ultima_execucao.resultado }}</span>
         {% endif %}
@@ -44,7 +55,9 @@
         {% if dados.saude.ultima_execucao.resumo %}
         · novas {{ dados.saude.ultima_execucao.resumo.propostas_novas }},
         reavaliadas {{ dados.saude.ultima_execucao.resumo.atualizadas }},
-        obsoletas {{ dados.saude.ultima_execucao.resumo.obsoletas }}
+        obsoletas {{ dados.saude.ultima_execucao.resumo.obsoletas }},
+        expiradas {{ dados.saude.ultima_execucao.resumo.expiradas }},
+        executadas (nível 1) {{ dados.saude.ultima_execucao.resumo.executadas }}
         {% endif %}
     </p>
     {% if dados.saude.ultima_execucao.erro %}
@@ -77,9 +90,25 @@
             <i class="bi bi-eye"></i> Simular sem gravar (dry-run)
         </button>
     </form>
+    {% if dados and dados.saude and dados.saude.pausa and dados.saude.pausa.pausada %}
+    <form method="post" action="/coordenador/retomar" style="display:inline">
+        <button type="submit" class="btn btn-success">
+            <i class="bi bi-play-circle"></i> Retomar coordenador
+        </button>
+    </form>
+    {% else %}
+    <form method="post" action="/coordenador/pausar" style="display:inline">
+        <button type="submit" class="btn btn-outline-warning">
+            <i class="bi bi-pause-circle"></i> Pausar coordenador
+        </button>
+    </form>
+    {% endif %}
     <p class="form-text" style="margin-top:var(--s-2)">
-        "Rodar agora" grava as propostas na caixa abaixo. O dry-run mostra o
-        que seria proposto sem alterar nada (ADR-011 §6).
+        "Rodar agora" grava as propostas na caixa abaixo e executa apenas as
+        ações de <strong>nível 1</strong> (rotinas seguras, idempotentes e
+        auditadas — ADR-011 §3.4). Perguntas e níveis 2/3 aguardam sua
+        decisão. A pausa suspende toda ação autônoma (§10.4); o dry-run
+        mostra o que seria proposto sem alterar nada (§6).
     </p>
 </section>
 
@@ -128,8 +157,12 @@
                   </ul>
               </span>
               <span>
-                  <strong>Ação proposta:</strong> <code>{{ p.acao.tipo }}</code>
-                  — <em>não executada</em> (etapa 1; executar exige etapa aprovada)
+                  <strong>Ação:</strong> <code>{{ p.acao.tipo }}</code>
+                  {% if p.estado == 'aplicada' and p.nivel == '1' %}
+                  — executada automaticamente (nível 1, auditada com evidências)
+                  {% else %}
+                  — <em>não executada</em> (aguarda decisão do usuário)
+                  {% endif %}
               </span>
               <span class="form-text">fingerprint {{ p.fingerprint[:12] }}…</span>
           </span>

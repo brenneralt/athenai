@@ -1,13 +1,19 @@
-"""Coordenador de estudos (ADR-011, etapa 1) — cenários de aceitação.
+"""Coordenador de estudos (ADR-011, etapas 1 e 2) — cenários de aceitação.
 
 Cenários cobertos por este arquivo (§10 do ADR-011):
 
   1.  Tick sem pendências termina corretamente e registra a execução
-  2.  Dois ticks consecutivos não duplicam propostas
+  2.  Dois ticks consecutivos não duplicam propostas nem repetem efeitos
   3.  Dry-run não altera plano, perfil, revisões nem registros de domínio
+  4.  Pausa global: tick registra "pausada" e não executa nada; dry-run
+      continua disponível (etapa 2)
+  5.  Ações nível 1 são executadas no tick e auditadas com evidências e
+      fingerprint (etapa 2)
   8.  Proposta com evidências obsoletas é reavaliada (fingerprint novo) ou
       marcada como obsoleta — nunca executada silenciosamente
   12. Sem LLM e sem rede, detectores e tick continuam funcionando
+  14. Falha em uma ação vira estado "falhou" honesto e não derruba o tick
+      (etapa 2)
   16. CLI expõe JSON que a GUI consome (mesmos serviços, sem regra duplicada)
 
 Testes de migration (cenário 17) ficam em
@@ -210,6 +216,10 @@ def test_tick_sem_pendencias_registra_execucao(db):
         "propostas_novas": 0,
         "atualizadas": 0,
         "obsoletas": 0,
+        "expiradas": 0,
+        "suprimidas": 0,
+        "executadas": 0,
+        "falharam": 0,
         "pendentes": 0,
     }
     # auditoria do tick (§3.2, item 7)
@@ -221,19 +231,29 @@ def test_tick_sem_pendencias_registra_execucao(db):
 
 
 def test_dois_ticks_nao_duplicam_propostas(db):
-    """§10.2 — deduplicação por chave: segundo tick não cria nada novo."""
+    """§10.2 — deduplicação por chave: segundo tick não cria nada novo.
+
+    Ações nível 1 são executadas no primeiro tick e o efeito não se
+    repete: a proposta ``aplicada`` dentro da janela suprime a recriação.
+    O edital é criado 1 min antes do tick para sair da janela "desde a
+    última execução" do 2º tick (borda de 1 s de `_desde_ultima_execucao`
+    tornava a contagem dependente da velocidade da máquina).
+    """
     _card(db, vencida=True)
     _bloco(db)
-    _edital_novo(db)
+    _edital_novo(db, criado_em=AGORA - timedelta(minutes=1))
 
     primeira = executar_tick(db, gatilho="cli")
     assert primeira.resultado == "ok"
     assert len(primeira.propostas_novas) >= 3  # revisão + bloco + edital
+    assert primeira.executadas >= 2            # nível 1: revisão + edital
     total = _conta(db, CoordinatorProposal)
 
     segunda = executar_tick(db, gatilho="cli")
     assert segunda.resultado == "ok"
-    assert segunda.propostas_novas == []
+    assert segunda.propostas_novas == []       # nada recriado
+    assert segunda.suprimidas == 1             # revisão re-sugerida e suprimida
+    assert segunda.executadas == 0             # efeito não se repete
     assert _conta(db, CoordinatorProposal) == total  # nada duplicado
     assert _conta(db, CoordinatorRun) == 2           # mas as duas execuções contam
 
@@ -258,38 +278,68 @@ def test_dry_run_nao_grava_nada(db):
 
 
 def test_evidencias_mudam_reavalia_proposta_pendente(db):
-    """§10.8a — evidências novas atualizam a pendente (fingerprint muda)."""
-    _card(db, vencida=True, escopo_id=1)
-    primeira = executar_tick(db, gatilho="cli")
-    chave = next(p for p in primeira.propostas_novas if p.tipo == "revisao_vencida")
-    fp_original = chave.fingerprint
+    """§10.8a — evidências novas atualizam a pendente (fingerprint muda).
 
-    _card(db, vencida=True, escopo_id=2)  # segunda revisão vencida
-    executar_tick(db, gatilho="cli")
-
-    proposta = db.scalar(
-        select(CoordinatorProposal).where(
-            CoordinatorProposal.dedup_key == "revisao_vencida"
+    Usa uma proposta "pergunta" (lacuna_perfil), que nunca é executada e
+    portanto permanece ``pendente`` — alvo legítimo da reavaliação.
+    """
+    sessao = InterviewSession(estado="em_andamento")
+    db.add(sessao)
+    db.flush()
+    db.add(
+        InterviewAnswer(
+            sessao_id=sessao.id,
+            bloco="B",
+            pergunta_id="B3",
+            pergunta_texto="Quando é a prova?",
+            resposta=None,
+            estado="pulada",
+            data=AGORA,
         )
     )
-    assert proposta.estado == "pendente"          # não duplica
-    assert proposta.fingerprint != fp_original    # reavaliada
-    assert proposta.evidencias[0]["amostra"] == 2
+    db.commit()
 
+    primeira = executar_tick(db, gatilho="cli")
+    chave = next(p for p in primeira.propostas_novas if p.tipo == "lacuna_perfil")
+    fp_original = chave.fingerprint
 
-def test_situacao_sumiu_vira_obsoleta(db):
-    """§10.8b — pendente cuja situação acabou é marcada obsoleta, sem execução."""
-    card = _card(db, vencida=True)
-    res = executar_tick(db, gatilho="cli")
-    assert any(p.tipo == "revisao_vencida" for p in res.propostas_novas)
-
-    card.proxima_revisao = HOJE + timedelta(days=10)  # revisão em dia
+    db.add(
+        InterviewAnswer(
+            sessao_id=sessao.id,
+            bloco="B",
+            pergunta_id="B4",
+            pergunta_texto="Como prefere revisar?",
+            resposta=None,
+            estado="pulada",
+            data=AGORA,
+        )
+    )
     db.commit()
     executar_tick(db, gatilho="cli")
 
     proposta = db.scalar(
         select(CoordinatorProposal).where(
-            CoordinatorProposal.dedup_key == "revisao_vencida"
+            CoordinatorProposal.tipo == "lacuna_perfil"
+        )
+    )
+    assert proposta.estado == "pendente"          # não duplica
+    assert proposta.fingerprint != fp_original    # reavaliada
+    assert proposta.evidencias[0]["resumo"].count("B") == 2  # B3 e B4
+
+
+def test_situacao_sumiu_vira_obsoleta(db):
+    """§10.8b — pendente cuja situação acabou é marcada obsoleta, sem execução."""
+    bloco = _bloco(db)                            # bloco adiado → pergunta
+    res = executar_tick(db, gatilho="cli")
+    assert any(p.tipo == "bloco_adiado" for p in res.propostas_novas)
+
+    bloco.estado = "concluido"                    # situação resolvida
+    db.commit()
+    executar_tick(db, gatilho="cli")
+
+    proposta = db.scalar(
+        select(CoordinatorProposal).where(
+            CoordinatorProposal.tipo == "bloco_adiado"
         )
     )
     assert proposta.estado == "obsoleta"
@@ -333,6 +383,348 @@ def test_trava_impede_execucao_concorrente(db):
         mod_tick._TRAVA.release()
     # liberada, o tick volta a funcionar
     assert executar_tick(db, gatilho="cli").resultado == "ok"
+
+
+# ============================================== etapa 2: pausa + executor
+
+
+def test_pausa_global_tick_nada_executa(db):
+    """§10.4 — pausa ativa: run 'pausada', sem propostas nem ações."""
+    from athenai.coordenador import pausa
+    from athenai.core.models import AuditLog
+
+    _card(db, vencida=True)
+    pausa.pausar(db, motivo="prova próxima")
+    db.commit()
+
+    res = executar_tick(db, gatilho="cli")
+    assert res.resultado == "pausada"
+    assert res.propostas_novas == []
+    assert res.executadas == 0
+    assert res.run_id is not None
+
+    run = db.get(CoordinatorRun, res.run_id)
+    assert run.resultado == "pausada"
+    assert run.terminado_em is not None
+    assert run.resumo == {"pausada": True, "propostas_novas": 0}
+    assert _conta(db, CoordinatorProposal) == 0        # nada detectado/criado
+
+    auditorias = db.scalars(
+        select(AuditLog).where(AuditLog.acao == "coordenador_tick")
+    ).all()
+    assert len(auditorias) == 1
+    assert auditorias[0].resultado == {"pausada": True}
+
+
+def test_dry_run_funciona_mesmo_com_pausa_ativa(db):
+    """§10.4/§6 — dry-run é somente leitura e ignora a pausa."""
+    from athenai.coordenador import pausa
+
+    _card(db, vencida=True)
+    pausa.pausar(db)
+    db.commit()
+
+    res = executar_tick(db, gatilho="cli", dry_run=True)
+    assert res.resultado == "dry_run"
+    assert any(p.tipo == "revisao_vencida" for p in res.propostas_novas)
+    assert _conta(db, CoordinatorRun) == 0             # nem registro de pausada
+    assert _conta(db, CoordinatorProposal) == 0
+
+
+def test_pausar_e_retomar_sao_idempotentes_e_auditam(db):
+    """§10.4 — pausar/retomar persistentes, idempotentes e auditados."""
+    from athenai.coordenador import pausa
+    from athenai.core.models import AuditLog
+
+    cfg = pausa.pausar(db, motivo="férias")
+    db.commit()
+    assert cfg.pausada is True
+    assert cfg.pausada_em is not None
+    assert cfg.pausada_por == "usuario"
+    assert cfg.motivo == "férias"
+    em_original = cfg.pausada_em
+
+    # idempotente: segunda pausa não zera o momento nem duplica efeito
+    cfg2 = pausa.pausar(db, motivo="férias")
+    db.commit()
+    assert cfg2.pausada_em == em_original
+
+    auditorias = db.scalars(
+        select(AuditLog).where(AuditLog.acao == "coordenador_pausar")
+    ).all()
+    assert len(auditorias) == 2
+    assert auditorias[0].entrada["ja_pausada"] is False
+    assert auditorias[1].entrada["ja_pausada"] is True
+
+    # retomar limpa o estado e audita
+    cfg3 = pausa.retomar(db)
+    db.commit()
+    assert cfg3.pausada is False
+    assert cfg3.pausada_em is None
+    assert cfg3.pausada_por is None
+    assert cfg3.motivo is None
+
+    retomadas = db.scalars(
+        select(AuditLog).where(AuditLog.acao == "coordenador_retomar")
+    ).all()
+    assert len(retomadas) == 1
+    assert retomadas[0].ator == "usuario"
+
+    # retomar de novo: idempotente, sem nova auditoria de estado mudado
+    pausa.retomar(db)
+    db.commit()
+    assert len(db.scalars(
+        select(AuditLog).where(AuditLog.acao == "coordenador_retomar")
+    ).all()) == 2
+
+
+def test_caixa_mostra_estado_da_pausa(db):
+    """Painel de saúde expõe a pausa (CLI e GUI leem o mesmo JSON)."""
+    from athenai.coordenador import pausa
+
+    caixa = caixa_de_entrada(db, estado="todos")
+    assert caixa["saude"]["pausa"] == {
+        "pausada": False, "pausada_em": None,
+        "pausada_por": None, "motivo": None,
+    }
+
+    pausa.pausar(db, motivo="foco total")
+    db.commit()
+    caixa = caixa_de_entrada(db, estado="todos")
+    pausa_dados = caixa["saude"]["pausa"]
+    assert pausa_dados["pausada"] is True
+    assert pausa_dados["motivo"] == "foco total"
+    assert pausa_dados["pausada_por"] == "usuario"
+    assert pausa_dados["pausada_em"] is not None
+
+
+def test_executor_nivel_1_aplica_e_audita(db):
+    """§10.5 — ação nível 1: estado 'aplicada' + audit com evidências."""
+    from athenai.core.models import AuditLog
+
+    _card(db, vencida=True)
+    res = executar_tick(db, gatilho="cli")
+    assert res.resultado == "ok"
+    assert res.executadas == 1
+    assert res.falharam == 0
+
+    proposta = db.scalar(
+        select(CoordinatorProposal).where(
+            CoordinatorProposal.tipo == "revisao_vencida"
+        )
+    )
+    assert proposta.estado == "aplicada"
+    assert proposta.decidido_em is not None
+
+    auditorias = db.scalars(
+        select(AuditLog).where(
+            AuditLog.acao == "coordenador_executar_nivel_1"
+        )
+    ).all()
+    assert len(auditorias) == 1
+    entrada = auditorias[0].entrada
+    assert entrada["proposta_id"] == proposta.id
+    assert entrada["fingerprint"] == proposta.fingerprint
+    assert entrada["evidencias"] == proposta.evidencias
+    assert auditorias[0].resultado["ok"] is True
+    assert auditorias[0].resultado["estado"] == "aplicada"
+    assert auditorias[0].ator == "sistema"
+
+
+def test_perguntas_e_niveis_2_3_nunca_sao_executados(db):
+    """§3.4 — só nível 1 com ação na allowlist executa; perguntas ficam."""
+    from athenai.coordenador.execucao import ACOES_NIVEL_1
+
+    _bloco(db)                            # bloco_adiado → pergunta
+    res = executar_tick(db, gatilho="cli")
+    assert res.resultado == "ok"
+    assert res.executadas == 0
+
+    proposta = db.scalar(
+        select(CoordinatorProposal).where(CoordinatorProposal.tipo == "bloco_adiado")
+    )
+    assert proposta.estado == "pendente"  # aguarda decisão, não executada
+    assert proposta.acao["tipo"] not in ACOES_NIVEL_1
+
+
+def test_executor_acao_fora_da_allowlist_falha(db):
+    """§10.14 — ação desconhecida nunca executa: estado 'falhou' honesto."""
+    from athenai.coordenador.execucao import executar_proposta
+
+    run = CoordinatorRun(gatilho="teste")
+    db.add(run)
+    db.flush()
+    proposta = CoordinatorProposal(
+        run=run,
+        tipo="revisao_vencida",
+        nivel="1",
+        estado="pendente",
+        titulo="t",
+        justificativa="j",
+        evidencias=[{"origem": "x", "data": "2026-12-12",
+                     "resumo": "r", "confianca": "alta"}],
+        acao={"tipo": "executar_shell", "params": {"cmd": "rm -rf /"}},
+        dedup_key="revisao_vencida",
+        fingerprint="0" * 32,
+    )
+    db.add(proposta)
+    db.commit()
+
+    saida = executar_proposta(db, proposta)
+    assert saida["ok"] is False
+    assert saida["estado"] == "falhou"
+    assert "allowlist" in saida["erro"]
+    db.refresh(proposta)
+    assert proposta.estado == "falhou"
+    assert proposta.decidido_em is not None
+
+
+def test_executor_situacao_sumiu_vira_obsoleta(db):
+    """§10.8 — revalidação leve: situação acabou → 'obsoleta', sem aplicar."""
+    from athenai.coordenador.execucao import executar_proposta
+
+    run = CoordinatorRun(gatilho="teste")
+    db.add(run)
+    db.flush()
+    proposta = CoordinatorProposal(
+        run=run,
+        tipo="revisao_vencida",
+        nivel="1",
+        estado="pendente",
+        titulo="t",
+        justificativa="j",
+        evidencias=[{"origem": "x", "data": "2026-12-12",
+                     "resumo": "r", "confianca": "alta"}],
+        acao={"tipo": "alertar_revisoes_vencidas", "params": {"cartoes": 3}},
+        dedup_key="revisao_vencida",
+        fingerprint="0" * 32,
+    )
+    db.add(proposta)
+    db.commit()
+
+    saida = executar_proposta(db, proposta)   # sem cartões vencidos no banco
+    assert saida["ok"] is False
+    assert saida["estado"] == "obsoleta"
+    db.refresh(proposta)
+    assert proposta.estado == "obsoleta"
+
+
+def test_falha_por_proposta_nao_derruba_o_tick(db, monkeypatch):
+    """§10.14 — erro em UMA ação: 'falhou' honesta; tick segue e termina ok."""
+    from athenai.coordenador import execucao as mod_execucao
+    from athenai.core.models import AuditLog
+
+    def _explodir(db, params):
+        raise RuntimeError("revalidação explodiu com segredo xyz")
+
+    monkeypatch.setitem(
+        mod_execucao._REVALIDACOES, "alertar_revisoes_vencidas", _explodir
+    )
+
+    _card(db, vencida=True)
+    res = executar_tick(db, gatilho="cli")
+    assert res.resultado == "ok"              # tick não caiu
+    assert res.executadas == 0
+    assert res.falharam == 1
+
+    run = db.get(CoordinatorRun, res.run_id)
+    assert run.resultado == "ok"
+    assert run.resumo["falharam"] == 1
+    assert run.resumo["executadas"] == 0
+
+    proposta = db.scalar(
+        select(CoordinatorProposal).where(
+            CoordinatorProposal.tipo == "revisao_vencida"
+        )
+    )
+    assert proposta.estado == "falhou"
+    assert proposta.decidido_em is not None
+
+    auditorias = db.scalars(
+        select(AuditLog).where(
+            AuditLog.acao == "coordenador_executar_nivel_1"
+        )
+    ).all()
+    assert len(auditorias) == 1
+    assert auditorias[0].resultado["ok"] is False
+    assert auditorias[0].resultado["erro"].startswith("RuntimeError")
+
+
+def test_expiracao_marca_vencidas_e_permite_recriacao(db):
+    """§4 — pendente com validade vencida vira 'expirada'; situação viva é
+    recriada como nova pendente (chave liberada pela expiração)."""
+    run = CoordinatorRun(gatilho="antigo")
+    db.add(run)
+    db.flush()
+    antiga = CoordinatorProposal(
+        run=run,
+        tipo="bloco_adiado",
+        nivel="pergunta",
+        estado="pendente",
+        titulo="antiga",
+        justificativa="j",
+        evidencias=[{"origem": "x", "data": "2026-12-01",
+                     "resumo": "r", "confianca": "alta"}],
+        acao={"tipo": "perguntar_reagendamento", "params": {"bloco_id": 999}},
+        dedup_key="bloco_adiado:999",
+        fingerprint="0" * 32,
+        validade=AGORA - timedelta(days=1),   # vencida
+    )
+    db.add(antiga)
+    db.commit()
+
+    bloco = _bloco(db)                        # situação viva: bloco #novo adiado
+    res = executar_tick(db, gatilho="cli")
+
+    assert res.resultado == "ok"
+    assert res.expiradas == 1
+    db.refresh(antiga)
+    assert antiga.estado == "expirada"
+    assert antiga.decidido_em is not None
+
+    nova = db.scalar(
+        select(CoordinatorProposal).where(
+            CoordinatorProposal.dedup_key == f"bloco_adiado:{bloco.id}",
+            CoordinatorProposal.estado == "pendente",
+        )
+    )
+    assert nova is not None                   # situação viva foi recriada
+    assert nova.id != antiga.id
+
+
+def test_aplicada_recente_nao_e_marcada_obsoleta_nem_recriada(db):
+    """§10.2 — proposta aplicada não vira obsoleta quando a situação some
+    (o alerta já aconteceu) e a recriação dentro da janela é suprimida."""
+    _card(db, vencida=True)
+    executar_tick(db, gatilho="cli")          # cria e executa (aplicada)
+
+    card = db.scalar(select(SpacedRepetitionCard))
+    card.proxima_revisao = HOJE + timedelta(days=10)
+    db.commit()
+    res = executar_tick(db, gatilho="cli")    # situação sumiu
+
+    assert res.resultado == "ok"
+    assert res.suprimidas == 0                # detector nem sugere (sem cartão)
+    proposta = db.scalar(
+        select(CoordinatorProposal).where(
+            CoordinatorProposal.tipo == "revisao_vencida"
+        )
+    )
+    assert proposta.estado == "aplicada"      # permanece aplicada
+
+    # e se o cartão vencer de novo dentro da janela, não recria nem reexecuta
+    card.proxima_revisao = HOJE - timedelta(days=2)
+    db.commit()
+    res2 = executar_tick(db, gatilho="cli")
+    assert res2.propostas_novas == []
+    assert res2.suprimidas == 1
+    assert res2.executadas == 0
+    total_revisao = db.scalar(
+        select(func.count()).select_from(CoordinatorProposal).where(
+            CoordinatorProposal.tipo == "revisao_vencida"
+        )
+    )
+    assert total_revisao == 1                  # nunca duplicado
 
 
 def test_sem_rede_e_sem_llm(db, monkeypatch):
@@ -563,6 +955,7 @@ def test_cli_rodar_persiste_e_reporta(tmp_path):
     with Sessao() as db:
         _limpo(db)
         _card(db, vencida=True)
+        _bloco(db)                            # pergunta: nunca é executada
 
     saidas: list[str] = []
     args = argparse.Namespace(subcomando="rodar", dry_run=False, json=True)
@@ -583,5 +976,74 @@ def test_cli_rodar_persiste_e_reporta(tmp_path):
     assert executar_coordenador(args_texto, escrever=saidas.append, Sessao=Sessao) == 0
     texto = "\n".join(saidas)
     assert "#1 [" in texto
-    assert "NÃO executada" in texto
+    assert "executada automaticamente" in texto   # revisão (nível 1)
+    assert "NÃO executada" in texto               # bloco adiado (pergunta)
+    engine.dispose()
+
+
+def test_cli_pausar_e_retomar_json(tmp_path):
+    """§10.16 — pausar/retomar via CLI com JSON que a GUI consome."""
+    engine = make_engine(tmp_path / "cli3.db")
+    Base.metadata.create_all(engine)
+    Sessao = make_session_factory(engine)
+
+    saidas: list[str] = []
+    args = argparse.Namespace(subcomando="pausar", motivo="prova", json=True)
+    assert executar_coordenador(args, escrever=saidas.append, Sessao=Sessao) == 0
+    pausa_dados = json.loads(saidas[0])
+    assert pausa_dados["pausada"] is True
+    assert pausa_dados["motivo"] == "prova"
+    assert pausa_dados["pausada_por"] == "usuario"
+
+    # tick via CLI respeita a pausa
+    saidas.clear()
+    args_tick = argparse.Namespace(subcomando="rodar", dry_run=False, json=True)
+    assert executar_coordenador(args_tick, escrever=saidas.append, Sessao=Sessao) == 0
+    payload = json.loads(saidas[0])
+    assert payload["resultado"] == "pausada"
+
+    # modo texto também reporta a pausa
+    saidas.clear()
+    args_tick_txt = argparse.Namespace(subcomando="rodar", dry_run=False, json=False)
+    assert executar_coordenador(
+        args_tick_txt, escrever=saidas.append, Sessao=Sessao
+    ) == 0
+    assert "pausado" in "\n".join(saidas)
+
+    # retomar volta ao normal
+    saidas.clear()
+    args_ret = argparse.Namespace(subcomando="retomar", json=True)
+    assert executar_coordenador(args_ret, escrever=saidas.append, Sessao=Sessao) == 0
+    dados = json.loads(saidas[0])
+    assert dados["pausada"] is False
+
+    with Sessao() as db:
+        assert _conta(db, CoordinatorRun) == 2   # os dois ticks pausados
+        assert _conta(db, CoordinatorProposal) == 0
+        runs = db.scalars(select(CoordinatorRun)).all()
+        assert all(r.resultado == "pausada" for r in runs)
+    engine.dispose()
+
+
+def test_cli_pausar_modo_texto_e_caixa_pausada(tmp_path):
+    """§10.16 — modo texto do pausar e badge do PAUSADO na caixa."""
+    engine = make_engine(tmp_path / "cli4.db")
+    Base.metadata.create_all(engine)
+    Sessao = make_session_factory(engine)
+
+    saidas: list[str] = []
+    args = argparse.Namespace(subcomando="pausar", motivo="foco total", json=False)
+    assert executar_coordenador(args, escrever=saidas.append, Sessao=Sessao) == 0
+    texto = "\n".join(saidas)
+    assert "pausado" in texto
+    assert "foco total" in texto
+    assert "retomar" in texto
+
+    saidas.clear()
+    args_caixa = argparse.Namespace(subcomando="caixa", estado="pendente", json=False)
+    assert executar_coordenador(args_caixa, escrever=saidas.append, Sessao=Sessao) == 0
+    texto = "\n".join(saidas)
+    assert "⏸ PAUSADO" in texto
+    assert "desde" in texto
+    assert "foco total" in texto
     engine.dispose()

@@ -2079,6 +2079,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     c_caixa.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    c_pausar = sub_coord.add_parser("pausar", help="pausar ações autônomas do Coordenador (ADR-011 §10.4)")
+    c_pausar.add_argument("--motivo", default=None, help="motivo opcional, exibido no painel")
+    c_pausar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_retomar = sub_coord.add_parser("retomar", help="retomar o Coordenador após pausa")
+    c_retomar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     args = parser.parse_args(argv)
 
     if args.comando == "gui":

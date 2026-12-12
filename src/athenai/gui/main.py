@@ -2363,6 +2363,7 @@ def _coordenador_dados() -> dict[str, Any]:
         "erro": _texto(result) or "não foi possível ler a caixa de entrada",
     }
 
+
 def _coordenador_acao(request: Request, args: list[str]) -> HTMLResponse:
     """Executa um tick e re-renderiza a página com o resultado honesto."""
     result = run_cli(args, timeout=60)
@@ -2394,6 +2395,16 @@ async def coordenador_rodar(request: Request):
 @app.post("/coordenador/rodar/dry-run")
 async def coordenador_rodar_dry_run(request: Request):
     return _coordenador_acao(request, ["coordenador", "rodar", "--dry-run"])
+
+
+@app.post("/coordenador/pausar")
+async def coordenador_pausar(request: Request):
+    return _coordenador_acao(request, ["coordenador", "pausar"])
+
+
+@app.post("/coordenador/retomar")
+async def coordenador_retomar(request: Request):
+    return _coordenador_acao(request, ["coordenador", "retomar"])
 
 
 if __name__ == "__main__":

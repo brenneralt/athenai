@@ -1,24 +1,27 @@
 """Persistência do Coordenador (ADR-011, seção 4 — hipótese aprovada).
 
-Duas tabelas apenas:
+Três tabelas:
 
 - ``coordinator_run``: uma linha por tick (gatilho, início/fim, resultado,
   resumo e erro sanitizado).
 - ``coordinator_proposal``: propostas tipadas com evidências, ação,
   reversibilidade, chave de deduplicação, fingerprint do estado que a
   fundamenta e prazo de validade.
+- ``coordinator_config``: configuração global (singleton) — hoje só a
+  pausa global (ADR-011 §3.2 item 2 e §10.4), etapa 2.
 
 Estados possíveis de proposta (ADR-011 §4): ``pendente``, ``aplicada``,
 ``aprovada``, ``recusada``, ``desfeita``, ``expirada``, ``adiada``,
-``falhou``, ``obsoleta``. A etapa 1 só produz ``pendente`` e
-``obsoleta`` — executar exige etapa posterior aprovada.
+``falhou``, ``obsoleta``. A etapa 1 produzia ``pendente`` e ``obsoleta``;
+a etapa 2 acrescenta ``aplicada`` (executor nível 1), ``expirada``
+(validade vencida) e ``falhou`` (falha honesta de ação — §10.14).
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from athenai.core.database import Base
@@ -46,6 +49,11 @@ ESTADOS_PROPOSTA = (
 # com a mesma chave de deduplicação e é o alvo da reavaliação/obsolescência.
 ESTADOS_ATIVOS = ("pendente", "aprovada", "adiada")
 
+#: Janela de deduplicação avançada (etapa 2): uma proposta ``aplicada``
+#: com a mesma ``dedup_key`` dentro desta janela suprime a recriação —
+#: dois ticks consecutivos não repetem o efeito do alerta (§10.2).
+JANELA_REAPLICACAO_HORAS = 24
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -68,9 +76,11 @@ class CoordinatorRun(Base):
         DateTime(timezone=True), nullable=True
     )
 
-    #: "em_andamento" → "ok" | "falhou" (nunca indica sucesso sem evidência)
+    #: "em_andamento" → "ok" | "falhou" | "pausada" (nunca sucesso sem
+    #: evidência; "pausada" = pausa global ativa, §10.4)
     resultado: Mapped[str] = mapped_column(String(20), default="em_andamento")
-    #: {"propostas_novas": n, "atualizadas": n, "obsoletas": n, "pendentes": n}
+    #: {"propostas_novas", "atualizadas", "obsoletas", "expiradas",
+    #:  "suprimidas", "executadas", "falharam", "pendentes"} ou {"pausada"}
     resumo: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     #: erro sanitizado (tipo + mensagem truncada; nunca segredos)
     erro: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -124,3 +134,36 @@ class CoordinatorProposal(Base):
     )
 
     run: Mapped[CoordinatorRun] = relationship(back_populates="propostas")
+
+
+class CoordinatorConfig(Base):
+    """Configuração global do Coordenador (singleton) — ADR-011 §3.2/§10.4.
+
+    Hoje guarda apenas a **pausa global**: com ``pausada=True`` o tick
+    registra uma execução ``pausada`` e encerra sem ações (nenhuma ação
+    autônoma é executada). Persistente, visível na CLI e na GUI e
+    respeitada antes de cada ação (§6).
+    """
+
+    __tablename__ = "coordinator_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    # Apenas uma linha permitida (id=1), como em focus_config.
+    __table_args__ = (UniqueConstraint("id", name="uq_coordinator_config_singleton"),)
+
+    #: pausa global ativa — impede ações autônomas do tick
+    pausada: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    pausada_em: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: quem pausou ("usuario") — o produto nunca pausa sozinho na etapa 2
+    pausada_por: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    #: motivo declarado no momento da pausa (opcional, exibido no painel)
+    motivo: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    def __repr__(self) -> str:
+        return f"<CoordinatorConfig(pausada={self.pausada})>"

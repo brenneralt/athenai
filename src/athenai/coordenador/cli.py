@@ -1,8 +1,10 @@
-"""CLI do Coordenador (ADR-011 §5.2) — etapa 1: `rodar` e `caixa`.
+"""CLI do Coordenador (ADR-011 §5.2) — etapa 2: `rodar`, `caixa`, `pausar`
+e `retomar`.
 
-GUI e CLI chamam os mesmos serviços (`tick.executar_tick` e
-`tick.caixa_de_entrada`); nenhuma regra é duplicada aqui. Sempre que
-possível a saída tem `--json` para a GUI consumir sem parse de texto.
+GUI e CLI chamam os mesmos serviços (`tick.executar_tick`,
+`tick.caixa_de_entrada` e `pausa.pausar/retomar`); nenhuma regra é
+duplicada aqui. Sempre que possível a saída tem `--json` para a GUI
+consumir sem parse de texto.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
+from athenai.coordenador import pausa
 from athenai.coordenador.tick import (
     ErroCoordenador,
     caixa_de_entrada,
@@ -48,6 +51,10 @@ def executar_coordenador(
             return _rodar(args, escrever, Sessao)
         if args.subcomando == "caixa":
             return _caixa(args, escrever, Sessao)
+        if args.subcomando == "pausar":
+            return _pausar(args, escrever, Sessao)
+        if args.subcomando == "retomar":
+            return _retomar(args, escrever, Sessao)
     except SQLAlchemyError as exc:
         # mensagem limpa (nunca traceback): a GUI exibe o stdout na banner
         causa = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
@@ -84,6 +91,10 @@ def _rodar(args, escrever, Sessao) -> int:
         "propostas_novas": len(resultado.propostas_novas),
         "atualizadas": resultado.atualizadas,
         "obsoletas": resultado.obsoletas,
+        "expiradas": resultado.expiradas,
+        "suprimidas": resultado.suprimidas,
+        "executadas": resultado.executadas,
+        "falharam": resultado.falharam,
         "pendentes": resultado.pendentes,
         "erro": resultado.erro,
         "propostas": [
@@ -107,6 +118,13 @@ def _rodar(args, escrever, Sessao) -> int:
         escrever(f"✗ tick falhou: {resultado.erro}")
         return 1
 
+    if resultado.resultado == "pausada":
+        escrever(
+            "Coordenador pausado — nenhuma ação autônoma foi executada "
+            "(retome com `athenai coordenador retomar`)"
+        )
+        return 0
+
     if dry_run:
         escrever(
             f"[dry-run] nada foi gravado — {len(resultado.propostas_novas)} "
@@ -119,10 +137,44 @@ def _rodar(args, escrever, Sessao) -> int:
             f"{len(resultado.propostas_novas)} proposta(s) nova(s), "
             f"{resultado.atualizadas} reavaliada(s), "
             f"{resultado.obsoletas} obsoleta(s), "
+            f"{resultado.expiradas} expirada(s), "
+            f"{resultado.suprimidas} suprimida(s), "
+            f"{resultado.executadas} ação(ões) nível 1 executada(s), "
+            f"{resultado.falharam} falhada(s), "
             f"{resultado.pendentes} pendente(s) no total"
         )
     for p in resultado.propostas_novas:
         escrever(f"  • [{_ROTULOS_NIVEL.get(p.nivel, p.nivel)}] {p.titulo}")
+    return 0
+
+
+def _pausar(args, escrever, Sessao) -> int:
+    """Ativa a pausa global (idempotente, auditada — ADR-011 §10.4)."""
+    motivo = (getattr(args, "motivo", None) or "").strip() or None
+    with Sessao() as db:
+        pausa.pausar(db, motivo=motivo)
+        dados = pausa.resumo_pausa(db)
+        db.commit()
+    if getattr(args, "json", False):
+        escrever(json.dumps(dados, ensure_ascii=False))
+        return 0
+    escrever("Coordenador pausado — ações autônomas ficam suspensas.")
+    if dados.get("motivo"):
+        escrever(f"  motivo: {dados['motivo']}")
+    escrever("  retome com `athenai coordenador retomar`.")
+    return 0
+
+
+def _retomar(args, escrever, Sessao) -> int:
+    """Desativa a pausa global (idempotente, auditada)."""
+    with Sessao() as db:
+        pausa.retomar(db)
+        dados = pausa.resumo_pausa(db)
+        db.commit()
+    if getattr(args, "json", False):
+        escrever(json.dumps(dados, ensure_ascii=False))
+        return 0
+    escrever("Coordenador retomado — o tick volta a executar ações nível 1.")
     return 0
 
 
@@ -138,6 +190,7 @@ def _caixa(args, escrever, Sessao) -> int:
 
     saude = dados["saude"]
     ultima = saude["ultima_execucao"]
+    pausa_dados = saude.get("pausa") or {}
     if ultima is None:
         escrever("Coordenador: nenhuma execução registrada ainda.")
         escrever("Rode `athenai coordenador rodar` para gerar as propostas.")
@@ -148,6 +201,13 @@ def _caixa(args, escrever, Sessao) -> int:
         )
         if ultima.get("erro"):
             escrever(f"  erro: {ultima['erro']}")
+    if pausa_dados.get("pausada"):
+        escrever("⏸ PAUSADO — nenhuma ação autônoma será executada.")
+        if pausa_dados.get("pausada_em"):
+            escrever(f"  desde {pausa_dados['pausada_em']}")
+        if pausa_dados.get("motivo"):
+            escrever(f"  motivo: {pausa_dados['motivo']}")
+        escrever("  retome com `athenai coordenador retomar`.")
     escrever(f"Pendentes: {saude['pendentes']}")
     if saude["erros_recentes"]:
         escrever("Erros recentes:")
@@ -170,5 +230,15 @@ def _caixa(args, escrever, Sessao) -> int:
                 f"  evidência: {ev['resumo']} — {ev['origem']}, "
                 f"{ev['data']}, confiança {ev['confianca']}{amostra}"
             )
-        escrever(f"  ação proposta: {p['acao'].get('tipo')} — NÃO executada (etapa 1)")
+        acao_tipo = p["acao"].get("tipo")
+        if p["estado"] == "aplicada" and p["nivel"] == "1":
+            escrever(
+                f"  ação: {acao_tipo} — executada automaticamente "
+                "(nível 1, auditada)"
+            )
+        else:
+            escrever(
+                f"  ação proposta: {acao_tipo} — NÃO executada "
+                "(aguarda decisão do usuário)"
+            )
     return 0
