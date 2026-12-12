@@ -96,10 +96,16 @@ def _cmd_perfil_criar(args, escrever: Callable[[str], None] = print) -> int:
             escrever("Erro: nome é obrigatório")
             return 2
 
-        # Verifica duplicata
-        existe = db.execute(select(FocusProfile).where(FocusProfile.nome == nome)).scalar_one_or_none()
-        if existe:
-            escrever(f"Erro: perfil '{nome}' já existe")
+        # Verifica duplicata ignorando caixa: "Estudo Profundo" e
+        # "Estudo profundo" são o mesmo perfil para o usuário (a UNIQUE do
+        # SQLite é case-sensitive e já deixou os dois coexistirem).
+        existentes = db.scalars(select(FocusProfile.nome)).all()
+        conflitante = next(
+            (n for n in existentes if n.strip().casefold() == nome.strip().casefold()),
+            None,
+        )
+        if conflitante is not None:
+            escrever(f"Erro: perfil '{conflitante}' já existe (nome igual só muda a caixa)")
             return 2
 
         descricao = args.descricao or ""
@@ -161,6 +167,7 @@ def _cmd_perfil_listar(args, escrever: Callable[[str], None] = print) -> int:
                         "nome": p.nome,
                         "descricao": p.descricao,
                         "dominios": len(p.dominios),
+                        "dominios_lista": p.dominios,
                         "processos": len(p.processos),
                         "chrome": p.bloquear_chrome,
                         "firefox": p.bloquear_firefox,
@@ -374,6 +381,8 @@ def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
             return 0
 
         escrever(f"Foco ativado: '{perfil.nome}' (sessão #{sessao.id})")
+        if perfil.dominios:
+            escrever(f"  Domínios bloqueados: {', '.join(perfil.dominios)}")
         if prevista_terminar:
             escrever(f"Duração: {args.duracao} min (até {prevista_terminar.strftime('%H:%M')})")
 
@@ -401,6 +410,14 @@ def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
                     escrever(f"  ✓ Navegadores: {', '.join(navs) if navs else 'nenhum'}")
             else:
                 escrever(f"  ✗ {camada.capitalize()}: {res.get('msg', res.get('erro', 'erro'))}")
+
+        # Policies de navegador só valem na próxima abertura do navegador:
+        # sem este aviso, o bloqueio "some" (hosts sozinho é furado pelo
+        # DNS-sobre-HTTPS — corrigido desligando o DoH nas policies, mas a
+        # policy também só carrega ao reiniciar).
+        nav = resultados.get("navegadores") or {}
+        if nav.get("precisa_reiniciar"):
+            escrever("  ⚠ Reinicie Chrome/Firefox para aplicar as políticas de bloqueio")
 
         if study_block_id:
             escrever(f"  Vinculado ao bloco de estudo #{study_block_id}")

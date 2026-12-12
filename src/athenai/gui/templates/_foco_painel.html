@@ -57,8 +57,9 @@
         <div>
             <label class="form-label" for="foco-perfil">Perfil</label>
             <select class="form-select" name="perfil" id="foco-perfil">
+                {% set padrao_id = foco.status.get('config', {}).get('perfil_padrao_id') if foco.status else None %}
                 {% for p in foco.perfis %}
-                <option value="{{ p.id }}">{{ p.nome }}{% if foco.status and foco.status.get('config', {}).get('perfil_padrao_id') == p.id %} (padrão){% endif %}</option>
+                <option value="{{ p.id }}"{% if padrao_id == p.id %} selected{% endif %}>{{ p.nome }}{% if padrao_id == p.id %} (padrão){% endif %}{% if p.dominios_lista %} — {{ p.dominios_lista | join(', ') }}{% endif %}</option>
                 {% endfor %}
             </select>
         </div>

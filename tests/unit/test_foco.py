@@ -384,6 +384,18 @@ def test_politica_chrome_urlblocklist():
     assert "*://www.youtube.com/*" in padroes
     assert politica["IncognitoModeAvailability"] == 1
     assert politica["ExtensionInstallBlocklist"] == ["*"]
+    # Secure DNS do Chrome (DoH) ignora /etc/hosts: sem desligar, o hosts
+    # não bloqueia nada no navegador (bug real: YouTube voltava no F5).
+    assert politica["DnsOverHttpsMode"] == "off"
+
+
+def test_politica_chrome_entrada_www_tambem_gera_dominio_pelado():
+    """Entrada já com www gerava só www.* — o pelado escapava (bug real)."""
+    for dominios in (["www.youtube.com"], ["https://www.youtube.com/"]):
+        bpb = BrowserPolicyBlocker(dominios=dominios, bloquear_firefox=False)
+        padroes = bpb._gerar_politica_chrome()["URLBlocklist"]
+        assert "*://youtube.com/*" in padroes, dominios
+        assert "*://www.youtube.com/*" in padroes, dominios
 
 
 def test_politica_firefox_websitefilter():
@@ -395,6 +407,9 @@ def test_politica_firefox_websitefilter():
     assert "youtube.com" in filtro["Block"]
     assert "www.youtube.com" in filtro["Block"]
     assert politica["policies"]["DisablePrivateBrowsing"] is True
+    # TRR/DoH do Firefox ignora /etc/hosts: sem desligar pela policy, o
+    # hosts bloqueia na 1ª tentativa e o site volta no F5 (bug real).
+    assert politica["policies"]["DNSOverHTTPS"] == {"Enabled": False, "Locked": True}
 
 
 # =============================================================================
@@ -885,6 +900,8 @@ def test_limpar_politica_firefox_preserva_politicas_alheias(tmp_path, monkeypatc
             "DisablePrivateBrowsing": True,
             "ExtensionSettings": {"*": {"blocked_install_message": "Bloqueado pelo AthenAI Focus"}},
             "BlockAboutConfig": True,
+            # Nosso desligamento do DoH (assinatura exata) tem que sair junto
+            "DNSOverHTTPS": {"Enabled": False, "Locked": True},
         }
     }
     arquivo = tmp_path / "policies.json"
@@ -897,7 +914,22 @@ def test_limpar_politica_firefox_preserva_politicas_alheias(tmp_path, monkeypatc
 
     assert limpo["policies"]["WebsiteFilter"]["Block"] == ["exemplo.com"]
     assert "ExtensionSettings" not in limpo["policies"]  # era só nossa entrada "*"
+    assert "DNSOverHTTPS" not in limpo["policies"]  # DoH religado ao desativar
+    assert "DisablePrivateBrowsing" not in limpo["policies"]  # nossa anti-bypass sai junto
     assert limpo["policies"]["BlockAboutConfig"] is True  # alheia, preservada
+
+    # DNSOverHTTPS de terceiros (Enabled True / provedor próprio) NÃO é nosso:
+    # a limpeza cirúrgica o preserva.
+    dados["policies"]["DNSOverHTTPS"] = {"Enabled": True, "ProviderURL": "https://dns.example.com"}
+    arquivo.write_text(_json.dumps(dados), encoding="utf-8")
+    limpo2 = bpb._limpar_politica_firefox()
+    assert limpo2["policies"]["DNSOverHTTPS"] == {"Enabled": True, "ProviderURL": "https://dns.example.com"}
+
+    # Entrada com www. na limpeza: as DUAS formas saem (o resíduo real na
+    # máquina era Block=["youtube.com"] órfão após expirar perfil www.*).
+    bpb_www = BrowserPolicyBlocker(dominios=["www.youtube.com"])
+    limpo3 = bpb_www._limpar_politica_firefox()
+    assert limpo3["policies"]["WebsiteFilter"]["Block"] == ["exemplo.com"]
 
 
 def test_daemon_aguarda_sessao_em_ativacao():
@@ -919,3 +951,159 @@ def test_daemon_aguarda_sessao_em_ativacao():
     )
     assert daemon._sessao_criada_recentemente(recente) is True
     assert daemon._sessao_criada_recentemente(antiga) is False
+
+
+# =============================================================================
+# 9. Correção do "foco não bloqueia no navegador" (12/12/2026)
+#    DoH furando o hosts, Chrome só-www, perfil padrão não pré-selecionado
+# =============================================================================
+
+
+def test_politica_chrome_antiga_sem_doh_ainda_e_reconhecida_como_nossa(tmp_path):
+    """Policy gravada pela versão anterior (sem DnsOverHttpsMode) continua
+    sendo reconhecida como nossa — senão viraria 'backup' e o bloqueio
+    voltaria ao desativar."""
+    import json as _json
+
+    antiga = {
+        "URLBlocklist": ["*://www.youtube.com/*"],
+        "IncognitoModeAvailability": 1,
+        "ExtensionInstallBlocklist": ["*"],
+    }
+    arquivo = tmp_path / "chrome-antiga.json"
+    arquivo.write_text(_json.dumps(antiga), encoding="utf-8")
+    bpb = BrowserPolicyBlocker(dominios=["youtube.com"], bloquear_firefox=False)
+    assert bpb._parece_politica_athenai(arquivo, "chrome") is True
+
+
+def test_scripts_remover_limpa_legado_do_firefox(tmp_path, monkeypatch):
+    """`athenai-focus.json` esquecido em /etc/firefox/policies por versões
+    antigas (arquivo ignorado pelo Firefox) é removido ao desativar."""
+    import json as _json
+
+    legado = tmp_path / "athenai-focus.json"
+    legado.write_text(_json.dumps({
+        "policies": {
+            "WebsiteFilter": {"Block": ["youtube.com", "www.youtube.com"], "Exceptions": []},
+            "ExtensionSettings": {"*": {"blocked_install_message": "Bloqueado pelo AthenAI Focus"}},
+        }
+    }), encoding="utf-8")
+    monkeypatch.setattr(mod_blocker, "FIREFOX_LEGACY_POLICY_FILE", legado)
+    monkeypatch.setattr(mod_blocker, "FIREFOX_POLICY_FILE", tmp_path / "policies.json")
+    monkeypatch.setattr(mod_blocker, "FIREFOX_BACKUP", tmp_path / "nao-existe.json")
+
+    bpb = BrowserPolicyBlocker(dominios=["youtube.com"], bloquear_chrome=False)
+    frag = bpb.scripts_remover()["firefox"]
+    assert f"rm -f -- {legado}" in frag
+    assert "ATHENAI_OK_firefox" in frag
+
+
+def _factory_tmp(tmp_path):
+    engine = make_engine(tmp_path / "foco-cli.db")
+    Base.metadata.create_all(engine)
+    return make_session_factory(engine), engine
+
+
+def test_perfil_criar_rejeita_nome_igual_so_mudando_a_caixa(tmp_path, monkeypatch):
+    """'Estudo Profundo' × 'estudo profundo' colidiam na cabeça do usuário
+    (dois perfis reais quase homônimos); a criação agora rejeita."""
+    from types import SimpleNamespace
+
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _factory_tmp(tmp_path)
+    with factory() as db:
+        db.add(FocusProfile(nome="Estudo Profundo", dominios=["youtube.com"]))
+        db.commit()
+    monkeypatch.setattr(mod_cli, "_sessao", lambda: factory)
+
+    saidas: list[str] = []
+    args = SimpleNamespace(
+        nome="estudo profundo", descricao="", dominios="", processos="",
+        sem_chrome=False, sem_firefox=False, json=False,
+    )
+    assert mod_cli._cmd_perfil_criar(args, escrever=saidas.append) == 2
+    assert "já existe" in "\n".join(saidas)
+    engine.dispose()
+
+
+def test_ativar_avisa_reiniciar_navegador_e_mostra_dominios(tmp_path, monkeypatch):
+    """A saída humana do `foco ativar` precisa avisar o reinício (a GUI já
+    avisava; a CLI não) e mostrar os domínios do perfil ativado."""
+    from types import SimpleNamespace
+
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _factory_tmp(tmp_path)
+    with factory() as db:
+        perfil = FocusProfile(
+            nome="Estudo Profundo",
+            dominios=["youtube.com", "instagram.com"],
+            bloquear_chrome=True, bloquear_firefox=True,
+        )
+        db.add(perfil)
+        db.flush()
+        cfg = _obter_config(db)
+        cfg.perfil_padrao_id = perfil.id
+        db.commit()
+    monkeypatch.setattr(mod_cli, "_sessao", lambda: factory)
+
+    class _BlockerFake:
+        def __init__(self, perfil, whitelist=None):
+            pass
+
+        def aplicar(self):
+            return {
+                "hosts": {"ok": True, "dominios": 2, "precisa_reiniciar": False},
+                "processos": {"ok": True, "count": 0, "precisa_reiniciar": False},
+                "navegadores": {
+                    "ok": True,
+                    "detalhes": {"firefox": {"ok": True, "precisa_reiniciar": True}},
+                    "precisa_reiniciar": True,
+                },
+            }
+
+    monkeypatch.setattr(mod_cli, "FocusBlocker", _BlockerFake)
+
+    saidas: list[str] = []
+    args = SimpleNamespace(perfil=None, forcar=False, bloco=None, duracao=None, json=False)
+    assert mod_cli._cmd_ativar(args, escrever=saidas.append) == 0
+    texto = "\n".join(saidas)
+    assert "youtube.com" in texto and "instagram.com" in texto
+    assert "Reinicie Chrome/Firefox" in texto
+    engine.dispose()
+
+
+def test_painel_marca_perfil_padrao_selecionado_e_mostra_dominios():
+    """O <select> de ativação pré-seleciona o perfil padrão e rotula cada
+    opção com os domínios — sem isso, os dois perfis quase homônimos se
+    confundiam e o Instagram escapava sem ninguém perceber."""
+    from pathlib import Path
+
+    from jinja2 import Environment, FileSystemLoader
+
+    templates = Path(__file__).resolve().parents[2] / "src" / "athenai" / "gui" / "templates"
+    env = Environment(loader=FileSystemLoader(str(templates)))
+    tpl = env.get_template("_foco_painel.html")
+    foco = {
+        "status": {
+            "sessao_ativa": None,
+            "config": {"perfil_padrao_id": 1, "foco_automatico_no_ciclo": False,
+                       "whitelist_dominios": []},
+        },
+        "perfis": [
+            {"id": 1, "nome": "Estudo Profundo", "descricao": None, "dominios": 3,
+             "dominios_lista": ["facebook.com", "youtube.com", "instagram.com"],
+             "processos": 2, "chrome": True, "firefox": True, "status": "ATIVO"},
+            {"id": 2, "nome": "Estudo profundo", "descricao": None, "dominios": 1,
+             "dominios_lista": ["https://www.youtube.com/"],
+             "processos": 0, "chrome": True, "firefox": True, "status": "ATIVO"},
+        ],
+        "daemon": {"rodando": False},
+    }
+    html = tpl.render(foco=foco, mensagem=None, erro=None)
+
+    assert 'value="1" selected' in html
+    assert 'value="2" selected' not in html
+    assert "instagram.com" in html
+    assert "(padrão)" in html

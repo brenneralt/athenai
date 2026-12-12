@@ -473,6 +473,13 @@ CHROME_POLICY_FILE = CHROME_POLICY_DIR / "athenai-focus.json"
 
 FIREFOX_POLICY_DIR = Path("/etc/firefox/policies")
 FIREFOX_POLICY_FILE = FIREFOX_POLICY_DIR / "policies.json"  # Firefox lê APENAS policies.json
+#: Arquivo que versões antigas escreviam por engano (o Firefox o ignora).
+#: Material nosso esquecido na pasta — a remoção do foco limpa o legado.
+FIREFOX_LEGACY_POLICY_FILE = FIREFOX_POLICY_DIR / "athenai-focus.json"
+
+#: Assinatura da nossa chave DNSOverHTTPS (para a limpeza cirúrgica saber
+#: que foi o AthenAI que desligou o DoH — e religar removendo a chave).
+DNS_OVER_HTTPS_NOSSO = {"Enabled": False, "Locked": True}
 
 # Backup dos arquivos originais (se existiam)
 CHROME_BACKUP = _backup_dir() / "chrome-policy.backup.json"
@@ -511,19 +518,25 @@ class BrowserPolicyBlocker:
 
     def _gerar_politica_chrome(self) -> dict:
         """Gera política JSON para Chrome/Chromium."""
-        # Converte domínios para padrões de URL blocking
-        # Garante que tanto www quanto non-www estejam presentes
+        # Converte domínios para padrões de URL blocking, sempre nas duas
+        # formas (pelado + www.) — simétrico ao HostsBlocker e ao Firefox.
+        # (Antes, entrada "www.youtube.com" gerava só "*://www.youtube.com/*"
+        # e o domínio pelado escapava da policy do Chrome.)
         url_blocklist = []
         for d in self.dominios:
-            url_blocklist.append(f"*://{d}/*")
-            if not d.startswith("www."):
-                url_blocklist.append(f"*://www.{d}/*")
+            base = d[4:] if d.startswith("www.") else d
+            url_blocklist.append(f"*://{base}/*")
+            url_blocklist.append(f"*://www.{base}/*")
 
         # Remove duplicatas preservando ordem
         url_blocklist = list(dict.fromkeys(url_blocklist))
 
         return {
             "URLBlocklist": url_blocklist,
+            # Sem isto, o Secure DNS (DoH) do Chrome resolve pelo provedor
+            # DoH ignorando /etc/hosts — a camada hosts vira inútil no
+            # navegador (YouTube voltava com F5 mesmo bloqueado no hosts).
+            "DnsOverHttpsMode": "off",
             "IncognitoModeAvailability": 1,  # Desabilita incógnito (opcional)
             "ExtensionInstallBlocklist": ["*"],  # Bloqueia instalação de extensões (opcional)
         }
@@ -556,6 +569,13 @@ class BrowserPolicyBlocker:
 
         return {
             "policies": {
+                # Sem isto, o TRR/DoH do Firefox (rollout ativo) resolve via
+                # Cloudflare ignorando /etc/hosts — o hosts bloqueia na
+                # primeira tentativa e o site volta no F5.
+                "DNSOverHTTPS": {
+                    "Enabled": False,
+                    "Locked": True,
+                },
                 "WebsiteFilter": {
                     "Block": blocked_sites,
                     "Exceptions": whitelist if whitelist else []
@@ -668,14 +688,21 @@ class BrowserPolicyBlocker:
             return False
         if navegador == "chrome":
             return "URLBlocklist" in dados and "ExtensionInstallBlocklist" in dados
-        # firefox: WebsiteFilter bloqueando exatamente os nossos domínios
-        wf = (dados.get("policies") or {}).get("WebsiteFilter") or {}
+        # firefox: WebsiteFilter bloqueando exatamente os nossos domínios,
+        # ou a nossa mensagem característica em ExtensionSettings
+        policies = dados.get("policies") or {}
+        ext = (policies.get("ExtensionSettings") or {}).get("*") or {}
+        if ext.get("blocked_install_message") == "Bloqueado pelo AthenAI Focus":
+            return True
+        wf = policies.get("WebsiteFilter") or {}
         bloqueados = {str(d).lower() for d in (wf.get("Block") or [])}
         nossos = set()
         for d in self.dominios:
-            nossos.add(d.lower())
-            if not d.lower().startswith("www."):
-                nossos.add(f"www.{d.lower()}")
+            # Simétrico: entrada com www. também conta o pelado (senão a
+            # limpeza deixava "youtube.com" órfão no policies.json).
+            base = d.lower()[4:] if d.lower().startswith("www.") else d.lower()
+            nossos.add(base)
+            nossos.add(f"www.{base}")
         return bool(nossos) and nossos.issubset(bloqueados)
 
     def _limpar_politica_firefox(self) -> dict | None:
@@ -685,13 +712,21 @@ class BrowserPolicyBlocker:
             return None
         limpo = json.loads(json.dumps(dados))
         policies = limpo.get("policies") or {}
+        # Nosso desligamento do DoH sai junto (senão o foco "desativado"
+        # deixaria o navegador sem DNS-sobre-HTTPS para sempre).
+        if policies.get("DNSOverHTTPS") == DNS_OVER_HTTPS_NOSSO:
+            policies.pop("DNSOverHTTPS", None)
+        # Idem para o DisablePrivateBrowsing que nós ligamos (anti-bypass
+        # durante o foco) — sem isto, a janela privada nunca mais abre.
+        if policies.get("DisablePrivateBrowsing") is True:
+            policies.pop("DisablePrivateBrowsing", None)
         wf = policies.get("WebsiteFilter") or {}
         block = [d for d in (wf.get("Block") or [])]
         nossos = set()
         for d in self.dominios:
-            nossos.add(d.lower())
-            if not d.lower().startswith("www."):
-                nossos.add(f"www.{d.lower()}")
+            base = d.lower()[4:] if d.lower().startswith("www.") else d.lower()
+            nossos.add(base)
+            nossos.add(f"www.{base}")
         block = [d for d in block if str(d).lower() not in nossos]
         if block:
             wf["Block"] = block
@@ -789,6 +824,18 @@ class BrowserPolicyBlocker:
                         json.dumps(limpo, indent=2, ensure_ascii=False),
                         nome="firefox",
                     )
+
+            # Legado: versões antigas escreviam `athenai-focus.json` nesta
+            # pasta (arquivo ignorado pelo Firefox, mas é material nosso).
+            if FIREFOX_LEGACY_POLICY_FILE.exists() and self._parece_politica_athenai(
+                FIREFOX_LEGACY_POLICY_FILE, "firefox"
+            ):
+                q_legado = shlex.quote(str(FIREFOX_LEGACY_POLICY_FILE))
+                frag_legado = f"rm -f -- {q_legado}\n"
+                if "firefox" in fragmentos:
+                    fragmentos["firefox"] += frag_legado
+                else:
+                    fragmentos["firefox"] = frag_legado + "echo ATHENAI_OK_firefox\n"
 
         return fragmentos
 
