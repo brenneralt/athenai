@@ -24,6 +24,7 @@ import athenai.interview.models  # noqa: E402,F401
 import athenai.profile.models  # noqa: E402,F401
 import athenai.questions.models  # noqa: E402,F401
 import athenai.knowledge.models  # noqa: E402,F401
+import athenai.focus.models  # noqa: E402,F401
 import athenai.coordenador.models  # noqa: E402,F401
 
 config = context.config

@@ -281,7 +281,7 @@ class DiagnosticItem(Base):
     )
     disciplina: Mapped[str] = mapped_column(String(200))
 
-    resposta: Mapped[str] = mapped_column(String(10))
+    resposta: Mapped[str | None] = mapped_column(String(10), nullable=True)
     acerto: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     tempo_segundos: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, attributes
 
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
@@ -53,6 +53,30 @@ def _escrever_json(dados: dict) -> None:
     print(json.dumps(dados, ensure_ascii=False, default=str))
 
 
+def _para_utc(dt: datetime) -> datetime:
+    """Normaliza datetime para UTC aware.
+
+    O SQLite devolve datetimes naive (sem tzinfo) mesmo em colunas
+    ``DateTime(timezone=True)`` — comparar/subtrair com
+    ``datetime.now(timezone.utc)`` (aware) levantava TypeError e
+    quebrava `foco status` e o daemon. Naive é assumido UTC (foi
+    assim gravado); aware é convertido.
+    """
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _iso_local(dt: datetime) -> str:
+    """ISO 8601 em hora local (para exibição na GUI/CLI)."""
+    return _para_utc(dt).astimezone().isoformat()
+
+
+def _tempo_restante(prevista: datetime, agora: datetime | None = None) -> timedelta:
+    """Tempo até `prevista_terminar_em` (negativo se expirada)."""
+    return _para_utc(prevista) - _para_utc(agora or datetime.now(timezone.utc))
+
+
 def _ler_com_padrao(prompt: str, padrao: str = "") -> str:
     """Lê entrada com valor padrão visível."""
     if padrao:
@@ -78,12 +102,12 @@ def _cmd_perfil_criar(args, escrever: Callable[[str], None] = print) -> int:
             escrever(f"Erro: perfil '{nome}' já existe")
             return 2
 
-        descricao = args.descricao or _ler_com_padrao("Descrição (opcional)", "")
+        descricao = args.descricao or ""
 
         dominios = []
         if args.dominios:
             dominios = [d.strip() for d in args.dominios.split(",") if d.strip()]
-        else:
+        elif not args.json and sys.stdin.isatty():
             dominios_str = _ler_com_padrao("Domínios para bloquear (separados por vírgula)", "")
             if dominios_str:
                 dominios = [d.strip() for d in dominios_str.split(",") if d.strip()]
@@ -91,7 +115,7 @@ def _cmd_perfil_criar(args, escrever: Callable[[str], None] = print) -> int:
         processos = []
         if args.processos:
             processos = [p.strip() for p in args.processos.split(",") if p.strip()]
-        else:
+        elif not args.json and sys.stdin.isatty():
             processos_str = _ler_com_padrao("Processos para matar (separados por vírgula)", "")
             if processos_str:
                 processos = [p.strip() for p in processos_str.split(",") if p.strip()]
@@ -107,14 +131,20 @@ def _cmd_perfil_criar(args, escrever: Callable[[str], None] = print) -> int:
         db.add(perfil)
         db.commit()
 
+        if args.json:
+            _escrever_json({
+                "id": perfil.id,
+                "nome": perfil.nome,
+                "sucesso": True,
+                "mensagem": f"Perfil '{nome}' criado com ID {perfil.id}",
+            })
+            return 0
+
         escrever(f"Perfil '{nome}' criado com ID {perfil.id}")
         escrever(f"  Domínios: {len(dominios)}")
         escrever(f"  Processos: {len(processos)}")
         escrever(f"  Chrome: {'sim' if perfil.bloquear_chrome else 'não'}")
         escrever(f"  Firefox: {'sim' if perfil.bloquear_firefox else 'não'}")
-
-        if args.json:
-            _escrever_json({"id": perfil.id, "nome": perfil.nome, "sucesso": True})
     return 0
 
 
@@ -201,16 +231,17 @@ def _cmd_perfil_remover(args, escrever: Callable[[str], None] = print) -> int:
             return 2
 
         if not args.forcar:
-            resp = input(f"Remover perfil '{perfil.nome}'? (sim/não): ").strip().lower()
+            resp = input(f"Remover perfil '{perfil.nome}'? (sim/não): ").strip().lower() if sys.stdin.isatty() else ""
             if resp not in CONFIRMA:
-                escrever("Cancelado.")
+                escrever("Cancelado (use --forcar para confirmar).")
                 return 0
 
         db.delete(perfil)
         db.commit()
-        escrever(f"Perfil '{perfil.nome}' removido.")
         if args.json:
-            _escrever_json({"sucesso": True, "id": args.id})
+            _escrever_json({"sucesso": True, "id": args.id, "mensagem": f"Perfil '{perfil.nome}' removido."})
+        else:
+            escrever(f"Perfil '{perfil.nome}' removido.")
     return 0
 
 
@@ -302,6 +333,10 @@ def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
             prevista_terminar = datetime.now(timezone.utc) + timedelta(minutes=args.duracao)
 
         # Cria sessão de foco
+        # Pega whitelist da config global
+        config = _obter_config(db)
+        whitelist = config.whitelist_dominios or []
+
         sessao = FocusSession(
             perfil_id=perfil.id,
             study_block_id=study_block_id,
@@ -314,17 +349,19 @@ def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
                 "processos": perfil.processos,
                 "bloquear_chrome": perfil.bloquear_chrome,
                 "bloquear_firefox": perfil.bloquear_firefox,
+                "whitelist": whitelist,
             },
         )
         db.add(sessao)
         db.commit()
 
-        # Aplica bloqueio
-        blocker = FocusBlocker(perfil)
+        # Aplica bloqueio com whitelist
+        blocker = FocusBlocker(perfil, whitelist=whitelist)
         resultados = blocker.aplicar()
 
         # Atualiza sessão com resultado da aplicação
         sessao.perfil_snapshot["aplicacao"] = resultados
+        attributes.flag_modified(sessao, "perfil_snapshot")
         db.commit()
 
         if args.json:
@@ -348,9 +385,19 @@ def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
                 elif camada == "processos":
                     escrever(f"  ✓ Processos: {res['count']} processo(s) mortos")
                 elif camada == "navegadores":
+                    # Novo formato tem 'detalhes' com chrome/firefox
+                    detalhes = res.get("detalhes", {})
                     navs = []
-                    if res.get("chrome"): navs.append("Chrome")
-                    if res.get("firefox"): navs.append("Firefox")
+                    if detalhes.get("chrome", {}).get("ok"):
+                        navs.append("Chrome")
+                    if detalhes.get("firefox", {}).get("ok"):
+                        navs.append("Firefox")
+                    # Fallback para formato antigo
+                    if not navs:
+                        if res.get("chrome"):
+                            navs.append("Chrome")
+                        if res.get("firefox"):
+                            navs.append("Firefox")
                     escrever(f"  ✓ Navegadores: {', '.join(navs) if navs else 'nenhum'}")
             else:
                 escrever(f"  ✗ {camada.capitalize()}: {res.get('msg', res.get('erro', 'erro'))}")
@@ -370,6 +417,7 @@ def _cmd_desativar(args, escrever: Callable[[str], None] = print) -> int:
 
         # Recria blocker a partir do snapshot para remover corretamente
         perfil_snapshot = sessao.perfil_snapshot
+        whitelist = perfil_snapshot.get("whitelist", [])
         perfil_temp = FocusProfile(
             id=perfil_snapshot.get("id"),
             nome=perfil_snapshot.get("nome", ""),
@@ -379,12 +427,13 @@ def _cmd_desativar(args, escrever: Callable[[str], None] = print) -> int:
             bloquear_firefox=perfil_snapshot.get("bloquear_firefox", True),
         )
 
-        blocker = FocusBlocker(perfil_temp)
+        blocker = FocusBlocker(perfil_temp, whitelist=whitelist)
         resultados = blocker.remover()
 
         sessao.status = FocusSessionStatus.CONCLUIDA
         sessao.terminada_em = datetime.now(timezone.utc)
         sessao.perfil_snapshot["remocao"] = resultados
+        attributes.flag_modified(sessao, "perfil_snapshot")
         db.commit()
 
         if args.json:
@@ -393,6 +442,9 @@ def _cmd_desativar(args, escrever: Callable[[str], None] = print) -> int:
 
         escrever(f"Foco desativado (sessão #{sessao.id})")
         for camada, res in resultados.items():
+            if not isinstance(res, dict):
+                escrever(f"  - {camada.capitalize()}: {res}")
+                continue
             status = "✓" if res.get("ok") else "✗"
             escrever(f"  {status} {camada.capitalize()}")
     return 0
@@ -410,14 +462,20 @@ def _cmd_status(args, escrever: Callable[[str], None] = print) -> int:
                 "config": {
                     "daemon_ativo": config.daemon_ativo,
                     "perfil_padrao_id": config.perfil_padrao_id,
+                    "foco_automatico_no_ciclo": config.foco_automatico_no_ciclo,
+                    "whitelist_dominios": config.whitelist_dominios or [],
                 },
             }
             if sessao:
+                aplicacao = sessao.perfil_snapshot.get("aplicacao") or {}
                 data["sessao_ativa"] = {
                     "id": sessao.id,
                     "perfil": sessao.perfil_snapshot.get("nome"),
-                    "iniciada_em": sessao.iniciada_em.isoformat(),
-                    "prevista_terminar_em": sessao.prevista_terminar_em.isoformat() if sessao.prevista_terminar_em else None,
+                    "iniciada_em": _iso_local(sessao.iniciada_em),
+                    "prevista_terminar_em": _iso_local(sessao.prevista_terminar_em) if sessao.prevista_terminar_em else None,
+                    "study_block_id": sessao.study_block_id,
+                    "study_session_id": sessao.study_session_id,
+                    "aplicacao": aplicacao,
                 }
             _escrever_json(data)
             return 0
@@ -426,9 +484,9 @@ def _cmd_status(args, escrever: Callable[[str], None] = print) -> int:
         if sessao:
             perfil_nome = sessao.perfil_snapshot.get("nome", "?")
             escrever(f"Sessão ativa: #{sessao.id} — Perfil: {perfil_nome}")
-            escrever(f"Iniciada em: {sessao.iniciada_em.strftime('%H:%M:%S')}")
+            escrever(f"Iniciada em: {_para_utc(sessao.iniciada_em).astimezone().strftime('%H:%M:%S')}")
             if sessao.prevista_terminar_em:
-                restante = sessao.prevista_terminar_em - datetime.now(timezone.utc)
+                restante = _tempo_restante(sessao.prevista_terminar_em)
                 if restante.total_seconds() > 0:
                     mins = int(restante.total_seconds() // 60)
                     secs = int(restante.total_seconds() % 60)
@@ -452,8 +510,9 @@ def _cmd_status(args, escrever: Callable[[str], None] = print) -> int:
 # Comando: Daemon (opcional)
 # =============================================================================
 
-DAEMON_PID_FILE = Path("/var/run/athenai-focus-daemon.pid")
-DAEMON_LOG_FILE = Path("/var/log/athenai-focus-daemon.log")
+# Usa diretório do usuário para não precisar de root
+DAEMON_PID_FILE = Path.home() / ".local/state/athenai/focus/daemon.pid"
+DAEMON_LOG_FILE = Path.home() / ".local/state/athenai/focus/daemon.log"
 
 
 def _daemon_rodando() -> bool:
@@ -486,9 +545,12 @@ def _cmd_daemon_start(args, escrever: Callable[[str], None] = print) -> int:
     if args.intervalo:
         cmd += ["--intervalo", str(args.intervalo)]
 
+    DAEMON_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # stdout/stderr para DEVNULL: o daemon já loga em arquivo próprio via
+    # logging; apontar stdout para o mesmo arquivo duplicava cada linha.
     proc = subprocess.Popen(
         cmd,
-        stdout=open(DAEMON_LOG_FILE, "a"),
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
@@ -591,6 +653,12 @@ def _cmd_config_definir_padrao(args, escrever: Callable[[str], None] = print) ->
         config.perfil_padrao_id = perfil.id if perfil else None
         db.commit()
 
+        if args.json:
+            _escrever_json({
+                "perfil_padrao_id": config.perfil_padrao_id,
+                "mensagem": f"Perfil padrão definido: {perfil.nome}" if perfil else "Perfil padrão removido",
+            })
+            return 0
         if perfil:
             escrever(f"Perfil padrão definido: {perfil.nome}")
         else:
@@ -602,6 +670,7 @@ def _cmd_config_whitelist(args, escrever: Callable[[str], None] = print) -> int:
     Sessao = _sessao()
     with Sessao() as db:
         config = _obter_config(db)
+        mensagem = ""
 
         if args.adicionar:
             for d in args.adicionar.split(","):
@@ -609,7 +678,7 @@ def _cmd_config_whitelist(args, escrever: Callable[[str], None] = print) -> int:
                 if d and d not in config.whitelist_dominios:
                     config.whitelist_dominios.append(d)
             db.commit()
-            escrever(f"Adicionados à whitelist: {args.adicionar}")
+            mensagem = f"Adicionados à whitelist: {args.adicionar}"
 
         elif args.remover:
             for d in args.remover.split(","):
@@ -617,19 +686,22 @@ def _cmd_config_whitelist(args, escrever: Callable[[str], None] = print) -> int:
                 if d in config.whitelist_dominios:
                     config.whitelist_dominios.remove(d)
             db.commit()
-            escrever(f"Removidos da whitelist: {args.remover}")
+            mensagem = f"Removidos da whitelist: {args.remover}"
 
         elif args.limpar:
             config.whitelist_dominios = []
             db.commit()
-            escrever("Whitelist limpa")
+            mensagem = "Whitelist limpa"
 
         else:
             escrever("Use --adicionar, --remover ou --limpar")
             return 2
 
         if args.json:
-            _escrever_json({"whitelist": config.whitelist_dominios})
+            _escrever_json({"whitelist": config.whitelist_dominios, "mensagem": mensagem})
+            return 0
+        escrever(mensagem)
+    return 0
     return 0
 
 
@@ -695,6 +767,28 @@ def _adicionar_subcomandos_daemon(sub_daemon):
     c.set_defaults(func=_cmd_daemon_status)
 
 
+def _cmd_config_ciclo(args, escrever: Callable[[str], None] = print) -> int:
+    """Liga/desliga o foco automático no ciclo (ativar ao iniciar bloco)."""
+    Sessao = _sessao()
+    with Sessao() as db:
+        config = _obter_config(db)
+        mensagem = ""
+        if args.estado == "ligar":
+            config.foco_automatico_no_ciclo = True
+            mensagem = "Foco automático no ciclo LIGADO (ativa ao iniciar bloco, desativa ao encerrar)."
+        elif args.estado == "desligar":
+            config.foco_automatico_no_ciclo = False
+            mensagem = "Foco automático no ciclo DESLIGADO."
+        else:  # consultar
+            mensagem = f"Foco automático no ciclo: {'ligado' if config.foco_automatico_no_ciclo else 'desligado'}"
+        db.commit()
+        if args.json:
+            _escrever_json({"foco_automatico_no_ciclo": config.foco_automatico_no_ciclo, "mensagem": mensagem})
+            return 0
+        escrever(mensagem)
+    return 0
+
+
 def _adicionar_subcomandos_config(sub_config):
     c = sub_config.add_parser("mostrar", help="mostrar configuração")
     c.add_argument("--json", action="store_true")
@@ -702,6 +796,7 @@ def _adicionar_subcomandos_config(sub_config):
 
     c = sub_config.add_parser("definir-padrao", help="definir perfil padrão")
     c.add_argument("perfil_id", nargs="?", type=int, help="ID do perfil (omitir para remover)")
+    c.add_argument("--json", action="store_true", help="saída JSON")
     c.set_defaults(func=_cmd_config_definir_padrao)
 
     c = sub_config.add_parser("whitelist", help="gerenciar whitelist de domínios")
@@ -710,6 +805,11 @@ def _adicionar_subcomandos_config(sub_config):
     c.add_argument("--limpar", action="store_true", help="limpar whitelist")
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=_cmd_config_whitelist)
+
+    c = sub_config.add_parser("ciclo", help="foco automático no ciclo de estudos (ligar|desligar|consultar)")
+    c.add_argument("estado", nargs="?", default="consultar", choices=["ligar", "desligar", "consultar"])
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=_cmd_config_ciclo)
 
 
 def montar_parser_foco(subparsers: argparse._SubParsersAction) -> None:

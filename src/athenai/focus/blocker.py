@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,33 +54,146 @@ class DependenciaFaltandoError(BlockerError):
 
 
 def _executar_como_root(args: list[str], input_data: Optional[str] = None) -> subprocess.CompletedProcess:
-    """Executa comando com pkexec/sudo, pedindo senha se necessário."""
-    # Tenta pkexec primeiro (mais comum em desktops Linux modernos)
-    for wrapper in (["pkexec"], ["sudo", "-n"], ["sudo"]):
+    """Executa comando com pkexec/sudo, pedindo senha se necessário.
+
+    Detecta falhas de permissão em múltiplos locales (PT/EN/FR/DE).
+    Prefere pkexec quando DISPLAY está setado (ambiente gráfico),
+    senão sudo no terminal. (Nunca `sudo -S`: o stdin carrega o payload
+    — ex.: conteúdo do hosts para o `tee` — e seria lido como "senha".)
+    """
+    import os
+
+    erros = []
+
+    # Detecta se estamos em ambiente gráfico (para preferir pkexec)
+    tem_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+    # Ordem de tentativas: em GUI tenta pkexec primeiro; em terminal tenta sudo
+    if tem_display:
+        wrappers = (
+            (["pkexec"], 120),
+            (["sudo", "-n"], 10),
+            (["sudo"], 60),
+        )
+    else:
+        wrappers = (
+            (["sudo", "-n"], 10),
+            (["sudo"], 60),
+            (["pkexec"], 120),
+        )
+
+    # Mensagens de erro de permissão em múltiplos locales
+    MSG_PERMISSAO = {
+        "uma senha é necessária",
+        "senha incorreta",
+        "não autorizado",
+        "permission denied",
+        "not authorized",
+        "authentication failure",
+        "authentification échouée",
+        "passwort erforderlich",
+        "falsches passwort",
+        "nicht autorisiert",
+    }
+
+    def _eh_erro_permissao(stderr: str) -> bool:
+        stderr_lower = stderr.lower()
+        return any(msg in stderr_lower for msg in MSG_PERMISSAO)
+
+    for wrapper, timeout in wrappers:
         try:
             result = subprocess.run(
                 [*wrapper, *args],
                 capture_output=True,
                 text=True,
                 input=input_data,
-                timeout=30,
+                timeout=timeout,
             )
             if result.returncode == 0:
                 return result
+            erros.append(f"{wrapper[0]}: rc={result.returncode} {result.stderr.strip()[:200]}")
             # Se falhou por permissão, tenta próximo wrapper
-            if "permission denied" in result.stderr.lower() or "not authorized" in result.stderr.lower():
+            if _eh_erro_permissao(result.stderr):
                 continue
             # Outro erro - retorna mesmo assim
             return result
         except FileNotFoundError:
             continue
         except subprocess.TimeoutExpired:
-            raise BlockerError(f"Timeout executando: {' '.join(args)}")
+            erros.append(f"{wrapper[0]}: timeout ({timeout}s) — provavelmente aguardando senha")
+            continue
 
+    # Se chegou aqui, todas as tentativas falharam por permissão
     raise RequerRootError(
-        f"Falha ao executar como root: {' '.join(args)}. "
-        "Configure sudo sem senha para estes comandos ou use pkexec."
+        f"Falha ao executar como root: {' '.join(args)}. Detalhes: {'; '.join(erros)}. "
+        "Rode em um terminal com sudo disponível (senha em cache) ou use pkexec. "
+        "Se estiver em interface gráfica, pkexec deve funcionar sem senha no terminal."
     )
+
+
+def _delimitador_heredoc(conteudo: str) -> str:
+    """Delimitador de heredoc que não colide com nenhuma linha do conteúdo."""
+    linhas = set(conteudo.splitlines())
+    delim = "ATHENAI_FOCO_EOF"
+    i = 0
+    while delim in linhas:
+        i += 1
+        delim = f"ATHENAI_FOCO_EOF_{i}"
+    return delim
+
+
+def _fragmento_escrita(destino: Path, conteudo: str, nome: str | None = None) -> str:
+    """Trecho shell: `mkdir -p` + grava `conteudo` em `destino` via heredoc.
+
+    Com `nome`, emite marcador ``ATHENAI_OK_<nome>``/``ATHENAI_FALHA_<nome>``
+    no stdout para o chamador saber quais camadas tiveram sucesso — é o
+    que permite agrupar hosts+navegadores num único pedido de senha.
+    """
+    if not conteudo.endswith("\n"):
+        conteudo += "\n"
+    delim = _delimitador_heredoc(conteudo)
+    sufixo = f" && echo ATHENAI_OK_{nome} || echo ATHENAI_FALHA_{nome}" if nome else ""
+    return (
+        f"mkdir -p -- {shlex.quote(str(destino.parent))} 2>/dev/null\n"
+        f"cat > {shlex.quote(str(destino))} <<'{delim}'{sufixo}\n"
+        f"{conteudo}{delim}\n"
+    )
+
+
+def _fragmento_backup(destino: Path, backup: Path) -> str:
+    """Trecho shell: copia `destino`→`backup` se origem existe e backup não."""
+    q_destino = shlex.quote(str(destino))
+    q_backup = shlex.quote(str(backup))
+    return f"{{ [ -f {q_destino} ] && [ ! -f {q_backup} ]; }} && cp -- {q_destino} {q_backup} 2>/dev/null || true\n"
+
+
+def _executar_script_root(script: str) -> subprocess.CompletedProcess:
+    """Executa um script shell inteiro como root em UM pedido de senha.
+
+    O script vai para um arquivo temporário executado por `/bin/sh`;
+    o stdin fica livre (o payload viaja no heredoc, não no pipe).
+    """
+    fd, nome_tmp = tempfile.mkstemp(prefix="athenai-foco-", suffix=".sh")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as arq:
+            arq.write(script)
+        os.chmod(nome_tmp, 0o644)
+        return _executar_como_root(["/bin/sh", nome_tmp])
+    finally:
+        try:
+            os.unlink(nome_tmp)
+        except OSError:
+            pass
+
+
+def _interpretar_marcadores(saida: str) -> set[str]:
+    """Nomes das camadas com marcador ATHENAI_OK_<nome> na saída do script."""
+    ok: set[str] = set()
+    for linha in saida.splitlines():
+        linha = linha.strip()
+        if linha.startswith("ATHENAI_OK_"):
+            ok.add(linha[len("ATHENAI_OK_"):])
+    return ok
 
 
 def _verificar_root() -> bool:
@@ -93,7 +208,25 @@ def _verificar_root() -> bool:
 HOSTS_MARKER_INICIO = "# >>> ATHENAI-FOCO INICIO >>>"
 HOSTS_MARKER_FIM = "# <<< ATHENAI-FOCO FIM <<<"
 HOSTS_PATH = Path("/etc/hosts")
-HOSTS_BACKUP_PATH = Path("/var/lib/athenai/focus/hosts.backup")
+
+
+def _backup_dir() -> Path:
+    """Diretório de backups: /var/lib/athenai/focus se escrevível, senão ~/.local/state."""
+    preferido = Path("/var/lib/athenai/focus")
+    try:
+        preferido.mkdir(parents=True, exist_ok=True)
+        # Testa escrita real (mkdir pode engolir permissão em alguns sistemas)
+        teste = preferido / ".teste"
+        teste.touch()
+        teste.unlink()
+        return preferido
+    except (PermissionError, OSError):
+        alternativo = Path.home() / ".local/state/athenai/focus"
+        alternativo.mkdir(parents=True, exist_ok=True)
+        return alternativo
+
+
+HOSTS_BACKUP_PATH = _backup_dir() / "hosts.backup"
 
 
 @dataclass
@@ -110,14 +243,27 @@ class HostsBlocker:
         self._normalizar_dominios()
 
     def _normalizar_dominios(self) -> None:
-        """Adiciona ambas versões www e non-www para cada domínio."""
+        """Adiciona ambas versões www e non-www para cada domínio, tratando URLs corretamente."""
         expandidos = set()
         for d in self.dominios:
-            expandidos.add(d)
-            if d.startswith("www."):
-                expandidos.add(d[4:])
+            # Trata URLs: extrai apenas o domínio (ex: "https://www.youtube.com/" -> "youtube.com")
+            if "://" in d:
+                # Remove protocolo e caminho, mantendo apenas o domínio
+                partes = d.split("://")
+                if len(partes) > 1:
+                    dominio_parcial = partes[1].split("/")[0]
+                    expandidos.add(dominio_parcial)
+                    if dominio_parcial.startswith("www."):
+                        expandidos.add(dominio_parcial[4:])
+                    else:
+                        expandidos.add(f"www.{dominio_parcial}")
             else:
-                expandidos.add(f"www.{d}")
+                # Domínio simples
+                expandidos.add(d)
+                if d.startswith("www."):
+                    expandidos.add(d[4:])
+                else:
+                    expandidos.add(f"www.{d}")
         self.dominios = sorted(expandidos)
 
     def _ler_hosts_atual(self) -> str:
@@ -128,20 +274,26 @@ class HostsBlocker:
         except PermissionError:
             raise RequerRootError(f"Sem permissão para ler {HOSTS_PATH}")
 
-    def _escrever_hosts(self, conteudo: str) -> None:
-        # Garante diretório de backup
+    def _fazer_backup(self) -> None:
+        """Backup do hosts original como usuário comum (leitura liberada).
+
+        Cópia única: se o backup já existe, é o hosts pré-foco e
+        não deve ser sobrescrito por um hosts já com o bloco AthenAI.
+        """
         HOSTS_BACKUP_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if self._backup_feito or HOSTS_BACKUP_PATH.exists():
+            return
+        try:
+            shutil.copy2(HOSTS_PATH, HOSTS_BACKUP_PATH)
+            self._backup_feito = True
+        except PermissionError:
+            raise RequerRootError(f"Sem permissão para backup de {HOSTS_PATH}")
+        except FileNotFoundError:
+            pass
 
-        if not self._backup_feito:
-            # Faz backup uma única vez
-            try:
-                shutil.copy2(HOSTS_PATH, HOSTS_BACKUP_PATH)
-                self._backup_feito = True
-            except PermissionError:
-                raise RequerRootError(f"Sem permissão para backup de {HOSTS_PATH}")
-
-        # Escreve via tee com sudo
-        result = _executar_como_root(["tee", str(HOSTS_PATH)], input_data=conteudo)
+    def _escrever_hosts(self, conteudo: str) -> None:
+        self._fazer_backup()
+        result = _executar_script_root(_fragmento_escrita(HOSTS_PATH, conteudo))
         if result.returncode != 0:
             raise BlockerError(f"Falha ao escrever {HOSTS_PATH}: {result.stderr}")
 
@@ -168,25 +320,46 @@ class HostsBlocker:
                 resultado.append(linha)
         return "\n".join(resultado).rstrip() + "\n"
 
+    def _calcular_aplicar(self) -> str | None:
+        """Novo conteúdo do hosts com o bloco atual, ou None sem domínios."""
+        if not self.dominios:
+            return None
+        conteudo_limpo = self._remover_bloco_athenai(self._ler_hosts_atual())
+        return conteudo_limpo.rstrip() + "\n\n" + self._gerar_bloco_novo()
+
+    def _calcular_remover(self) -> str | None:
+        """Hosts sem o bloco AthenAI, ou None se não há bloco."""
+        conteudo_atual = self._ler_hosts_atual()
+        if HOSTS_MARKER_INICIO not in conteudo_atual:
+            return None
+        return self._remover_bloco_athenai(conteudo_atual)
+
+    def script_aplicar(self) -> str | None:
+        """Fragmento shell (marcador `hosts`) para rodar junto às outras camadas."""
+        conteudo = self._calcular_aplicar()
+        if conteudo is None:
+            return None
+        self._fazer_backup()
+        return _fragmento_escrita(HOSTS_PATH, conteudo, nome="hosts")
+
+    def script_remover(self) -> str | None:
+        """Fragmento shell de remoção (None = nada a fazer)."""
+        conteudo = self._calcular_remover()
+        if conteudo is None:
+            return None
+        return _fragmento_escrita(HOSTS_PATH, conteudo, nome="hosts")
+
     def aplicar(self) -> None:
         """Adiciona domínios ao /etc/hosts apontando para 0.0.0.0."""
-        if not self.dominios:
-            return
-
-        conteudo_atual = self._ler_hosts_atual()
-        # Remove bloco antigo se existir
-        conteudo_limpo = self._remover_bloco_athenai(conteudo_atual)
-        # Adiciona novo bloco
-        novo_conteudo = conteudo_limpo.rstrip() + "\n\n" + self._gerar_bloco_novo()
-        self._escrever_hosts(novo_conteudo)
+        conteudo = self._calcular_aplicar()
+        if conteudo is not None:
+            self._escrever_hosts(conteudo)
 
     def remover(self) -> None:
         """Remove apenas o bloco do AthenAI, mantendo o resto do /etc/hosts."""
-        conteudo_atual = self._ler_hosts_atual()
-        if HOSTS_MARKER_INICIO not in conteudo_atual:
-            return  # Nada a fazer
-        conteudo_limpo = self._remover_bloco_athenai(conteudo_atual)
-        self._escrever_hosts(conteudo_limpo)
+        conteudo = self._calcular_remover()
+        if conteudo is not None:
+            self._escrever_hosts(conteudo)
 
     def restaurar_backup(self) -> None:
         """Restaura o backup original do /etc/hosts (se existir)."""
@@ -226,18 +399,19 @@ class ProcessBlocker:
 
     def _deve_matar(self, proc_info: dict) -> bool:
         """Verifica se o processo deve ser morto (não está protegido)."""
-        nome = proc_info.get("name", "").lower()
-        cmdline = " ".join(proc_info.get("cmdline", [])).lower()
+        nome = (proc_info.get("name") or "").lower()
+        cmdline_list = proc_info.get("cmdline") or []
+        cmdline = " ".join(cmdline_list).lower() if cmdline_list else ""
 
         # Verifica proteção
         if any(p in nome for p in PROCESSOS_PROTEGIDOS):
             return False
-        if any(p in cmdline for p in PROCESSOS_PROTEGIDOS):
+        if cmdline and any(p in cmdline for p in PROCESSOS_PROTEGIDOS):
             return False
 
         # Verifica match com nomes bloqueados
         for bloqueado in self.nomes_processos:
-            if bloqueado in nome or bloqueado in cmdline:
+            if bloqueado in nome or (cmdline and bloqueado in cmdline):
                 return True
         return False
 
@@ -298,11 +472,11 @@ CHROME_POLICY_DIR = Path("/etc/opt/chrome/policies/managed")
 CHROME_POLICY_FILE = CHROME_POLICY_DIR / "athenai-focus.json"
 
 FIREFOX_POLICY_DIR = Path("/etc/firefox/policies")
-FIREFOX_POLICY_FILE = FIREFOX_POLICY_DIR / "athenai-focus.json"
+FIREFOX_POLICY_FILE = FIREFOX_POLICY_DIR / "policies.json"  # Firefox lê APENAS policies.json
 
 # Backup dos arquivos originais (se existiam)
-CHROME_BACKUP = Path("/var/lib/athenai/focus/chrome-policy.backup.json")
-FIREFOX_BACKUP = Path("/var/lib/athenai/focus/firefox-policy.backup.json")
+CHROME_BACKUP = _backup_dir() / "chrome-policy.backup.json"
+FIREFOX_BACKUP = _backup_dir() / "firefox-policies.backup.json"  # backup do policies.json inteiro
 
 
 @dataclass
@@ -312,19 +486,41 @@ class BrowserPolicyBlocker:
     dominios: list[str]
     bloquear_chrome: bool = True
     bloquear_firefox: bool = True
+    whitelist: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         self.dominios = sorted(set(d.strip().lower() for d in self.dominios if d.strip()))
+        self.whitelist = sorted(set(w.strip().lower() for w in self.whitelist if w.strip()))
+        self._normalizar_dominios()
+
+    def _normalizar_dominios(self) -> None:
+        """Normaliza domínios tratando URLs corretamente."""
+        dominios_normalizados = []
+        for d in self.dominios:
+            if "://" in d:
+                # URL completa: extrai domínio
+                partes = d.split("://")
+                if len(partes) > 1:
+                    dominio_parcial = partes[1].split("/")[0]
+                    dominios_normalizados.append(dominio_parcial)
+                else:
+                    dominios_normalizados.append(d)
+            else:
+                dominios_normalizados.append(d)
+        self.dominios = sorted(set(dominios_normalizados))
 
     def _gerar_politica_chrome(self) -> dict:
         """Gera política JSON para Chrome/Chromium."""
         # Converte domínios para padrões de URL blocking
+        # Garante que tanto www quanto non-www estejam presentes
         url_blocklist = []
         for d in self.dominios:
             url_blocklist.append(f"*://{d}/*")
-            url_blocklist.append(f"*://www.{d}/*")
             if not d.startswith("www."):
-                url_blocklist.append(f"*://{d}/*")
+                url_blocklist.append(f"*://www.{d}/*")
+
+        # Remove duplicatas preservando ordem
+        url_blocklist = list(dict.fromkeys(url_blocklist))
 
         return {
             "URLBlocklist": url_blocklist,
@@ -332,20 +528,37 @@ class BrowserPolicyBlocker:
             "ExtensionInstallBlocklist": ["*"],  # Bloqueia instalação de extensões (opcional)
         }
 
-    def _gerar_politica_firefox(self) -> dict:
-        """Gera política JSON para Firefox."""
-        # Firefox usa formato diferente: WebsiteFilter
+    def _gerar_politica_firefox(self, whitelist: list[str] | None = None) -> dict:
+        """Gera política JSON para Firefox (merge com existente).
+
+        Firefox lê APENAS /etc/firefox/policies/policies.json.
+        Fazemos merge preservando outras políticas existentes.
+        """
+        # Default: usa a whitelist da própria instância
+        if whitelist is None:
+            whitelist = self.whitelist
         blocked_sites = []
         for d in self.dominios:
             blocked_sites.append(d)
             if not d.startswith("www."):
                 blocked_sites.append(f"www.{d}")
+            else:
+                # Se já tem www., adiciona também a versão non-www
+                blocked_sites.append(d[4:])
+
+        # Remove whitelist dos bloqueados
+        if whitelist:
+            whitelist_set = set(w.strip().lower() for w in whitelist if w.strip())
+            blocked_sites = [s for s in blocked_sites if s not in whitelist_set]
+
+        # Remove duplicatas preservando ordem
+        blocked_sites = list(dict.fromkeys(blocked_sites))
 
         return {
             "policies": {
                 "WebsiteFilter": {
                     "Block": blocked_sites,
-                    "Exceptions": []  # Poderia adicionar whitelist aqui
+                    "Exceptions": whitelist if whitelist else []
                 },
                 "DisablePrivateBrowsing": True,
                 "ExtensionSettings": {
@@ -357,16 +570,50 @@ class BrowserPolicyBlocker:
         }
 
     def _escrever_arquivo_como_root(self, path: Path, conteudo: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
         json_str = json.dumps(conteudo, indent=2, ensure_ascii=False)
-        result = _executar_como_root(["tee", str(path)], input_data=json_str)
+        # mkdir + escrita num só pedido root (antes eram dois: mkdir e tee)
+        result = _executar_script_root(_fragmento_escrita(path, json_str))
         if result.returncode != 0:
-            raise BlockerError(f"Falha ao escrever {path}: {result.stderr}")
+            raise BlockerError(f"Falha ao escrever {path} (requer root): {result.stderr}")
 
-    def _fazer_backup_se_existe(self, path: Path, backup_path: Path) -> None:
-        if path.exists() and not backup_path.exists():
+    def _ler_politica_existente(self, path: Path) -> dict | None:
+        """Lê política existente (para merge no Firefox)."""
+        try:
+            if path.exists():
+                return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        return None
+
+    def _merge_politica_firefox(self, nova: dict, existente: dict | None) -> dict:
+        """Merge da nova política Firefox com a existente, preservando outras chaves."""
+        if not existente:
+            return nova
+        # Deep merge simples: preserva chaves de policies que não são WebsiteFilter
+        merged = json.loads(json.dumps(existente))  # copy
+        if "policies" not in merged:
+            merged["policies"] = {}
+        # Atualiza apenas WebsiteFilter, DisablePrivateBrowsing, ExtensionSettings
+        merged["policies"].update(nova.get("policies", {}))
+        return merged
+
+    def _fazer_backup_se_existe(self, path: Path, backup_path: Path, navegador: str = "") -> None:
+        if (
+            path.exists()
+            and not backup_path.exists()
+            and not (navegador and self._parece_politica_athenai(path, navegador))
+        ):
             backup_path.parent.mkdir(parents=True, exist_ok=True)
-            _executar_como_root(["cp", str(path), str(backup_path)])
+            try:
+                # Destino é legível e o backup mora no diretório do usuário:
+                # cópia comum dispensa root (e um pedido de senha a menos).
+                shutil.copy2(path, backup_path)
+                return
+            except OSError:
+                pass
+            result = _executar_como_root(["cp", str(path), str(backup_path)])
+            if result.returncode != 0:
+                raise BlockerError(f"Falha no backup de {path}: {result.stderr}")
 
     def _remover_arquivo(self, path: Path) -> None:
         if path.exists():
@@ -378,25 +625,191 @@ class BrowserPolicyBlocker:
         else:
             self._remover_arquivo(path)
 
-    def aplicar(self) -> None:
-        """Aplica políticas de navegador."""
+    def aplicar(self) -> dict[str, any]:
+        """Aplica políticas de navegador. Retorna status por navegador."""
         if not self.dominios:
-            return
+            return {"chrome": {"ok": True, "msg": "sem dominios"}, "firefox": {"ok": True, "msg": "sem dominios"}}
+
+        resultados = {}
 
         if self.bloquear_chrome:
-            self._fazer_backup_se_existe(CHROME_POLICY_FILE, CHROME_BACKUP)
-            self._escrever_arquivo_como_root(CHROME_POLICY_FILE, self._gerar_politica_chrome())
+            try:
+                self._fazer_backup_se_existe(CHROME_POLICY_FILE, CHROME_BACKUP, "chrome")
+                self._escrever_arquivo_como_root(CHROME_POLICY_FILE, self._gerar_politica_chrome())
+                resultados["chrome"] = {"ok": True, "arquivo": str(CHROME_POLICY_FILE), "precisa_reiniciar": True}
+            except Exception as e:
+                resultados["chrome"] = {"ok": False, "erro": str(e)}
 
         if self.bloquear_firefox:
-            self._fazer_backup_se_existe(FIREFOX_POLICY_FILE, FIREFOX_BACKUP)
-            self._escrever_arquivo_como_root(FIREFOX_POLICY_FILE, self._gerar_politica_firefox())
+            try:
+                # Firefox: merge com política existente
+                existente = self._ler_politica_existente(FIREFOX_POLICY_FILE)
+                if existente:
+                    self._fazer_backup_se_existe(FIREFOX_POLICY_FILE, FIREFOX_BACKUP, "firefox")
+                nova = self._gerar_politica_firefox(self.whitelist)
+                merged = self._merge_politica_firefox(nova, existente)
+                self._escrever_arquivo_como_root(FIREFOX_POLICY_FILE, merged)
+                resultados["firefox"] = {"ok": True, "arquivo": str(FIREFOX_POLICY_FILE), "precisa_reiniciar": True}
+            except Exception as e:
+                resultados["firefox"] = {"ok": False, "erro": str(e)}
 
-    def remover(self) -> None:
+        return resultados
+
+    def _parece_politica_athenai(self, path: Path, navegador: str) -> bool:
+        """True se o JSON em `path` já é política gerada pelo AthenAI.
+
+        Evita dois erros simétricos: (a) fazer backup de um arquivo que
+        já é nosso (a "restauração" recolocaria o bloqueio ao desativar)
+        e (b) restaurar um backup assim capturado.
+        """
+        try:
+            dados = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        if navegador == "chrome":
+            return "URLBlocklist" in dados and "ExtensionInstallBlocklist" in dados
+        # firefox: WebsiteFilter bloqueando exatamente os nossos domínios
+        wf = (dados.get("policies") or {}).get("WebsiteFilter") or {}
+        bloqueados = {str(d).lower() for d in (wf.get("Block") or [])}
+        nossos = set()
+        for d in self.dominios:
+            nossos.add(d.lower())
+            if not d.lower().startswith("www."):
+                nossos.add(f"www.{d.lower()}")
+        return bool(nossos) and nossos.issubset(bloqueados)
+
+    def _limpar_politica_firefox(self) -> dict | None:
+        """policies.json atual sem as chaves do AthenAI (None se não existe)."""
+        dados = self._ler_politica_existente(FIREFOX_POLICY_FILE)
+        if dados is None:
+            return None
+        limpo = json.loads(json.dumps(dados))
+        policies = limpo.get("policies") or {}
+        wf = policies.get("WebsiteFilter") or {}
+        block = [d for d in (wf.get("Block") or [])]
+        nossos = set()
+        for d in self.dominios:
+            nossos.add(d.lower())
+            if not d.lower().startswith("www."):
+                nossos.add(f"www.{d.lower()}")
+        block = [d for d in block if str(d).lower() not in nossos]
+        if block:
+            wf["Block"] = block
+            policies["WebsiteFilter"] = wf
+        else:
+            policies.pop("WebsiteFilter", None)
+        ext = policies.get("ExtensionSettings") or {}
+        if isinstance(ext, dict) and ext.get("*", {}).get("blocked_install_message") == "Bloqueado pelo AthenAI Focus":
+            ext.pop("*", None)
+            if ext:
+                policies["ExtensionSettings"] = ext
+            else:
+                policies.pop("ExtensionSettings", None)
+        limpo["policies"] = policies
+        return limpo
+
+    def scripts_aplicar(self) -> dict[str, str]:
+        """Fragmentos shell por navegador (para UM pedido root no orquestrador)."""
+        fragmentos: dict[str, str] = {}
+        if not self.dominios:
+            return fragmentos
+
+        if self.bloquear_chrome:
+            frag = ""
+            if (
+                CHROME_POLICY_FILE.exists()
+                and not CHROME_BACKUP.exists()
+                and not self._parece_politica_athenai(CHROME_POLICY_FILE, "chrome")
+            ):
+                CHROME_BACKUP.parent.mkdir(parents=True, exist_ok=True)
+                frag += _fragmento_backup(CHROME_POLICY_FILE, CHROME_BACKUP)
+            frag += _fragmento_escrita(
+                CHROME_POLICY_FILE,
+                json.dumps(self._gerar_politica_chrome(), indent=2, ensure_ascii=False),
+                nome="chrome",
+            )
+            fragmentos["chrome"] = frag
+
+        if self.bloquear_firefox:
+            frag = ""
+            existente = self._ler_politica_existente(FIREFOX_POLICY_FILE)
+            if (
+                existente
+                and not FIREFOX_BACKUP.exists()
+                and not self._parece_politica_athenai(FIREFOX_POLICY_FILE, "firefox")
+            ):
+                FIREFOX_BACKUP.parent.mkdir(parents=True, exist_ok=True)
+                frag += _fragmento_backup(FIREFOX_POLICY_FILE, FIREFOX_BACKUP)
+            merged = self._merge_politica_firefox(
+                self._gerar_politica_firefox(self.whitelist), existente
+            )
+            frag += _fragmento_escrita(
+                FIREFOX_POLICY_FILE,
+                json.dumps(merged, indent=2, ensure_ascii=False),
+                nome="firefox",
+            )
+            fragmentos["firefox"] = frag
+
+        return fragmentos
+
+    def scripts_remover(self) -> dict[str, str]:
+        """Fragmentos shell de remoção/restauração por navegador.
+
+        Chrome: o arquivo é exclusivamente nosso (`athenai-focus.json`) —
+        remove, a menos que exista backup legítimo (pré-AthenAI).
+        Firefox: restaura o backup pré-AthenAI se houver; senão limpa
+        cirurgicamente as nossas chaves do `policies.json` atual.
+        """
+        fragmentos: dict[str, str] = {}
+
+        if self.bloquear_chrome:
+            q_destino = shlex.quote(str(CHROME_POLICY_FILE))
+            if CHROME_BACKUP.exists() and not self._parece_politica_athenai(CHROME_BACKUP, "chrome"):
+                q_backup = shlex.quote(str(CHROME_BACKUP))
+                frag = f"cp -- {q_backup} {q_destino}"
+            else:
+                frag = f"rm -f -- {q_destino}"
+            fragmentos["chrome"] = (
+                frag + " && echo ATHENAI_OK_chrome || echo ATHENAI_FALHA_chrome\n"
+            )
+
+        if self.bloquear_firefox:
+            if FIREFOX_BACKUP.exists() and not self._parece_politica_athenai(FIREFOX_BACKUP, "firefox"):
+                q_destino = shlex.quote(str(FIREFOX_POLICY_FILE))
+                q_backup = shlex.quote(str(FIREFOX_BACKUP))
+                fragmentos["firefox"] = (
+                    f"cp -- {q_backup} {q_destino}"
+                    " && echo ATHENAI_OK_firefox || echo ATHENAI_FALHA_firefox\n"
+                )
+            else:
+                limpo = self._limpar_politica_firefox()
+                if limpo is not None:
+                    fragmentos["firefox"] = _fragmento_escrita(
+                        FIREFOX_POLICY_FILE,
+                        json.dumps(limpo, indent=2, ensure_ascii=False),
+                        nome="firefox",
+                    )
+
+        return fragmentos
+
+    def remover(self) -> dict[str, any]:
         """Remove políticas do AthenAI, restaurando backups se existirem."""
-        if self.bloquear_chrome:
-            self._restaurar_backup(CHROME_POLICY_FILE, CHROME_BACKUP)
-        if self.bloquear_firefox:
-            self._restaurar_backup(FIREFOX_POLICY_FILE, FIREFOX_BACKUP)
+        fragmentos = self.scripts_remover()
+        if not fragmentos:
+            return {}
+        try:
+            resultado = _executar_script_root("".join(fragmentos.values()))
+        except RequerRootError as e:
+            return {nome: {"ok": False, "erro": str(e)} for nome in fragmentos}
+        ok = _interpretar_marcadores(resultado.stdout)
+        return {
+            nome: (
+                {"ok": True, "precisa_reiniciar": True}
+                if nome in ok
+                else {"ok": False, "erro": resultado.stderr.strip() or "falha ao remover política"}
+            )
+            for nome in fragmentos
+        }
 
 
 # =============================================================================
@@ -409,6 +822,7 @@ class FocusBlocker:
     """Orquestra as 3 camadas de bloqueio a partir de um FocusProfile."""
 
     perfil: FocusProfile
+    whitelist: list[str] = field(default_factory=list)
     _hosts: Optional[HostsBlocker] = field(default=None, init=False)
     _processos: Optional[ProcessBlocker] = field(default=None, init=False)
     _navegadores: Optional[BrowserPolicyBlocker] = field(default=None, init=False)
@@ -416,73 +830,165 @@ class FocusBlocker:
 
     def __post_init__(self):
         self._hosts = HostsBlocker(self.perfil.dominios)
-        self._processos = ProcessBlocker(self.perfil.processos)
+        # ProcessBlocker exige psutil: sem a dependência, a camada fica
+        # indisponível (reportada como tal) em vez de derrubar a ativação.
+        try:
+            self._processos = ProcessBlocker(self.perfil.processos)
+        except DependenciaFaltandoError:
+            self._processos = None
         self._navegadores = BrowserPolicyBlocker(
             dominios=self.perfil.dominios,
             bloquear_chrome=self.perfil.bloquear_chrome,
             bloquear_firefox=self.perfil.bloquear_firefox,
+            whitelist=self.whitelist,
         )
 
+    def _executar_fragmentos(
+        self, fragmentos: list[tuple[str, str]]
+    ) -> tuple[set[str], RequerRootError | None, subprocess.CompletedProcess | None]:
+        """Roda os fragmentos root das camadas num ÚNICO pedido de senha.
+
+        Retorna (camadas_ok, erro_root, resultado). Cada fragmento emite
+        seu marcador ATHENAI_OK_<nome> somente se a escrita sucedeu.
+        """
+        script = "".join(f if f.endswith("\n") else f + "\n" for _, f in fragmentos)
+        try:
+            resultado = _executar_script_root(script)
+        except RequerRootError as e:
+            return set(), e, None
+        return _interpretar_marcadores(resultado.stdout), None, resultado
+
+    @staticmethod
+    def _erro_camada(
+        nome: str, exc: RequerRootError | None, resultado: subprocess.CompletedProcess | None
+    ) -> dict[str, any]:
+        if exc is not None:
+            return {"ok": False, "erro": "requer_root", "msg": str(exc), "precisa_reiniciar": False}
+        msg = (resultado.stderr.strip() if resultado else "") or f"falha ao aplicar {nome}"
+        return {"ok": False, "erro": "erro_interno", "msg": msg, "precisa_reiniciar": False}
+
     def aplicar(self) -> dict[str, any]:
-        """Aplica todas as camadas de bloqueio. Retorna status de cada uma."""
+        """Aplica todas as camadas de bloqueio. Retorna status detalhado de cada uma.
+
+        Hosts e políticas são escritos num único script root (um pedido
+        de senha por ativação); processos não precisam de root.
+        """
         if self._aplicado:
             return {"status": "ja_aplicado"}
 
-        resultados = {}
+        resultados: dict[str, any] = {}
 
-        # 1. Hosts
+        # 1. Processos (sem root: mata os que já estão rodando)
         try:
-            self._hosts.aplicar()
-            resultados["hosts"] = {"ok": True, "dominios": len(self.perfil.dominios)}
-        except RequerRootError as e:
-            resultados["hosts"] = {"ok": False, "erro": "requer_root", "msg": str(e)}
-        except Exception as e:
-            resultados["hosts"] = {"ok": False, "erro": "erro_interno", "msg": str(e)}
-
-        # 2. Processos (mata os que já estão rodando)
-        try:
+            if self._processos is None:
+                raise DependenciaFaltandoError(
+                    "psutil não instalado — camada de processos indisponível"
+                )
             mortos = self._processos.matar_processos()
-            resultados["processos"] = {"ok": True, "pids_mortos": mortos, "count": len(mortos)}
+            resultados["processos"] = {"ok": True, "pids_mortos": mortos, "count": len(mortos), "precisa_reiniciar": False}
         except DependenciaFaltandoError as e:
-            resultados["processos"] = {"ok": False, "erro": "dependencia", "msg": str(e)}
+            resultados["processos"] = {"ok": False, "erro": "dependencia", "msg": str(e), "precisa_reiniciar": False}
         except Exception as e:
-            resultados["processos"] = {"ok": False, "erro": "erro_interno", "msg": str(e)}
+            resultados["processos"] = {"ok": False, "erro": "erro_interno", "msg": str(e), "precisa_reiniciar": False}
 
-        # 3. Navegadores
+        # 2+3. Hosts + navegadores: fragmentos num só script root
+        fragmentos: list[tuple[str, str]] = []
         try:
-            self._navegadores.aplicar()
-            resultados["navegadores"] = {"ok": True, "chrome": self.perfil.bloquear_chrome, "firefox": self.perfil.bloquear_firefox}
-        except RequerRootError as e:
-            resultados["navegadores"] = {"ok": False, "erro": "requer_root", "msg": str(e)}
-        except Exception as e:
-            resultados["navegadores"] = {"ok": False, "erro": "erro_interno", "msg": str(e)}
+            frag_hosts = self._hosts.script_aplicar()
+        except Exception as e:  # ex.: backup sem permissão de leitura
+            frag_hosts = None
+            resultados["hosts"] = {"ok": False, "erro": "erro_interno", "msg": str(e), "precisa_reiniciar": False}
+        if frag_hosts:
+            fragmentos.append(("hosts", frag_hosts))
+        frag_nav = self._navegadores.scripts_aplicar()
+        for nome in ("chrome", "firefox"):
+            if nome in frag_nav:
+                fragmentos.append((nome, frag_nav[nome]))
+
+        if fragmentos:
+            ok, exc, resultado = self._executar_fragmentos(fragmentos)
+            if frag_hosts:
+                resultados["hosts"] = (
+                    {"ok": True, "dominios": len(self.perfil.dominios), "precisa_reiniciar": False}
+                    if "hosts" in ok
+                    else self._erro_camada("hosts", exc, resultado)
+                )
+        if "hosts" not in resultados:
+            resultados["hosts"] = {"ok": True, "dominios": len(self.perfil.dominios), "precisa_reiniciar": False}
+
+        if not self.perfil.dominios:
+            detalhes = {
+                "chrome": {"ok": True, "msg": "sem dominios"},
+                "firefox": {"ok": True, "msg": "sem dominios"},
+            }
+        else:
+            arquivo = {"chrome": CHROME_POLICY_FILE, "firefox": FIREFOX_POLICY_FILE}
+            detalhes = {}
+            for nome in ("chrome", "firefox"):
+                if nome not in frag_nav:
+                    continue
+                if nome in ok:
+                    detalhes[nome] = {"ok": True, "arquivo": str(arquivo[nome]), "precisa_reiniciar": True}
+                else:
+                    detalhes[nome] = self._erro_camada(nome, exc, resultado)
+        resultados["navegadores"] = {
+            "ok": all(v.get("ok") for v in detalhes.values()) if detalhes else True,
+            "detalhes": detalhes,
+            "precisa_reiniciar": any(v.get("precisa_reiniciar") for v in detalhes.values() if isinstance(v, dict)),
+        }
 
         self._aplicado = True
         return resultados
 
     def remover(self) -> dict[str, any]:
-        """Remove todas as camadas de bloqueio (restaura estado)."""
-        if not self._aplicado:
-            return {"status": "nao_aplicado"}
+        """Remove todas as camadas de bloqueio (restaura estado).
 
-        resultados = {}
+        Idempotente e independente de `aplicar()`: ativar e desativar
+        acontecem em processos separados (CLI/GUI), então a flag `_aplicado`
+        não sobrevive entre chamadas — remover sem aplicar antes é no-op
+        seguro (HostsBlocker só escreve se o marcador existe; políticas
+        inexistentes não têm backup a restaurar).
+        """
+        resultados: dict[str, any] = {"processos": {"ok": True, "nota": "processos_mortos_nao_sao_restaurados", "precisa_reiniciar": False}}
 
-        # 1. Hosts
+        fragmentos: list[tuple[str, str]] = []
         try:
-            self._hosts.remover()
-            resultados["hosts"] = {"ok": True}
+            frag_hosts = self._hosts.script_remover()
         except Exception as e:
-            resultados["hosts"] = {"ok": False, "msg": str(e)}
+            frag_hosts = None
+            resultados["hosts"] = {"ok": False, "msg": str(e), "precisa_reiniciar": False}
+        if frag_hosts:
+            fragmentos.append(("hosts", frag_hosts))
+        frag_nav = self._navegadores.scripts_remover()
+        for nome in ("chrome", "firefox"):
+            if nome in frag_nav:
+                fragmentos.append((nome, frag_nav[nome]))
 
-        # 2. Processos (não "desmata" - apenas para de monitorar)
-        resultados["processos"] = {"ok": True, "nota": "processos_mortos_nao_sao_restaurados"}
-
-        # 3. Navegadores
-        try:
-            self._navegadores.remover()
-            resultados["navegadores"] = {"ok": True}
-        except Exception as e:
-            resultados["navegadores"] = {"ok": False, "msg": str(e)}
+        if fragmentos:
+            ok, exc, resultado = self._executar_fragmentos(fragmentos)
+            if frag_hosts:
+                resultados["hosts"] = (
+                    {"ok": True, "precisa_reiniciar": False}
+                    if "hosts" in ok
+                    else {**self._erro_camada("hosts", exc, resultado)}
+                )
+            detalhes = {
+                nome: (
+                    {"ok": True, "precisa_reiniciar": True}
+                    if nome in ok
+                    else self._erro_camada(nome, exc, resultado)
+                )
+                for nome in frag_nav
+            }
+            resultados["navegadores"] = {
+                "ok": all(v.get("ok") for v in detalhes.values()) if detalhes else True,
+                "detalhes": detalhes,
+                "precisa_reiniciar": any(v.get("precisa_reiniciar") for v in detalhes.values() if isinstance(v, dict)),
+            }
+        if "hosts" not in resultados:
+            resultados["hosts"] = {"ok": True, "precisa_reiniciar": False}
+        if "navegadores" not in resultados:
+            resultados["navegadores"] = {"ok": True, "detalhes": {}, "precisa_reiniciar": False}
 
         self._aplicado = False
         return resultados
@@ -504,6 +1010,10 @@ class FocusBlocker:
 
         # Processos: mata novos que apareceram
         try:
+            if self._processos is None:
+                raise DependenciaFaltandoError(
+                    "psutil não instalado — camada de processos indisponível"
+                )
             mortos = self._processos.verificar_e_matar()
             resultados["processos"] = {"verificado": True, "novos_mortos": len(mortos)}
         except Exception as e:
@@ -533,4 +1043,5 @@ class FocusBlocker:
             "chrome_policy_ativo": CHROME_POLICY_FILE.exists(),
             "firefox_policy_ativo": FIREFOX_POLICY_FILE.exists(),
             "aplicado": self._aplicado,
+            "whitelist": self.whitelist,
         }

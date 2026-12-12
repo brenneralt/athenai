@@ -1260,6 +1260,166 @@ async def ciclo_revisoes(request: Request):
     return _acao_ciclo(request, ["ciclo", "revisoes"])
 
 
+# ===== Foco (bloqueio de distrações, integrado ao ciclo) =====
+
+def _foco_estado() -> dict[str, Any]:
+    """Estado do foco via CLI (`--json`): status, perfis e daemon.
+
+    A GUI nunca toca no banco nem no /etc/hosts direto — ela só exibe o que o
+    CLI reporta e dispara ações dele (mesma regra das demais páginas).
+    """
+    result = run_cli(["foco", "status", "--json"])
+    estado: dict[str, Any] = {"status": {}, "perfis": [], "daemon": {"rodando": False}}
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            estado["status"] = json.loads(saida)
+        except json.JSONDecodeError:
+            estado["erro"] = f"saída ilegível do CLI: {saida[:200]}"
+    elif not result["success"]:
+        estado["erro"] = _texto(result)
+
+    result = run_cli(["foco", "perfil", "listar", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            dados = json.loads(saida)
+            estado["perfis"] = dados.get("perfis", [])
+        except json.JSONDecodeError:
+            pass
+
+    result = run_cli(["foco", "daemon", "status", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            estado["daemon"] = json.loads(saida)
+        except json.JSONDecodeError:
+            pass
+    return estado
+
+
+def _foco_mensagem_ativacao(dados: dict[str, Any]) -> str:
+    """Resumo curto do resultado do `foco ativar` para o chip de status."""
+    partes = [f"Foco ativado — perfil {dados.get('perfil', '?')}"]
+    resultados = dados.get("resultados") or {}
+    camadas = []
+    precisa_reiniciar = False
+    for nome, res in resultados.items():
+        if not isinstance(res, dict):
+            continue
+        if res.get("ok"):
+            camadas.append(f"{nome} ✓")
+            if res.get("precisa_reiniciar"):
+                precisa_reiniciar = True
+        else:
+            motivo = res.get("erro") or res.get("msg") or "falhou"
+            camadas.append(f"{nome} ✗ ({str(motivo)[:60]})")
+    if camadas:
+        partes.append("; ".join(camadas))
+    if precisa_reiniciar:
+        partes.append("⚠ Reinicie Chrome/Firefox para aplicar")
+    return " — ".join(partes)
+
+
+def _painel_foco(request: Request, *, mensagem: str | None = None,
+                 erro: str | None = None) -> HTMLResponse:
+    """Fragmento do foco — é o que as ações HTMX devolvem."""
+    return templates.TemplateResponse(
+        request,
+        "_foco_painel.html",
+        {"foco": _foco_estado(), "mensagem": mensagem, "erro": erro},
+    )
+
+
+def _acao_foco(request: Request, args: list[str], *, timeout: int = 200) -> HTMLResponse:
+    """Executa uma ação do foco e devolve o painel atualizado.
+
+    O bloqueio pode pedir senha (sudo/pkexec) e levar mais que o padrão —
+    timeout maior, com falha honesta quando estoura.
+    """
+    result = run_cli([*args, "--json"], timeout=timeout)
+    stdout = result["stdout"].strip()
+    if result["success"] and stdout:
+        try:
+            dados = json.loads(stdout)
+            if isinstance(dados, dict) and "resultados" in dados:
+                return _painel_foco(request, mensagem=_foco_mensagem_ativacao(dados))
+            if isinstance(dados, dict) and "mensagem" in dados:
+                return _painel_foco(request, mensagem=dados.get("mensagem"))
+        except json.JSONDecodeError:
+            pass
+    return _painel_foco(request, erro=_texto(result))
+
+
+@app.get("/foco", response_class=HTMLResponse)
+async def foco_page(request: Request):
+    return templates.TemplateResponse(request, "foco.html", {"foco": _foco_estado()})
+
+
+@app.post("/foco/ativar")
+async def foco_ativar(request: Request, perfil: int | None = Form(None),
+                      duracao: int | None = Form(None)):
+    """Ativa o modo foco (nível 3: o formulário pede confirmação no navegador)."""
+    args = ["foco", "ativar"]
+    if perfil:
+        args += ["--perfil", str(perfil)]
+    if duracao:
+        args += ["--duracao", str(duracao)]
+    return _acao_foco(request, args)
+
+
+@app.post("/foco/desativar")
+async def foco_desativar(request: Request):
+    return _acao_foco(request, ["foco", "desativar"])
+
+
+@app.post("/foco/perfil/criar")
+async def foco_perfil_criar(
+    request: Request,
+    nome: str = Form(...),
+    descricao: str = Form(""),
+    dominios: str = Form(""),
+    processos: str = Form(""),
+    bloquear_chrome: str = Form(""),
+    bloquear_firefox: str = Form(""),
+):
+    args = ["foco", "perfil", "criar", nome.strip()]
+    if descricao.strip():
+        args += ["--descricao", descricao.strip()]
+    if dominios.strip():
+        args += ["--dominios", dominios.strip()]
+    if processos.strip():
+        args += ["--processos", processos.strip()]
+    if not bloquear_chrome:
+        args += ["--sem-chrome"]
+    if not bloquear_firefox:
+        args += ["--sem-firefox"]
+    return _acao_foco(request, args)
+
+
+@app.post("/foco/perfil/remover")
+async def foco_perfil_remover(request: Request, id: int = Form(...)):
+    """Remover perfil (nível 3 — destrutivo, pede confirmação no navegador)."""
+    return _acao_foco(request, ["foco", "perfil", "remover", str(id), "--forcar"])
+
+
+@app.post("/foco/config/ciclo")
+async def foco_config_ciclo(request: Request, estado: str = Form(...)):
+    if estado not in ("ligar", "desligar"):
+        return _painel_foco(request, erro="estado inválido (use ligar ou desligar)")
+    return _acao_foco(request, ["foco", "config", "ciclo", estado])
+
+
+@app.post("/foco/config/whitelist")
+async def foco_config_whitelist(request: Request, dominios: str = Form(...)):
+    return _acao_foco(request, ["foco", "config", "whitelist", "--adicionar", dominios.strip()])
+
+
+@app.post("/foco/config/definir-padrao")
+async def foco_config_definir_padrao(request: Request, id: int = Form(...)):
+    return _acao_foco(request, ["foco", "config", "definir-padrao", str(id)])
+
+
 # ===== Conhecimento =====
 
 @app.get("/conhecimento", response_class=HTMLResponse)

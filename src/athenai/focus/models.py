@@ -140,6 +140,9 @@ class FocusConfig(Base):
     daemon_ativo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     daemon_intervalo_segundos: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
 
+    # Integração com o ciclo: ativar foco ao iniciar bloco, desativar ao encerrar
+    foco_automatico_no_ciclo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     # Segurança: domínios que NUNCA devem ser bloqueados (whitelist)
     whitelist_dominios: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
 

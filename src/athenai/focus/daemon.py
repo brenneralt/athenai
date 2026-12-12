@@ -23,6 +23,9 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+# focus_sessions referencia study_block/study_session: sem este import o
+# flush ao expirar a sessão explodia (NoReferencedTableError) em loop.
+import athenai.questions.models  # noqa: F401
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
 from athenai.focus.blocker import FocusBlocker
@@ -34,8 +37,8 @@ from athenai.focus.models import (
     FocusSessionStatus,
 )
 
-# Configuração de logging
-DAEMON_LOG_FILE = Path("/var/log/athenai-focus-daemon.log")
+# Configuração de logging - usa diretório do usuário para não precisar de root
+DAEMON_LOG_FILE = Path.home() / ".local/state/athenai/focus/daemon.log"
 DAEMON_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(
@@ -87,13 +90,28 @@ class FocusDaemon:
             bloquear_firefox=snap.get("bloquear_firefox", True),
             status=FocusProfileStatus.ATIVO,
         )
-        return FocusBlocker(perfil)
+        whitelist = snap.get("whitelist", [])
+        return FocusBlocker(perfil, whitelist=whitelist)
 
     def _verificar_sessao_expirou(self, sessao: FocusSession) -> bool:
         """Verifica se a sessão expirou (tempo previsto acabou)."""
         if not sessao.prevista_terminar_em:
             return False
-        return datetime.now(timezone.utc) >= sessao.prevista_terminar_em
+        prevista = sessao.prevista_terminar_em
+        # Garante que ambos são offset-aware para comparação
+        if prevista.tzinfo is None:
+            prevista = prevista.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) >= prevista
+
+    def _sessao_criada_recentemente(self, sessao: FocusSession, segundos: int = 30) -> bool:
+        """Sessão criada há pouco (ativação ainda em andamento no CLI/GUI)."""
+        criada = sessao.iniciada_em
+        if criada is None:
+            return False
+        if criada.tzinfo is None:
+            criada = criada.replace(tzinfo=timezone.utc)
+        idade = (datetime.now(timezone.utc) - criada).total_seconds()
+        return 0 <= idade <= segundos
 
     def _ciclo_verificacao(self) -> None:
         """Um ciclo de verificação e reaplicação."""
@@ -118,21 +136,39 @@ class FocusDaemon:
                 logger.info(f"Sessão #{sessao.id} expirou, desativando foco")
                 sessao.status = FocusSessionStatus.EXPIRADA
                 sessao.terminada_em = datetime.now(timezone.utc)
-                if self._blocker:
-                    self._blocker.remover()
-                    self._blocker = None
+                # Daemon recém-iniciado ainda não carregou o blocker:
+                # recarrega do snapshot, senão hosts/políticas ficavam
+                # bloqueados para sempre após expirar no restart.
+                blocker = self._blocker or self._carregar_blocker_da_sessao(db, sessao)
+                if blocker:
+                    resultado = blocker.remover()
+                    logger.info(f"Bloqueio removido na expiração: {resultado}")
+                self._blocker = None
+                self._sessao_id = None
                 db.commit()
                 return
 
             # 3. Se sessão mudou, recarrega blocker
             if sessao.id != self._sessao_id:
-                logger.info(f"Nova sessão ativa: #{sessao.id} ({sessao.perfil_snapshot.get('nome')})")
+                snap = sessao.perfil_snapshot or {}
+                if "aplicacao" not in snap and self._sessao_criada_recentemente(sessao):
+                    # CLI/GUI cria a sessão e só depois aplica o bloqueio:
+                    # sem "aplicacao" no snapshot, a ativação está em
+                    # andamento — verificar agora reaplicaria por cima
+                    # (outro pedido root) em corrida com quem está ativando.
+                    logger.info(
+                        f"Sessão #{sessao.id} em ativação (sem aplicacao); aguardando"
+                    )
+                    return
+                logger.info(f"Nova sessão ativa: #{sessao.id} ({snap.get('nome')})")
                 self._blocker = self._carregar_blocker_da_sessao(db, sessao)
                 self._sessao_id = sessao.id
                 if self._blocker:
-                    # Aplica imediatamente
-                    resultado = self._blocker.aplicar()
-                    logger.info(f"Bloqueio aplicado: {resultado}")
+                    # Só verifica/reaplica o que faltar: reaplicar do zero
+                    # reescreveria hosts/políticas já aplicados pelo CLI —
+                    # outro pedido de senha root à toa.
+                    resultado = self._blocker.verificar_e_reaplicar()
+                    logger.info(f"Verificação da nova sessão: {resultado}")
                 return
 
             # 4. Mesma sessão - verifica e reaplica se necessário
@@ -162,21 +198,40 @@ class FocusDaemon:
         logger.info("Daemon encerrado")
 
 
+def _outro_daemon_vivo(pid_file: Path, meu_pid: int) -> bool:
+    """True se o pidfile aponta para OUTRO processo vivo.
+
+    O CLI grava o PID do filho no pidfile logo após o Popen; sem
+    ignorar o próprio PID, o daemon recém-nascido se autodetectava
+    como "já rodando" e morria na largada (corrida CLI×daemon).
+    """
+    if not pid_file.exists():
+        return False
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (ValueError, OSError):
+        return False
+    if pid == meu_pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False  # PID morto: arquivo obsoleto
+    except PermissionError:
+        return True  # Existe, só não é nosso
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description="AthenAI Focus Daemon")
     parser.add_argument("--intervalo", type=int, default=5, help="Intervalo de verificação (segundos)")
     args = parser.parse_args()
 
-    # Verifica se já está rodando (arquivo PID)
-    pid_file = Path("/var/run/athenai-focus-daemon.pid")
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text().strip())
-            os.kill(pid, 0)
-            logger.error(f"Daemon já rodando (PID {pid})")
-            sys.exit(1)
-        except (ValueError, ProcessLookupError, PermissionError):
-            pass  # PID inválido ou processo morto, continua
+    # Verifica se já está rodando (arquivo PID) - usa diretório do usuário
+    pid_file = Path.home() / ".local/state/athenai/focus/daemon.pid"
+    if _outro_daemon_vivo(pid_file, os.getpid()):
+        logger.error(f"Daemon já rodando (PID {pid_file.read_text().strip()})")
+        sys.exit(1)
 
     # Escreve PID
     pid_file.parent.mkdir(parents=True, exist_ok=True)

@@ -1077,9 +1077,13 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 sessao = mod_ciclo.iniciar_bloco(db, getattr(args, "bloco", None))
                 db.commit()
                 bloco = db.get(StudyBlock, sessao.block_id)
+                # Integração foco: ativa bloqueio junto ao bloco (se ligado)
+                from athenai.focus.integracao import _msg_aplicacao, ativar_foco_no_bloco
+                resumo_foco = ativar_foco_no_bloco(db, bloco.id)
+                db.commit()
                 _imprimir_ciclo(
                     db, args, escrever,
-                    f"Sessão iniciada: {mod_ciclo._rotulo(bloco)}",
+                    f"Sessão iniciada: {mod_ciclo._rotulo(bloco)}{_msg_aplicacao(resumo_foco)}",
                 )
                 return 0
 
@@ -1090,6 +1094,10 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     resultado=args.resultado,
                     motivo=getattr(args, "motivo", None),
                 )
+                db.commit()
+                # Integração foco: desativa bloqueio ao fim do bloco
+                from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
+                resumo_foco = desativar_foco_no_bloco(db)
                 db.commit()
                 if args.resultado == "concluido":
                     proximo = mod_ciclo.proximo_bloco(
@@ -1105,7 +1113,7 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                         f"Sessão interrompida em {mod_ciclo._rotulo(bloco)} — "
                         "o ciclo continua exatamente neste bloco."
                     )
-                _imprimir_ciclo(db, args, escrever, msg)
+                _imprimir_ciclo(db, args, escrever, f"{msg}{_msg_aplicacao(resumo_foco)}")
                 return 0
 
             if sub == "bloco-adiar":
@@ -1114,9 +1122,12 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     motivo=getattr(args, "motivo", None),
                 )
                 db.commit()
+                from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
+                resumo_foco = desativar_foco_no_bloco(db)
+                db.commit()
                 _imprimir_ciclo(
                     db, args, escrever,
-                    f"Bloco adiado: {mod_ciclo._rotulo(bloco)}.",
+                    f"Bloco adiado: {mod_ciclo._rotulo(bloco)}.{_msg_aplicacao(resumo_foco)}",
                 )
                 return 0
 
@@ -1125,9 +1136,12 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     db, getattr(args, "bloco", None), motivo=args.motivo
                 )
                 db.commit()
+                from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
+                resumo_foco = desativar_foco_no_bloco(db)
+                db.commit()
                 _imprimir_ciclo(
                     db, args, escrever,
-                    f"Bloco pulado: {mod_ciclo._rotulo(bloco)}.",
+                    f"Bloco pulado: {mod_ciclo._rotulo(bloco)}.{_msg_aplicacao(resumo_foco)}",
                 )
                 return 0
 
@@ -2054,11 +2068,16 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--disciplinas", nargs="+", default=None, help="disciplinas (padrão: todas do edital)")
     diag.add_argument("--qtd", type=int, default=5, help="questões por disciplina")
     diag.add_argument("--iniciar", action="store_true", help="iniciar nova sessão")
+    diag.add_argument("--criar-itens", action="store_true", help="criar itens automaticamente (modo não-interativo)")
     diag.add_argument("--continuar", type=int, default=None, help="continuar sessão pelo ID")
     diag.add_argument("--relatorio", type=int, default=None, help="gerar relatório da sessão pelo ID")
     diag.add_argument("--listar", action="store_true", help="listar sessões")
     diag.add_argument("--sessao", type=int, default=None, help="ID da sessão (para --item)")
     diag.add_argument("--item", type=int, default=None, help="ver item específico do diagnóstico (navegação questão-a-questão)")
+    diag.add_argument("--responder", type=int, default=None, help="responder item pelo ID (requer --sessao)")
+    diag.add_argument("--resposta", type=str, default=None, help="resposta: A/B/C/D/E/PULEI")
+    diag.add_argument("--tempo", type=int, default=None, help="tempo em segundos (opcional)")
+    diag.add_argument("--confianca", type=int, default=None, help="confiança declarada 0-5 (opcional)")
     diag.add_argument("--json", action="store_true", help="saída JSON para GUI")
 
     # Coordenador de estudos (ADR-011, etapa 1 aprovada em 12/12/2026)
