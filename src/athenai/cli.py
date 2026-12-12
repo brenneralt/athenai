@@ -2115,6 +2115,13 @@ def main(argv: list[str] | None = None) -> int:
     c_responder.add_argument("--pular", action="store_true", help="pular por 14 dias (sem criar fato)")
     c_responder.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    c_desfazer = sub_coord.add_parser(
+        "desfazer",
+        help="desfaz proposta nível 2 aplicada, se nada mudou depois (ADR-011 §10.6)",
+    )
+    c_desfazer.add_argument("id", type=int, help="ID da proposta aplicada (veja `coordenador caixa`)")
+    c_desfazer.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     args = parser.parse_args(argv)
 
     if args.comando == "gui":

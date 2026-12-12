@@ -224,6 +224,7 @@ def test_tick_sem_pendencias_registra_execucao(db):
         "suprimidas": 0,
         "perguntas_suprimidas": 0,
         "executadas": 0,
+        "executadas_nivel_2": 0,
         "falharam": 0,
         "pendentes": 0,
     }

@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from athenai.core.config import Settings
 from athenai.core.database import make_engine, make_session_factory
-from athenai.coordenador import pausa, perguntas
+from athenai.coordenador import execucao, pausa, perguntas
 from athenai.coordenador.tick import (
     ErroCoordenador,
     caixa_de_entrada,
@@ -57,6 +57,8 @@ def executar_coordenador(
             return _retomar(args, escrever, Sessao)
         if args.subcomando == "responder":
             return _responder(args, escrever, Sessao)
+        if args.subcomando == "desfazer":
+            return _desfazer(args, escrever, Sessao)
     except SQLAlchemyError as exc:
         # mensagem limpa (nunca traceback): a GUI exibe o stdout na banner
         causa = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
@@ -97,6 +99,7 @@ def _rodar(args, escrever, Sessao) -> int:
         "suprimidas": resultado.suprimidas,
         "perguntas_suprimidas": resultado.perguntas_suprimidas,
         "executadas": resultado.executadas,
+        "executadas_nivel_2": resultado.executadas_nivel_2,
         "falharam": resultado.falharam,
         "pendentes": resultado.pendentes,
         "erro": resultado.erro,
@@ -143,6 +146,7 @@ def _rodar(args, escrever, Sessao) -> int:
             f"{resultado.expiradas} expirada(s), "
             f"{resultado.suprimidas} suprimida(s), "
             f"{resultado.executadas} ação(ões) nível 1 executada(s), "
+            f"{resultado.executadas_nivel_2} nível 2, "
             f"{resultado.falharam} falhada(s), "
             f"{resultado.pendentes} pendente(s) no total"
         )
@@ -207,6 +211,29 @@ def _responder(args, escrever, Sessao) -> int:
     return 0
 
 
+def _desfazer(args, escrever, Sessao) -> int:
+    """Desfaz proposta nível 2 aplicada, se o estado não tiver mudado (§10.6)."""
+    with Sessao() as db:
+        try:
+            dados = execucao.desfazer(db, args.id)
+        except execucao.ErroDesfazer as exc:
+            db.rollback()
+            if getattr(args, "json", False):
+                escrever(json.dumps({"erro": str(exc)}, ensure_ascii=False))
+            else:
+                escrever(f"✗ {exc}")
+            return 2
+        db.commit()
+    if getattr(args, "json", False):
+        escrever(json.dumps(dados, ensure_ascii=False))
+        return 0
+    escrever(
+        f"Proposta #{dados['proposta_id']} desfeita — bloco #{dados['bloco_id']} "
+        f"voltou para '{dados['estado_restaurado']}'."
+    )
+    return 0
+
+
 def _caixa(args, escrever, Sessao) -> int:
     """Lista a caixa de entrada (propostas + painel de saúde)."""
     estado = getattr(args, "estado", None) or "pendente"
@@ -266,6 +293,11 @@ def _caixa(args, escrever, Sessao) -> int:
             escrever(
                 f"  ação: {acao_tipo} — executada automaticamente "
                 "(nível 1, auditada)"
+            )
+        elif p["estado"] == "aplicada" and p["nivel"] == "2":
+            escrever(
+                f"  ação: {acao_tipo} — executada automaticamente "
+                f"(nível 2, reversível: `athenai coordenador desfazer {p['id']}`)"
             )
         elif p["nivel"] == "pergunta" and p["estado"] == "pendente":
             escrever(

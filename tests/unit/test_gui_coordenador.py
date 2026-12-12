@@ -138,6 +138,7 @@ def _falso_cli(monkeypatch, m, payload: dict | None, exit_code: int = 0,
             ["coordenador", "pausar"],
             ["coordenador", "retomar"],
             ["coordenador", "responder"],
+            ["coordenador", "desfazer"],
         ):
             stdout = acao_texto
         else:
@@ -298,3 +299,62 @@ def test_responder_nao_sei_e_pular_disparam_cli(gui, monkeypatch):
     )
     assert resp.status_code == 200
     assert ["coordenador", "responder", "7", "--json", "--pular"] in chamadas
+
+
+# ============================================ etapa 4: desfazer nível 2 (§10.6)
+
+CAIXA_NIVEL2_APLICADA = {
+    "saude": {
+        "ultima_execucao": {
+            "id": 2, "gatilho": "cli",
+            "iniciado_em": "2026-12-12T10:00:00+00:00",
+            "terminado_em": "2026-12-12T10:00:01+00:00",
+            "resultado": "ok",
+            "resumo": {"propostas_novas": 0, "executadas_nivel_2": 1, "pendentes": 0},
+            "erro": None,
+        },
+        "pendentes": 0,
+        "perguntas_abertas": 0,
+        "perguntas_hoje": 0,
+        "erros_recentes": [],
+        "pausa": {"pausada": False, "pausada_em": None,
+                  "pausada_por": None, "motivo": None},
+    },
+    "propostas": [
+        {
+            "id": 9, "tipo": "bloco_adiado", "nivel": "2", "estado": "aplicada",
+            "titulo": "Bloco adiado há mais de 7 dias: Língua Portuguesa",
+            "justificativa": "Reagendamento automático reversível.",
+            "evidencias": [{"origem": "study_block", "data": "2026-12-12",
+                            "resumo": "Bloco #3 adiado", "confianca": "alta"}],
+            "acao": {"tipo": "reagendar_bloco_adiado", "params": {"bloco_id": 3}},
+            "reversivel": True,
+            "fingerprint": "abcdef0123456789abcdef0123456789",
+            "validade": "2026-12-19T10:00:00+00:00",
+            "criado_em": "2026-12-12T10:00:01+00:00",
+            "decidido_em": "2026-12-12T10:00:01+00:00",
+            "resposta_tipo": None, "resposta_texto": None,
+        }
+    ],
+}
+
+
+def test_pagina_mostra_botao_desfazer_na_aplicada_nivel2(gui, monkeypatch):
+    m, cliente = gui
+    _falso_cli(monkeypatch, m, CAIXA_NIVEL2_APLICADA)
+
+    resp = cliente.get("/coordenador")
+    assert resp.status_code == 200
+    assert "/coordenador/desfazer" in resp.text
+    assert "Desfazer" in resp.text
+
+
+def test_desfazer_dispara_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, CAIXA_VAZIA,
+                          acao_texto="Proposta #9 desfeita")
+
+    resp = cliente.post("/coordenador/desfazer", data={"id": 9})
+    assert resp.status_code == 200
+    assert ["coordenador", "desfazer", "9", "--json"] in chamadas
+    assert "desfeita" in resp.text

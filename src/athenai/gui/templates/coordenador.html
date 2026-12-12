@@ -163,12 +163,23 @@
                   <strong>Ação:</strong> <code>{{ p.acao.tipo }}</code>
                   {% if p.estado == 'aplicada' and p.nivel == '1' %}
                   — executada automaticamente (nível 1, auditada com evidências)
+                  {% elif p.estado == 'aplicada' and p.nivel == '2' %}
+                  — executada automaticamente (nível 2, desfazível abaixo se nada mudou)
+                  {% elif p.estado == 'desfeita' %}
+                  — ação desfeita pelo usuário (snapshot restaurado, auditada)
                   {% else %}
                   — <em>não executada</em> (aguarda decisão do usuário)
                   {% endif %}
               </span>
               <span class="form-text">fingerprint {{ p.fingerprint[:12] }}…</span>
-              {% if p.resposta_tipo %}
+              {% if p.nivel == '2' and p.estado == 'aplicada' %}
+              <form method="post" action="/coordenador/desfazer" class="mt-2">
+                  <input type="hidden" name="id" value="{{ p.id }}">
+                  <button class="btn btn-outline-warning btn-sm" type="submit">
+                      <i class="bi bi-arrow-counterclockwise"></i> Desfazer (só se nada mudou depois)
+                  </button>
+              </form>
+              {% elif p.resposta_tipo %}
               <span><strong>Sua resposta:</strong> {{ p.resposta_tipo }}{% if p.resposta_texto %} — “{{ p.resposta_texto }}”{% endif %}</span>
               {% elif p.nivel == 'pergunta' and p.estado == 'pendente' %}
               <form method="post" action="/coordenador/pergunta/responder" class="mt-2">

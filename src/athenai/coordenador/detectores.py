@@ -30,6 +30,10 @@ from athenai.coordenador.models import NIVEIS_AUTONOMIA, TIPOS_PROPOSTA
 JANELA_PRIMEIRA_EXECUCAO = 7
 #: teto de versões de edital por tick (evita inundar a caixa)
 LIMITE_EDITAIS_POR_TICK = 50
+#: bloco adiado há pelo menos este nº de dias sem resposta à pergunta
+#: (a pergunta expira em 7 dias — §3.5) vira proposta nível 2 de
+#: reagendamento automático com desfazer (ADR-011 §3.4, etapa 4)
+DIAS_PARA_REAGENDAMENTO_AUTOMATICO = 7
 
 
 # --------------------------------------------------------------------- dados
@@ -87,6 +91,8 @@ class Retrato:
     revisoes_vencidas: tuple[SpacedRepetitionCard, ...] = ()
     #: blocos com estado "adiado" do plano ativo
     blocos_adiados: tuple[StudyBlock, ...] = ()
+    #: subconjunto dos adiados parados há >= DIAS_PARA_REAGENDAMENTO_AUTOMATICO
+    blocos_adiados_antigos: tuple[StudyBlock, ...] = ()
     #: None = entrevista nunca feita; dict {"sessao_id", "lacunas": [...]}
     lacuna_perfil: dict | None = None
     #: versões de edital "conferido" desde a última execução
@@ -158,10 +164,19 @@ def construir_retrato(
         .limit(LIMITE_EDITAIS_POR_TICK)
     ).all()
 
+    corte_reagendamento = hoje - timedelta(days=DIAS_PARA_REAGENDAMENTO_AUTOMATICO)
+    adiados_antigos = tuple(
+        b for b in blocos
+        if b.atualizado_em is not None
+        and (b.atualizado_em.date() if b.atualizado_em.tzinfo is None
+             else b.atualizado_em.astimezone(timezone.utc).date()) <= corte_reagendamento
+    )
+
     return Retrato(
         hoje=hoje,
         revisoes_vencidas=tuple(revisoes),
         blocos_adiados=tuple(blocos),
+        blocos_adiados_antigos=adiados_antigos,
         lacuna_perfil=lacuna,
         editais_novos=tuple(editais),
     )
@@ -206,9 +221,17 @@ def detectar_revisoes_vencidas(retrato: Retrato) -> list[PropostaSugerida]:
 
 
 def detectar_blocos_adiados(retrato: Retrato) -> list[PropostaSugerida]:
-    """Pergunta: bloco adiado precisa de decisão — reagendar ou manter (§3.5)."""
+    """Pergunta: bloco adiado precisa de decisão — reagendar ou manter (§3.5).
+
+    Adiados há >=7 dias não viram pergunta: quem cobre esse caso é o
+    detector de reagendamento automático nível 2 (etapa 4) — perguntar e
+    reagendar o mesmo bloco no mesmo tick seria ruído (§10.11).
+    """
+    antigos = {b.id for b in retrato.blocos_adiados_antigos}
     propostas: list[PropostaSugerida] = []
     for bloco in retrato.blocos_adiados:
+        if bloco.id in antigos:
+            continue
         topico = bloco.topico_texto or bloco.disciplina_nome
         propostas.append(
             PropostaSugerida(
@@ -235,6 +258,52 @@ def detectar_blocos_adiados(retrato: Retrato) -> list[PropostaSugerida]:
                 acao={"tipo": "perguntar_reagendamento",
                       "params": {"bloco_id": bloco.id}},
                 dedup_key=f"bloco_adiado:{bloco.id}",
+                reversivel=True,
+            )
+        )
+    return propostas
+
+
+def detectar_reagendamento_automatico(retrato: Retrato) -> list[PropostaSugerida]:
+    """Nível 2: bloco adiado há >=7 dias sem resposta à pergunta (§3.4).
+
+    O efeito é reversível (snapshot + desfazer condicional na execução):
+    adiado → pendente, sem alterar ordem nem conteúdo. Se o usuário
+    respondeu à pergunta, o bloco já saiu do estado adiado (ou foi
+    mantido com interação recente) e este detector não dispara.
+    """
+    propostas: list[PropostaSugerida] = []
+    for bloco in retrato.blocos_adiados_antigos:
+        topico = bloco.topico_texto or bloco.disciplina_nome
+        ult = bloco.atualizado_em
+        ult_txt = ult.date().isoformat() if ult else "?"
+        propostas.append(
+            PropostaSugerida(
+                tipo="bloco_adiado",
+                nivel="2",
+                titulo=f"Bloco adiado há mais de {DIAS_PARA_REAGENDAMENTO_AUTOMATICO} dias: {bloco.disciplina_nome} — {topico}",
+                justificativa=(
+                    "O bloco está adiado desde "
+                    f"{ult_txt} e a pergunta sobre ele expirou sem resposta "
+                    "(etapa 3). Reagendar (adiado → pendente) é alteração "
+                    "reversível de nível 2: o executor guarda snapshot e o "
+                    "desfazer só restaura se nada mudou depois (§3.4/§10.6)."
+                ),
+                evidencias=(
+                    Evidencia(
+                        origem="study_block",
+                        data=retrato.hoje.isoformat(),
+                        resumo=(
+                            f"Bloco #{bloco.id} (ordem {bloco.ordem}, tipo {bloco.tipo}) "
+                            f"adiado, última alteração em {ult_txt}"
+                            + (f": {bloco.justificativa}" if bloco.justificativa else "")
+                        ),
+                        confianca="alta",
+                    ),
+                ),
+                acao={"tipo": "reagendar_bloco_adiado",
+                      "params": {"bloco_id": bloco.id}},
+                dedup_key=f"bloco_adiado_reagendar:{bloco.id}",
                 reversivel=True,
             )
         )
@@ -342,6 +411,7 @@ def detectar_tudo(retrato: Retrato) -> list[PropostaSugerida]:
     return (
         detectar_revisoes_vencidas(retrato)
         + detectar_blocos_adiados(retrato)
+        + detectar_reagendamento_automatico(retrato)
         + detectar_lacuna_perfil(retrato)
         + detectar_editais_novos(retrato)
     )

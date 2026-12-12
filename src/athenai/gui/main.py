@@ -2587,6 +2587,14 @@ async def coordenador_pergunta_responder(
     return _coordenador_acao(request, args)
 
 
+@app.post("/coordenador/desfazer")
+async def coordenador_desfazer(request: Request, id: int = Form(...)):
+    """Desfaz proposta nível 2 (etapa 4) via CLI — recusa honesta se houve conflito."""
+    return _coordenador_acao(
+        request, ["coordenador", "desfazer", str(id), "--json"]
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
 

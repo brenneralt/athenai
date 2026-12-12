@@ -14,7 +14,8 @@ Execução nível 1 (§3.4): propostas pendentes nível 1 com ação na
 allowlist fechada (``execucao.ACOES_NIVEL_1``) são executadas e
 auditadas com evidências e resultado (§10.5). Falha de ação vira estado
 ``falhou`` com erro sanitizado e não derruba o tick (§10.14). Propostas
-de nível 2, 3 e perguntas continuam apenas pendentes na caixa.
+nível 2 (etapa 4) executam com snapshot e desfazer condicional; nível 3
+e perguntas continuam apenas pendentes na caixa.
 
 Dry-run (§6): ``dry_run=True`` não escreve nada em banco — nem run, nem
 proposta, nem auditoria — e devolve o que seria proposto.
@@ -92,6 +93,7 @@ class ResultadoTick:
     suprimidas: int = 0
     perguntas_suprimidas: int = 0  # orçamento/supressão de perguntas (etapa 3)
     executadas: int = 0
+    executadas_nivel_2: int = 0  # reversíveis com desfazer (etapa 4)
     falharam: int = 0
     pendentes: int = 0
     erro: str | None = None
@@ -205,6 +207,10 @@ def _executar(
         # revalidadas; falha honesta por proposta (§10.14)
         rodada = execucao.executar_pendentes_nivel_1(db, chaves_atuais)
 
+        # execução nível 2 (etapa 4, §3.4): reversível com snapshot +
+        # desfazer condicional; pausa já barrada acima (§6)
+        rodada2 = execucao.executar_pendentes_nivel_2(db, chaves_atuais)
+
         pendentes = len(
             db.scalars(
                 select(CoordinatorProposal).where(
@@ -220,7 +226,8 @@ def _executar(
             "suprimidas": suprimidas,
             "perguntas_suprimidas": perg_suprimidas,
             "executadas": rodada.executadas,
-            "falharam": rodada.falhadas,
+            "executadas_nivel_2": rodada2.executadas,
+            "falharam": rodada.falhadas + rodada2.falhadas,
             "pendentes": pendentes,
         }
         run.terminado_em = datetime.now(timezone.utc)
@@ -259,7 +266,8 @@ def _executar(
             suprimidas=suprimidas,
             perguntas_suprimidas=perg_suprimidas,
             executadas=rodada.executadas,
-            falharam=rodada.falhadas,
+            executadas_nivel_2=rodada2.executadas,
+            falharam=rodada.falhadas + rodada2.falhadas,
             pendentes=pendentes,
         )
     except Exception as exc:  # noqa: BLE001 — toda falha é registrada e relatada
