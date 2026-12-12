@@ -1,6 +1,6 @@
 # Roadmap futuro — AthenAI
 
-> **Status:** proposta registrada em 10/12/2026. Não implementada e fora do escopo de desenvolvimento atual. A execução depende de priorização e autorização explícita do usuário.
+> **Status:** proposta registrada em 10/12/2026. **Fase 1 do Coordenador (ADR-011) aprovada em 12/12/2026** — as demais fases continuam fora do escopo atual e dependem de autorização explícita.
 >
 > Este arquivo registra funcionalidades futuras sem antecipar código, tabelas, migrações ou dependências. A Especificação Mestra (GEMINI.md) continua sendo a referência normativa; qualquer mudança de escopo exige revisão formal.
 
