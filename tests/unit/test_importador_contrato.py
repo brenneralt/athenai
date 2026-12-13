@@ -211,6 +211,50 @@ class TestContratoDeImportacao:
         assert resultado["importadas"] == 1
         assert db_session.query(Question).one().gabarito == "B"
 
+    def test_reimportar_sem_numero_ignora_sem_erros(self, db_session, tmp_path):
+        """Sem questao_numero, reimportar ignora duplicatas (não erra por item).
+
+        Regressão reproduzida (prompt 01, lote 2.4): o fixture real não tem
+        questao_numero e a reimportação devolvia 14 erros "Multiple rows"
+        com 0 ignoradas.
+        """
+        dados = [
+            _questao(questao_numero=None, enunciado="Primeira?"),
+            _questao(questao_numero=None, enunciado="Segunda?", gabarito="B"),
+        ]
+        primeira = _importar(db_session, tmp_path, dados, nome="a.json")
+        assert primeira["importadas"] == 2
+
+        segunda = _importar(db_session, tmp_path, dados, nome="b.json")
+        assert segunda["importadas"] == 0
+        assert segunda["ignoradas_duplicadas"] == 2
+        assert segunda["erros"] == []
+        assert db_session.query(Question).count() == 2
+
+    def test_anulada_persiste_e_ausente_vira_false(self, db_session, tmp_path):
+        """Anulada é estado próprio, distinto de sem-gabarito (lote 2.2)."""
+        sem_chave = _questao(questao_numero=3)
+        dados = [
+            _questao(questao_numero=1, anulada=True, gabarito="A"),
+            _questao(questao_numero=2, anulada=False, gabarito=None),
+            sem_chave,
+        ]
+        resultado = _importar(db_session, tmp_path, dados)
+
+        assert resultado["importadas"] == 3
+        assert resultado["erros"] == []
+        questoes = db_session.query(Question).order_by(Question.questao_numero).all()
+        assert [q.anulada for q in questoes] == [True, False, False]
+        # anulada com gabarito E sem-gabarito não-anulada coexistem
+        assert questoes[0].gabarito == "A"
+        assert questoes[1].gabarito is None
+
+    def test_anulada_tipo_invalido_vira_erro(self, db_session, tmp_path):
+        resultado = _importar(db_session, tmp_path, [_questao(anulada="sim")])
+        assert resultado["importadas"] == 0
+        assert len(resultado["erros"]) == 1
+        assert "anulada" in resultado["erros"][0]
+
     def test_gabarito_tipo_invalido_vira_erro(self, db_session, tmp_path):
         resultado = _importar(db_session, tmp_path, [_questao(gabarito=5)])
         assert resultado["importadas"] == 0
@@ -258,7 +302,9 @@ class TestContratoDeImportacao:
         primeira = _importar(db_session, tmp_path, dados, nome="a.json")
         segunda = _importar(db_session, tmp_path, dados, nome="b.json")
 
-        assert primeira == {"importadas": 2, "ignoradas_duplicadas": 0, "erros": []}
+        assert primeira == {
+            "importadas": 2, "ignoradas_duplicadas": 0, "atualizadas": 0, "erros": []
+        }
         assert segunda["importadas"] == 0
         assert segunda["ignoradas_duplicadas"] == 2
         assert db_session.query(Question).count() == 2
@@ -314,6 +360,73 @@ class TestDedupPorIdExterno:
         assert segunda["ignoradas_duplicadas"] == 1
         assert db_session.query(Question).count() == 1
 
+    def test_reimportacao_sincroniza_apenas_anulada_por_id_externo(
+        self, db_session, tmp_path
+    ):
+        """Política (saneamento prompt 01): por id_externo, só `anulada` sincroniza.
+
+        A banca anula depois da 1ª importação; a reimportação marca a questão
+        sem tocar enunciado/gabarito gravados nem o histórico de tentativas.
+        """
+        from athenai.questions.models import Attempt
+
+        _importar(
+            db_session, tmp_path,
+            [_questao(questao_numero=1, id_externo="conc-9", anulada=False)],
+            nome="a.json",
+        )
+        questao = db_session.query(Question).one()
+        db_session.add(Attempt(
+            question_id=questao.id, resposta="A", acerto=True,
+            nivel_assistencia="independente", tipo_sessao="estudo",
+        ))
+        db_session.flush()
+
+        resultado = _importar(
+            db_session, tmp_path,
+            [_questao(questao_numero=1, id_externo="conc-9", anulada=True,
+                      gabarito="B", enunciado="Texto novo da banca")],
+            nome="b.json",
+        )
+
+        assert resultado["importadas"] == 0
+        assert resultado["atualizadas"] == 1
+        assert resultado["ignoradas_duplicadas"] == 0
+        db_session.refresh(questao)
+        assert questao.anulada is True
+        # nada mais é sobrescrito: o histórico pertence ao texto importado
+        assert questao.enunciado == "Assinale a opção correta:"
+        assert questao.gabarito == "A"
+        assert db_session.query(Attempt).filter_by(question_id=questao.id).count() == 1
+
+        # Reimportar de novo com o mesmo estado: duplicata comum, sem atualizar
+        de_novo = _importar(
+            db_session, tmp_path,
+            [_questao(questao_numero=1, id_externo="conc-9", anulada=True)],
+            nome="c.json",
+        )
+        assert de_novo["atualizadas"] == 0
+        assert de_novo["ignoradas_duplicadas"] == 1
+
+    def test_reimportacao_sem_id_externo_nao_atualiza_anulada(
+        self, db_session, tmp_path
+    ):
+        """Sem identidade estável, dedup continua insert-only (não sincroniza)."""
+        _importar(
+            db_session, tmp_path,
+            [_questao(questao_numero=5, anulada=False)],
+            nome="a.json",
+        )
+        resultado = _importar(
+            db_session, tmp_path,
+            [_questao(questao_numero=5, anulada=True)],
+            nome="b.json",
+        )
+
+        assert resultado["atualizadas"] == 0
+        assert resultado["ignoradas_duplicadas"] == 1
+        assert db_session.query(Question).one().anulada is False
+
     def test_id_externo_nulo_nao_cobra_unicidade(self, db_session, tmp_path):
         """Questões sem ID externo convivem: o índice único é parcial."""
         dados = [
@@ -330,6 +443,28 @@ class TestDedupPorIdExterno:
 
 class TestSimuladoSemGabarito:
     """`gerar_simulado` nunca seleciona questão sem gabarito (regra em código)."""
+
+    def test_gerar_simulado_exclui_questao_anulada_com_gabarito(self, db_session):
+        """Anulada com gabarito também fica fora — não é correção válida."""
+        ids = _semear_questoes(db_session, com_gabarito=3, sem_gabarito=0)
+        anulada = db_session.get(Question, ids[0])
+        anulada.anulada = True
+        db_session.flush()
+
+        simulado = gerar_simulado(
+            db_session,
+            edital_chave="ibge-03-2026",
+            cargo="Recenseador",
+            nome="Simulado sem anulada",
+            composicao=[DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=3)],
+            seed=7,
+        )
+
+        itens = db_session.query(SimuladoItem).filter_by(
+            simulado_id=simulado.id
+        ).all()
+        assert len(itens) == 2  # parcial: só 2 válidas
+        assert {item.question_id for item in itens} == set(ids[1:])
 
     def test_gerar_simulado_exclui_questoes_sem_gabarito(self, db_session):
         ids_com_gabarito = _semear_questoes(

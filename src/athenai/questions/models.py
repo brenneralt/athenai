@@ -105,9 +105,14 @@ class Question(Base):
 
     # Conteúdo
     enunciado: Mapped[str] = mapped_column(Text)
-    # None = questão anulada ou sem gabarito divulgado (Lote B). Um simulado
-    # nunca a seleciona — ver `simulados.gerar_simulado`.
+    # None = sem gabarito divulgado. Anulada é coisa separada (coluna
+    # `anulada`): questão anulada pela banca pode até ter tido gabarito
+    # provisório, mas não é correção válida — simulado/diagnóstico nunca
+    # a selecionam (prompt 01, lote 2.2).
     gabarito: Mapped[str | None] = mapped_column(String(10), nullable=True)  # A, B, C, D, E
+    anulada: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("0"), default=False
+    )
     alternativas: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"A": "texto", "B": "texto"}
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)  # lei, imagem, tabela
 

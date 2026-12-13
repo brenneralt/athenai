@@ -194,14 +194,16 @@ def gerar_simulado(
     ordem = 1
 
     for disc_comp in composicao:
-        # Regra de negócio (Lote B): simulado NUNCA inclui questão sem
-        # gabarito — sem gabarito não há como corrigir a prova do usuário.
-        # O filtro acontece no ponto de SELEÇÃO, então a contagem de
-        # disponibilidade e a amostragem já desconsideram essas questões.
+        # Regra de negócio (Lote B + prompt 01 lote 2): simulado NUNCA inclui
+        # questão sem gabarito nem anulada — sem gabarito não há como corrigir
+        # a prova e anulada não é correção válida. O filtro acontece no ponto
+        # de SELEÇÃO, então a contagem de disponibilidade e a amostragem já
+        # desconsideram essas questões.
         query = (
             db.query(Question)
             .filter_by(cargo=cargo, disciplina=disc_comp.disciplina)
             .filter(Question.gabarito.is_not(None))
+            .filter(Question.anulada.is_(False))
         )
 
         if disc_comp.assuntos:

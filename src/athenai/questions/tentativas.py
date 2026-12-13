@@ -450,6 +450,10 @@ def buscar_questoes_para_diagnostico(
             select(Question)
             .where(Question.disciplina == disc)
             .where(Question.id.notin_(excluir))
+            # Diagnóstico corrige respostas: sem gabarito ou anulada, fora
+            # (prompt 01, lote 2.5 — anulada não contamina métricas).
+            .where(Question.gabarito.is_not(None))
+            .where(Question.anulada.is_(False))
             .order_by(func.random())
             .limit(questoes_por_disciplina)
         )

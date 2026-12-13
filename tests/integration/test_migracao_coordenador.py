@@ -44,14 +44,14 @@ def _tabelas(db_path: Path) -> set[str]:
     return {linha[0] for linha in linhas}
 
 
-def test_cadeia_atual_e_0025():
-    """A cadeia real termina em 0025 (etapa 3) sobre a 0024 (nada presumido)."""
+def test_cadeia_atual_e_0026():
+    """A cadeia real termina em 0026 (questão anulada) sobre a 0025 (nada presumido)."""
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0025_coordinator_pergunta_resp"
-    revisao = script.get_revision("0025_coordinator_pergunta_resp")
-    assert revisao.down_revision == "0024_coordinator_config"
+    assert script.get_current_head() == "0026_questao_anulada"
+    revisao = script.get_revision("0026_questao_anulada")
+    assert revisao.down_revision == "0025_coordinator_pergunta_resp"
 
 
 def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
@@ -69,6 +69,8 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
+    rodar("downgrade", "-1")              # 0026 → 0025: só a coluna anulada some
+    assert "question" in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0025 → 0024: só as colunas somem
 
     tabelas = _tabelas(db_path)
@@ -177,7 +179,9 @@ def test_0024_coordinator_config_schema_e_defaults(alembic_env):
                for nome in indices)
 
     # downgrade da 0024 remove só a tabela nova; re-upgrade recria.
-    # (head atual é a 0025: -1 volta à 0024 e -2 sai da etapa 2)
+    # (head atual é a 0026: -1 volta à 0025, -2 à 0024 e -3 sai da etapa 2)
+    rodar("downgrade", "-1")                        # 0026 → 0025
+    assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0025 → 0024
     assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0024 → 0023
@@ -210,7 +214,7 @@ def test_0025_resposta_pergunta_aditiva_e_reversivel(alembic_env):
     cols = _cols(db_path, "coordinator_proposal")
     assert {"resposta_tipo", "resposta_texto"} <= cols
 
-    rodar("downgrade", "-1")                        # volta à 0024
+    rodar("downgrade", "0024_coordinator_config")   # volta à 0024 (alvo explícito)
     cols = _cols(db_path, "coordinator_proposal")
     assert "resposta_tipo" not in cols and "resposta_texto" not in cols
     assert "coordinator_config" in _tabelas(db_path)   # etapas 1–2 intactas

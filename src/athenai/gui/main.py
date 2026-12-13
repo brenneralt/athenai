@@ -1101,6 +1101,34 @@ async def questoes_importar(
     return cmd_result(run_cli(args))
 
 
+def _opcoes_tentativas_erro_oob() -> str:
+    """<select> de erros atualizado para swap OOB após responder (saneamento).
+
+    Sem isto, o dropdown "Registrar Erro" só refrescava no reload da página
+    — a tentativa recém-registrada não aparecia (lacuna registrada na
+    validação de uso real 13/12/2026). Mesma fonte da página (`_lista_cli`
+    tentativas apenas-erros), só remontada e marcada para troca fora do
+    alvo principal do HTMX.
+    """
+    tentativas, _erro = _lista_cli(
+        ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"]
+    )
+    if tentativas:
+        opcoes = '<option value="" selected>Selecione a tentativa…</option>' + "".join(
+            '<option value="{}">{}</option>'.format(
+                _escape_html(str(t.get("id", ""))),
+                _escape_html(str(t.get("label", ""))),
+            )
+            for t in tentativas
+        )
+    else:
+        opcoes = '<option value="" selected>Nenhuma resposta errada registrada</option>'
+    return (
+        '<select class="form-select" name="attempt_id" id="erro-aid" '
+        f'hx-swap-oob="true">{opcoes}</select>'
+    )
+
+
 @app.post("/questoes/responder")
 async def questoes_responder(
     questao_id: str = Form(""),
@@ -1122,7 +1150,14 @@ async def questoes_responder(
         args += ["--tempo", str(tempo)]
     if confianca is not None:
         args += ["--confianca", str(confianca)]
-    return cmd_result(run_cli(args))
+    resultado = run_cli(args)
+    resposta_http = cmd_result(resultado)
+    if resultado["success"]:
+        corpo = resposta_http.body
+        if isinstance(corpo, bytes):
+            corpo = corpo.decode()
+        return HTMLResponse(content=corpo + _opcoes_tentativas_erro_oob())
+    return resposta_http
 
 
 @app.post("/questoes/erro")

@@ -6,14 +6,24 @@ Formato aceito: lista de objetos com campos da questão.
 Contrato de campos (Lote B — só importação por arquivo; sincronização por URL
 não existe e não é implementada aqui por causa do ADR-003):
 
-- `gabarito` é OPCIONAL: ausente ou vazio grava ``None`` (questão anulada ou
-  sem gabarito divulgado). As demais obrigatoriedades (enunciado, disciplina,
+- `gabarito` é OPCIONAL: ausente ou vazio grava ``None`` (sem gabarito
+  divulgado; anulada é o campo separado `anulada`, booleano — nunca os
+  confundir). As demais obrigatoriedades (enunciado, disciplina,
   assunto, banca, ano, órgão, cargo) permanecem.
 - `alternativas`: objeto ``{"A": "texto", ...}`` ou ``None``. Qualquer outro
   tipo invalida a questão (entra em ``erros``).
 - `id_externo`: ID estável no sistema de origem (ex.: ID do catálogo
   Concursando). Campos aceitos, por ordem de precedência: ``id_externo``,
   ``external_id`` e ``id``. É a chave de dedup primária.
+
+Política de reimportação (saneamento prompt 01, decisão registrada):
+reimportar **nunca** sobrescreve enunciado, alternativas ou gabarito já
+gravados — o histórico de tentativas foi feito sobre aquele texto. A
+única atualização admitida é `anulada`, e só quando há `id_externo`
+estável coincidente (identidade certa): se o arquivo atualizado marca
+a questão como anulada (ou desmarca), o campo é sincronizado e contado
+em ``atualizadas``. Sem `id_externo`, dedup continua insert-only
+(duplicata ignorada), porque casamento por texto não é identidade certa.
 """
 from __future__ import annotations
 
@@ -126,6 +136,7 @@ def importar_questoes_json(
 
     importadas = 0
     ignoradas = 0
+    atualizadas = 0
     erros = []
     # IDs externos já aceitos NESTA execução (o Session tem autoflush
     # desligado — a query não veria o que acabou de ser `db.add`).
@@ -150,6 +161,11 @@ def importar_questoes_json(
             try:
                 gabarito = _normalizar_gabarito(item.get("gabarito"))
                 alternativas = _validar_alternativas(item.get("alternativas"))
+                # anulada é distinta de sem-gabarito (prompt 01, lote 2.2):
+                # só aceita booleano JSON; ausente = False
+                anulada = item.get("anulada", False)
+                if not isinstance(anulada, bool):
+                    raise ValueError("anulada deve ser booleano (true/false)")
             except ValueError as exc:
                 erros.append(f"Questão #{i}: {exc}")
                 continue
@@ -175,28 +191,56 @@ def importar_questoes_json(
                 erros.append(f"Questão #{i}: campos obrigatórios ausentes: {', '.join(faltando)}")
                 continue
 
-            # Dedup por id_externo (Lote B): mesmo ID = mesma questão
+            # Dedup por id_externo (Lote B): mesmo ID = mesma questão.
+            # Saneamento (prompt 01): com identidade estável, a reimportação
+            # sincroniza SOMENTE `anulada` quando ela diverge (a banca pode
+            # anular depois da 1ª importação); enunciado/alternativas/
+            # gabarito gravados nunca são sobrescritos — o histórico de
+            # tentativas pertence àquele texto. Sem divergência, é duplicata.
             if id_externo is not None:
                 if id_externo in ids_nesta_importacao:
                     ignoradas += 1
                     continue
-                por_id_externo = db.execute(
-                    select(Question.id).where(Question.id_externo == id_externo)
-                ).first()
-                if por_id_externo:
-                    ignoradas += 1
+                existente_ext = db.execute(
+                    select(Question).where(Question.id_externo == id_externo)
+                ).scalars().first()
+                if existente_ext is not None:
+                    if bool(existente_ext.anulada) != bool(anulada):
+                        existente_ext.anulada = anulada
+                        atualizadas += 1
+                    else:
+                        ignoradas += 1
                     continue
 
             # Dedup pela constraint da prova — vale nos dois casos (ver
             # docstring): cobre importação anterior sem id_externo.
-            stmt = select(Question).where(
-                Question.banca == banca,
-                Question.ano == ano,
-                Question.orgao == orgao,
-                Question.cargo == cargo,
-                Question.questao_numero == questao_numero,
-            )
-            existente = db.execute(stmt).scalar_one_or_none()
+            # Sem questao_numero (ex.: fixture do IBGE), a constraint não
+            # distingue nada: comparar por questao_numero IS NULL casava
+            # com TODAS as questões da prova e estourava "Multiple rows"
+            # em vez de ignorar duplicatas (prompt 01, lote 2.4) — nesse
+            # caso o fallback é enunciado+gabarito+disciplina+assunto.
+            if questao_numero is not None:
+                stmt = select(Question).where(
+                    Question.banca == banca,
+                    Question.ano == ano,
+                    Question.orgao == orgao,
+                    Question.cargo == cargo,
+                    Question.questao_numero == questao_numero,
+                )
+            else:
+                stmt = select(Question).where(
+                    Question.banca == banca,
+                    Question.ano == ano,
+                    Question.orgao == orgao,
+                    Question.cargo == cargo,
+                    Question.enunciado == enunciado,
+                    Question.gabarito == gabarito,
+                    Question.disciplina == disciplina,
+                    Question.assunto == assunto,
+                )
+            # first() (não scalar_one_or_none): duplicatas legadas no banco
+            # não podem virar erro por item numa reimportação.
+            existente = db.execute(stmt).scalars().first()
             if existente:
                 ignoradas += 1
                 continue
@@ -210,6 +254,7 @@ def importar_questoes_json(
                 assunto=assunto,
                 enunciado=enunciado,
                 gabarito=gabarito,
+                anulada=anulada,
                 alternativas=alternativas,
                 texto_apoio=texto_apoio,
                 origem=origem_validada,
@@ -226,11 +271,12 @@ def importar_questoes_json(
         except Exception as e:
             erros.append(f"Questão #{i}: {e}")
 
-    if importadas > 0:
+    if importadas > 0 or atualizadas > 0:
         db.flush()
 
     return {
         "importadas": importadas,
         "ignoradas_duplicadas": ignoradas,
+        "atualizadas": atualizadas,
         "erros": erros,
     }

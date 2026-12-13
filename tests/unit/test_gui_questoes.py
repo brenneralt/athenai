@@ -131,6 +131,7 @@ MOSTRAR_FIXTURE = {
 }
 
 MOSTRAR_SEM_ALTERNATIVAS = {**MOSTRAR_FIXTURE, "alternativas": None}
+MOSTRAR_ANULADA = {**MOSTRAR_FIXTURE, "anulada": True}
 
 
 # ===== Página =====
@@ -266,6 +267,17 @@ def test_rota_alternativas_questao_sem_alternativas(gui, monkeypatch):
     assert "não tem alternativas" in html
 
 
+def test_rota_alternativas_questao_anulada(gui, monkeypatch):
+    """Anulada identificada na tela e sem radios de resposta (lote 2.5)."""
+    m, cliente, _ = gui
+    _falso_cli_questoes(monkeypatch, m, mostrar=MOSTRAR_ANULADA)
+
+    html = cliente.get("/questoes/7/alternativas").text
+
+    assert "anulada pela banca" in html
+    assert 'type="radio"' not in html
+
+
 def test_rota_alternativas_erro_devolve_404(gui, monkeypatch):
     """Falha do CLI vira 404 com a mensagem, sem quebrar a página."""
     m, cliente, _ = gui
@@ -310,6 +322,26 @@ def test_responder_com_selecao_chama_cli(gui, monkeypatch):
     assert resposta.status_code == 200
     assert ["questoes", "responder", "7", "B", "--assistencia", "com_ajuda"] in chamadas
     assert "concluído" in resposta.text
+
+
+def test_responder_atualiza_dropdown_de_erros(gui, monkeypatch):
+    """Após responder, o select de erros vem atualizado via swap OOB (saneamento)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m, tentativas=[TENTATIVA_FIXTURE]
+    )
+
+    resposta = cliente.post(
+        "/questoes/responder",
+        data={"questao_id": "7", "resposta": "B", "assistencia": "independente"},
+    )
+
+    assert resposta.status_code == 200
+    assert 'hx-swap-oob="true"' in resposta.text
+    assert 'id="erro-aid"' in resposta.text
+    assert TENTATIVA_FIXTURE["label"] in resposta.text
+    # a lista de erros é relida depois do registro (não é o cache da página)
+    assert ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"] in chamadas
 
 
 def test_responder_sem_alternativa_marcada_devolve_aviso(gui, monkeypatch):

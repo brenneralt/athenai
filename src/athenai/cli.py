@@ -2346,6 +2346,7 @@ def cmd_questoes_mostrar(
         dados = {
             "id": questao.id,
             "id_externo": getattr(questao, "id_externo", None),
+            "anulada": bool(getattr(questao, "anulada", False)),
             "label": _rotulo_questao(questao),
             "enunciado": questao.enunciado,
             "alternativas": questao.alternativas,
@@ -2442,7 +2443,8 @@ def cmd_questoes_importar(
 
         escrever(
             f"Importação concluída: {resultado['importadas']} importada(s), "
-            f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas)."
+            f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas), "
+            f"{resultado.get('atualizadas', 0)} atualizada(s) (anulada sincronizada)."
         )
         if resultado["erros"]:
             escrever("Erros:")
