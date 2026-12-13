@@ -2473,11 +2473,55 @@ def cmd_questoes_responder(
             return 2
 
         if tentativa.acerto is None:
-            escrever(f"Tentativa registrada: PULEI")
+            escrever("Tentativa registrada: PULEI — não conta como acerto nem erro e não cria fato.")
         elif tentativa.acerto:
-            escrever(f"Tentativa registrada: ACERTO ✓")
+            escrever("Tentativa registrada: ACERTO ✓")
         else:
-            escrever(f"Tentativa registrada: ERRO ✗ (análise de erro pendente)")
+            escrever("Tentativa registrada: ERRO ✗")
+
+        # Correção pós-resposta (GEMINI 5.6): a tentativa já está registrada,
+        # então o gabarito pode aparecer — sem este passo o fluxo
+        # "tentativa → correção → próximo passo" não existia (validação de
+        # uso real 13/12/2026: a saída era só "ACERTO ✓/ERRO ✗").
+        if tentativa.acerto is not None:
+            from sqlalchemy import select
+
+            from athenai.questions.models import Question, SpacedRepetitionCard
+
+            questao = db.get(Question, tentativa.question_id)
+            if questao is not None:
+                escrever(
+                    f"Gabarito: {questao.gabarito} · você respondeu {tentativa.resposta}"
+                )
+                if questao.pagina_fonte:
+                    origem = questao.fonte_arquivo or ""
+                    escrever(f"Fonte: {origem} — pág. {questao.pagina_fonte}")
+                if tentativa.acerto is False:
+                    # O placeholder JÁ existe (registrar_tentativa o cria como
+                    # "desconhecimento"/inferida); a mensagem antiga dizia
+                    # "análise de erro pendente", contradizendo o banco.
+                    escrever(
+                        "Causa provisória: desconhecimento (inferida, ainda não "
+                        "confirmada) — confirme ou corrija em 'Registrar Erro' "
+                        "(GUI) ou em `athenai questoes erro <tentativa> <causa>`."
+                    )
+                card = db.execute(
+                    select(SpacedRepetitionCard).where(
+                        SpacedRepetitionCard.escopo_tipo == "assunto",
+                        SpacedRepetitionCard.escopo_chave
+                        == f"assunto:{questao.disciplina}:{questao.assunto}",
+                    )
+                ).scalar_one_or_none()
+                if card is not None:
+                    escrever(
+                        f"Revisão do assunto '{questao.assunto}' agendada para "
+                        f"{card.proxima_revisao}."
+                    )
+                else:
+                    escrever(
+                        "Sem cartão de revisão para este assunto (só tentativas "
+                        "independentes ou de avaliação criam cartão)."
+                    )
     return 0
 
 
@@ -2517,8 +2561,10 @@ def cmd_questoes_revisao(
                 return 0
             escrever(f"Revisões pendentes ({len(pendentes)}):")
             for card in pendentes:
+                # escopo_chave já começa com o tipo ("assunto:Disciplina:Assunto");
+                # prefixar de novo virava "assunto:assunto:..." na tela.
                 escrever(
-                    f"  #{card.id} [{card.escopo_tipo}:{card.escopo_chave}] "
+                    f"  #{card.id} [{card.escopo_chave}] "
                     f"próxima: {card.proxima_revisao} "
                     f"(intervalo: {card.intervalo_dias}d, EF: {card.facilidade:.1f}, reps: {card.repeticoes})"
                 )
