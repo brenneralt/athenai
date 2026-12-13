@@ -231,9 +231,13 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
     e `POST /ciclo/revisoes`.
   - **Testes (Etapa 2):** cenários 7, 8 e 9 — 16 unitários, 4 integração
     CLI e 1 GUI; **suíte completa: 589 testes**.
-- **Pendências (Etapa 3, ADR-010):** prioridade por pontuação explicável
-  (cenários 10–14), incluindo o risco `DOMINIO_PADRAO = 0.5` em
-  `planejamento.py` (ausência de dados **não** é domínio 50%).
+- **Etapa 3 (ADR-010) implementada e integrada (13/12/2026, prompt 01 lote 4):**
+  prioridade por evidência explicável (cenários 10–14) ligada ao fluxo
+  principal — `proximo_bloco` é a fonte única (sessão aberta → interrompido
+  mais antigo → pendente/adiado por `prioridade_evidencia` → ordem);
+  domínio sem medição é `None` ("não medido", nunca valor presumido) e o
+  recálculo no encerramento persiste domínio/retenção/transferência.
+  Pendente apenas o limiar de `consolidado`, não definido nos cenários.
 
 ## 9. Experiência e interface
 

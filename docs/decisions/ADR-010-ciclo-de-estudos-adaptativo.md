@@ -2,7 +2,8 @@
 
 **Data:** 06/12/2026
 **Status:** **Aceito** — escopo especificado pelo usuário (17 cenários de aceitação);
-**Etapas 1 e 2 implementadas nesta sessão**; Etapa 3 pendente.
+**Etapas 1, 2 e 3 implementadas** — Etapa 3 integrada ao fluxo principal em
+13/12/2026 (prompt 01, lote 4; ver §6).
 **Autor:** Agente (pedido do usuário; auditoria inicial do sistema)
 
 ## Contexto
@@ -140,6 +141,29 @@ Engine, não cria segundo módulo de planejamento, não integra TEC
 Concursos, não usa scraping. Concluir um bloco registra que a
 **atividade foi feita**, nunca que o conteúdo foi aprendido.
 
+### 6. Etapa 3 integrada ao fluxo principal (13/12/2026, prompt 01 lote 4)
+
+- **Domínio sem medição = `None`** (planejamento trata como lacuna total e
+  agenda estudo; nunca domínio presumido — a constante legada do valor
+  médio foi removida, sem consumidores).
+- **`proximo_bloco` é a fonte única da escolha**: sessão aberta →
+  interrompido mais antigo → pendente/adiado por `prioridade_evidencia`
+  (lacuna × peso × urgência) → `ordem`. A evidência **nunca** desempata
+  dentro de sessão/interrompido: interromper continua sem avançar a
+  sequência e o próximo exibido é sempre o bloco da sessão aberta
+  (duas violações encontradas por auditoria QA independente do prompt 01
+  foram corrigidas com testes próprios).
+- **Recálculo no encerramento**: `encerrar_bloco` recalcula e persiste
+  domínio, retenção e transferência de cada tópico e refaz as prioridades
+  antes de atualizar o ponteiro; prioridade volta a `None` quando a
+  medição some (nada de evidência obsoleta ordenando em silêncio).
+- **Explicabilidade**: `estado_ciclo` expõe `dominio`,
+  `prioridade_evidencia` e `amostra_tentativas` do próximo bloco, e o
+  motivo declara a evidência ("domínio medido X% (lacuna Y%) · prioridade Z").
+- **Pendente, sem inventar**: nenhum cenário define o limiar para
+  `estado_pedagogico = consolidado`; por isso ele continua não atribuído
+  automaticamente (só evidência futura com limiar aprovado o define).
+
 ## Consequências
 
 - **Etapa 1:** cenários **1–6, 15 e 17** cobertos por 28 testes novos
@@ -149,8 +173,9 @@ Concursos, não usa scraping. Concluir um bloco registra que a
   banco temporário (`tmp_path`); suíte completa verde (**589 testes**).
 - A GUI `/plano` continua mostrando "Nenhum plano ativo" para planos
   antigos nunca gravados — comportamento existente, não alterado.
-- Etapa 3 (cenários 10–14) fica documentada pelos cenários, a
-  implementar em sessão seguinte **sem** antecipar funcionalidade.
+- Etapa 3 (cenários 10–14): implementada e **integrada ao fluxo principal**
+  em 13/12/2026 (§6) — antes existia isolada em funções próprias sem
+  ligar `estado_ciclo`/`proximo_bloco`.
 
 ## Referências
 
