@@ -255,12 +255,27 @@ def test_simulado_item_json_inclui_alternativas(db_com_simulado):
     dados = por_disciplina["Língua Portuguesa"]
     assert dados["alternativas"]["A"] == "Os alunos chegaram atrasados."
     assert dados["alternativas"]["C"] == "A maioria dos estudantes foram aprovados."
-    # gabarito continua no JSON; quem exibe é o template, e só depois da resposta
-    assert dados["gabarito"] == "C"
+    # gabarito NÃO vaza no JSON antes da resposta (prompt 01, lote 1.1) —
+    # quem exibe é o template, e só depois de responder
+    assert dados["gabarito"] is None
     assert dados["resposta_usuario"] == ""
 
     # questão antiga sem alternativas -> None (o template cai no select A–E)
     assert por_disciplina["Informática"]["alternativas"] is None
+
+
+def test_simulado_item_pulei_reporta_pulou(db_com_simulado):
+    """Item pulado sai como "pulou" no JSON (badge próprio, não "pendente")."""
+    _, Sessao, simulado = db_com_simulado
+    from athenai.questions.simulados import responder_item_simulado
+
+    with Sessao() as sessao:
+        responder_item_simulado(sessao, simulado.id, 2, "pulei")
+        sessao.commit()
+
+    dados = _item_json(Sessao, simulado.id, 2)
+    assert dados["resposta_usuario"] == "pulei"
+    assert dados["acerto"] == "pulou"
 
 
 def test_simulado_item_json_apos_responder_mantem_alternativas(db_com_simulado):
@@ -268,12 +283,20 @@ def test_simulado_item_json_apos_responder_mantem_alternativas(db_com_simulado):
     _, Sessao, simulado = db_com_simulado
     antes = _item_json(Sessao, simulado.id, 1)
 
-    from athenai.questions.simulados import responder_item_simulado
+    from athenai.questions.simulados import SimuladoItem, responder_item_simulado
     with Sessao() as sessao:
-        responder_item_simulado(sessao, simulado.id, 1, antes["gabarito"])
+        # gabarito vem do banco (item gravado); o JSON pré-resposta não o expõe
+        gabarito = (
+            sessao.query(SimuladoItem)
+            .filter_by(simulado_id=simulado.id, ordem=1)
+            .one()
+            .gabarito
+        )
+        responder_item_simulado(sessao, simulado.id, 1, gabarito)
         sessao.commit()
 
     depois = _item_json(Sessao, simulado.id, 1)
-    assert depois["resposta_usuario"] == antes["gabarito"]
+    assert depois["resposta_usuario"] == gabarito
+    assert depois["gabarito"] == gabarito
     assert depois["acerto"] == "acerto"
     assert depois["alternativas"] == antes["alternativas"]

@@ -3588,7 +3588,11 @@ def cmd_simulado_item(
             import json
             resposta_usuario = item.resposta if item.resposta else ""
             acerto = item.acerto
-            if acerto is None:
+            if resposta_usuario == "pulei":
+                # o template espera "pulou" (badge próprio); "pendente" era
+                # indistinguível de não-respondida (auditoria QA lote 1)
+                acerto_str = "pulou"
+            elif acerto is None:
                 acerto_str = "pendente"
             elif acerto:
                 acerto_str = "acerto"
@@ -3604,7 +3608,9 @@ def cmd_simulado_item(
                 "assunto": item.assunto,
                 "peso": item.peso,
                 "enunciado": item.enunciado,
-                "gabarito": item.gabarito,
+                # gabarito só depois da resposta: no JSON pré-resposta ele
+                # vazava para qualquer consumidor (a GUI é só um deles)
+                "gabarito": item.gabarito if item.resposta else None,
                 # texto real das alternativas para a GUI renderizar rádios;
                 # o gabarito só é exibido pelo template depois da resposta
                 "alternativas": item.questao.alternativas if item.questao else None,

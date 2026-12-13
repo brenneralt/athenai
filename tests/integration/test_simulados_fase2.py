@@ -288,6 +288,40 @@ class TestSimulados:
             with pytest.raises(ErroSimulado, match="já foi respondido"):
                 responder_item_simulado(db, simulado.id, 1, "B")
 
+    def test_concluir_duas_vezes_nao_duplica_tentativas(self, Sessao, db_com_questoes_ibge):
+        """Reconcluir levanta ErroEstadoInvalido e não registra tentativas de novo."""
+        with Sessao() as db:
+            simulado = gerar_simulado(
+                db,
+                edital_chave=db_com_questoes_ibge["edital_chave"],
+                cargo="Recenseador",
+                nome="Simulado Reconclusão",
+                composicao=[DisciplinaComposicao(disciplina="Língua Portuguesa", qtd=2, peso=1.0)],
+                seed=7,
+            )
+            simulado_id = simulado.id
+            iniciar_simulado(db, simulado_id)
+            itens = (
+                db.query(SimuladoItem)
+                .filter_by(simulado_id=simulado_id)
+                .order_by(SimuladoItem.ordem)
+                .all()
+            )
+            itens[0].resposta = itens[0].gabarito
+            itens[0].acerto = True
+            itens[1].resposta = "pulei"
+            itens[1].acerto = None
+            db.commit()
+
+            antes = db.query(Attempt).filter_by(tipo_sessao="simulado").count()
+            concluir_simulado(db, simulado_id)
+            depois = db.query(Attempt).filter_by(tipo_sessao="simulado").count()
+            assert depois == antes + 1  # só a respondida; pulada não vira tentativa
+
+            with pytest.raises(ErroEstadoInvalido):
+                concluir_simulado(db, simulado_id)
+            assert db.query(Attempt).filter_by(tipo_sessao="simulado").count() == depois
+
     def test_concluir_sem_iniciar(self, Sessao, db_com_questoes_ibge):
         """Testa erro ao concluir simulado que não foi iniciado."""
         with Sessao() as db:

@@ -211,8 +211,9 @@ def gerar_simulado(
 
         if not questoes_disponiveis:
             avisos_gerados.append(
-                f"Disciplina '{disc_comp.disciplina}': nenhuma questão com gabarito "
-                f"disponível — disciplina pulada (a composição pede {disc_comp.qtd})"
+                f"Disciplina '{disc_comp.disciplina}': nenhuma questão válida "
+                f"(com gabarito, não anulada) — disciplina pulada "
+                f"(a composição pede {disc_comp.qtd})"
             )
             continue
 
@@ -222,8 +223,8 @@ def gerar_simulado(
             qtd_efetiva = len(questoes_disponiveis)
             avisos_gerados.append(
                 f"Disciplina '{disc_comp.disciplina}': só há {qtd_efetiva} "
-                f"questão(ões) com gabarito — gerando parcial (a composição pede "
-                f"{disc_comp.qtd}; faltam {disc_comp.qtd - qtd_efetiva})"
+                f"questão(ões) válida(s) com gabarito — gerando parcial "
+                f"(a composição pede {disc_comp.qtd}; faltam {disc_comp.qtd - qtd_efetiva})"
             )
 
         # Selecionar aleatoriamente sem repetição
@@ -251,8 +252,9 @@ def gerar_simulado(
     # nesse caso não há prova a montar (regra de disponibilidade acima).
     if not itens_para_criar:
         raise ErroComposicaoInvalida(
-            "nenhuma questão com gabarito disponível no banco para as disciplinas "
-            "da composição — importe questões antes de gerar o simulado"
+            "nenhuma questão válida (com gabarito, não anulada) disponível "
+            "no banco para as disciplinas da composição — importe questões "
+            "antes de gerar o simulado"
         )
 
     # Criar simulado

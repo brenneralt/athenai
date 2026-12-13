@@ -338,18 +338,45 @@ def test_item_do_simulado_mostra_alternativas_com_texto_real(gui, monkeypatch):
     assert "#1" not in html
 
 
-def test_item_sem_alternativas_cai_no_select(gui, monkeypatch):
-    """Questão antiga sem alternativas: compatibilidade com o select A–E/PULEI."""
+def test_item_sem_alternativas_mostra_estado_honesto(gui, monkeypatch):
+    """Questão sem alternativas: estado próprio, sem select A–E genérico.
+
+    O select A–E fingia alternativas que não existem no banco (prompt 01,
+    lotes 1.1/5.5); fica o aviso honesto e só a opção de pular.
+    """
     m, cliente, _ = gui
     _falso_cli_simulado(monkeypatch, m, item=ITEM_SEM_ALTERNATIVAS)
 
     html = cliente.get("/simulado/1/item/1").text
 
-    assert 'type="radio"' not in html
-    assert '<select' in html
-    assert 'name="resposta"' in html
-    for letra in ["A", "B", "C", "D", "E", "PULEI"]:
-        assert f'value="{letra}"' in html
+    assert "não tem alternativas cadastradas" in html
+    assert "<select" not in html
+    assert 'type="radio"' in html  # só o radio PULEI
+    # required: sem marcar, o envio não sai em silêncio com 422 (QA lote 1)
+    assert 'id="item-alt-PULEI" value="PULEI" required' in html
+    for letra in ["A", "B", "C", "D", "E"]:
+        assert f'value="{letra}"' not in html
+    assert 'value="PULEI"' in html
+
+
+def test_item_navegacao_anterior_proxima(gui, monkeypatch):
+    """Links Anterior/Próxima apontam para ordem∓1; extremos desabilitam."""
+    m, cliente, _ = gui
+
+    meio = {**ITEM_ALTERNATIVAS, "ordem": 4}
+    _falso_cli_simulado(monkeypatch, m, item=meio)
+    html = cliente.get("/simulado/1/item/4").text
+    assert "/simulado/1/item/3" in html and "Anterior" in html
+    assert "/simulado/1/item/5" in html and "Próxima" in html
+
+    _falso_cli_simulado(monkeypatch, m, item=ITEM_ALTERNATIVAS)
+    html1 = cliente.get("/simulado/1/item/1").text
+    assert 'title="Primeira questão"' in html1
+
+    ultima = {**ITEM_ALTERNATIVAS, "ordem": 7}
+    _falso_cli_simulado(monkeypatch, m, item=ultima)
+    html7 = cliente.get("/simulado/1/item/7").text
+    assert 'title="Última questão"' in html7
 
 
 def test_item_apos_responder_mostra_gabarito(gui, monkeypatch):

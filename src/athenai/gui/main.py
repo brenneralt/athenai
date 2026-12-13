@@ -1925,14 +1925,32 @@ async def trilhas_editar(
     novo_nome: str = Form(..., alias="nome"),  # campo do form com novo nome
     escolaridade: str | None = Form(None),
 ):
-    """Editar uma trilha existente."""
+    """Editar uma trilha existente.
+
+    Mesmo padrão de `trilhas_criar`: página completa recarregada com a
+    lista atualizada e alerta de sucesso/erro. Devolver o fragmento cru
+    de `cmd_result` como resposta deixava o usuário numa página sem
+    navegação após salvar (validação prompt 01, lote 1.2).
+    """
     args = ["trilha", "editar", nome_atual]
     if novo_nome != nome_atual:
         args += ["--nome", novo_nome]
     if escolaridade is not None:
         args += ["--escolaridade", escolaridade]
     result = run_cli(args)
-    return cmd_result(result)
+    texto = _texto(result)
+
+    contexto = _contexto_trilhas()
+    if result["success"]:
+        contexto["mensagem"] = "sucesso"
+        contexto["tipo"] = "sucesso"
+        contexto["icone"] = "check-circle"
+    else:
+        contexto["mensagem"] = "erro"
+        contexto["tipo"] = "erro"
+        contexto["icone"] = "alert-triangle"
+    contexto["texto"] = texto
+    return templates.TemplateResponse(request, "trilhas.html", contexto)
 
 
 @app.post("/trilhas/{nome}/posicoes/associar")

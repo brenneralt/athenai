@@ -442,6 +442,9 @@ def test_formulario_editar_carregado_via_htmx(gui, monkeypatch):
     # Campo hidden nome_atual
     assert 'name="nome_atual"' in html
     assert 'value="BR Cidadã"' in html
+    # Cancelar volta para a lista sem submeter (lote 1.2)
+    assert "Cancelar" in html
+    assert "window.location.href='/trilhas'" in html
 
 
 def test_editar_trilha_chama_cli_corretamente(gui, monkeypatch):
@@ -496,6 +499,44 @@ def test_editar_trilha_apenas_nome(gui, monkeypatch):
     assert "--escolaridade" not in args
 
 
+def test_editar_trilha_apenas_escolaridade(gui, monkeypatch):
+    """Nome igual ao atual: CLI recebe só --escolaridade (sem --nome)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_trilhas(
+        monkeypatch, m, lista=[TRILHA_FIXTURE], detalhe=TRILHA_FIXTURE,
+    )
+
+    resposta = cliente.post(
+        "/trilhas/BR Cidad%C3%A3/editar",
+        data={"nome_atual": "BR Cidadã", "nome": "BR Cidadã", "escolaridade": "Médio"},
+    )
+    assert resposta.status_code == 200
+    # sucesso volta para a página de trilhas (não fragmento cru de cmd_result)
+    assert "BR Cidadã" in resposta.text
+
+    editar = [c for c in chamadas if c["args"][:2] == ["trilha", "editar"]]
+    assert len(editar) == 1
+    args = editar[0]["args"]
+    assert "--nome" not in args
+    assert "--escolaridade" in args and "Médio" in args
+
+
+def test_editar_trilha_nome_duplicado_mostra_erro(gui, monkeypatch):
+    """CLI recusando (nome duplicado): a página volta com o erro visível."""
+    m, cliente, _ = gui
+    _falso_cli_trilhas(
+        monkeypatch, m, lista=[TRILHA_FIXTURE], detalhe=TRILHA_FIXTURE,
+        exit_code=2, saida="Erro: já existe uma trilha com esse nome",
+    )
+
+    resposta = cliente.post(
+        "/trilhas/BR Cidad%C3%A3/editar",
+        data={"nome_atual": "BR Cidadã", "nome": "Outra Trilha", "escolaridade": "Médio"},
+    )
+    assert resposta.status_code == 200
+    assert "já existe uma trilha com esse nome" in resposta.text
+
+
 def test_formulario_editar_trilha_inexistente_mostra_erro(gui, monkeypatch):
     """GET do formulário de edição para trilha inexistente mostra erro honesto."""
     m, cliente, _ = gui
@@ -522,4 +563,6 @@ def test_editar_trilha_inexistente_mostra_erro(gui, monkeypatch):
     assert resposta.status_code == 200
     html = resposta.text
     assert "falhou de verdade" in html.lower() or "erro" in html.lower()
-    assert "saida-status erro" in html
+    # página completa de trilhas com alerta de erro (padrão de trilhas_criar),
+    # não o fragmento cru de cmd_result
+    assert "alerta-erro" in html
