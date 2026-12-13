@@ -287,6 +287,14 @@ def _sessao_foco_aberta(db: Session) -> Optional[FocusSession]:
     ).scalars().first()
 
 
+def _ultima_sessao_foco(db: Session) -> Optional[FocusSession]:
+    """Sessão mais recente com snapshot — base da repetição de remoção."""
+    sessoes = db.execute(
+        select(FocusSession).order_by(FocusSession.id.desc())
+    ).scalars().all()
+    return next((s for s in sessoes if s.perfil_snapshot), None)
+
+
 def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
     Sessao = _sessao()
     with Sessao() as db:
@@ -428,9 +436,23 @@ def _cmd_desativar(args, escrever: Callable[[str], None] = print) -> int:
     Sessao = _sessao()
     with Sessao() as db:
         sessao = _sessao_foco_aberta(db)
+        repeticao = False
         if not sessao:
-            escrever("Nenhuma sessão de foco ativa.")
-            return 0
+            # Sem sessão ativa, a remoção pode ter falhado na tentativa
+            # original (ex.: sem permissão) e o bloqueio continua de pé —
+            # "nenhuma sessão ativa" e pronto deixava o resíduo sem saída
+            # pelo comando que as mensagens indicam (validação 13/12/2026).
+            # A remoção é idempotente: repetir a partir do snapshot da
+            # última sessão é seguro.
+            sessao = _ultima_sessao_foco(db)
+            if sessao is None:
+                escrever("Nenhuma sessão de foco ativa.")
+                return 0
+            repeticao = True
+            escrever(
+                "Nenhuma sessão de foco ativa — tentando remover o bloqueio "
+                f"da última sessão (#{sessao.id})..."
+            )
 
         # Recria blocker a partir do snapshot para remover corretamente
         perfil_snapshot = sessao.perfil_snapshot
@@ -447,17 +469,24 @@ def _cmd_desativar(args, escrever: Callable[[str], None] = print) -> int:
         blocker = FocusBlocker(perfil_temp, whitelist=whitelist)
         resultados = blocker.remover()
 
-        sessao.status = FocusSessionStatus.CONCLUIDA
-        sessao.terminada_em = datetime.now(timezone.utc)
+        if not repeticao:
+            sessao.status = FocusSessionStatus.CONCLUIDA
+            sessao.terminada_em = datetime.now(timezone.utc)
         sessao.perfil_snapshot["remocao"] = resultados
         attributes.flag_modified(sessao, "perfil_snapshot")
         db.commit()
 
         if args.json:
-            _escrever_json({"sucesso": True, "sessao_id": sessao.id, "resultados": resultados})
+            dados = {"sucesso": True, "sessao_id": sessao.id, "resultados": resultados}
+            if repeticao:
+                dados["repeticao"] = True
+            _escrever_json(dados)
             return 0
 
-        escrever(f"Foco desativado (sessão #{sessao.id})")
+        if repeticao:
+            escrever(f"Bloqueio removido (sessão #{sessao.id}, já encerrada)")
+        else:
+            escrever(f"Foco desativado (sessão #{sessao.id})")
         for camada, res in resultados.items():
             if not isinstance(res, dict):
                 escrever(f"  - {camada.capitalize()}: {res}")

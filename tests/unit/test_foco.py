@@ -1187,3 +1187,83 @@ def test_msg_aplicacao_avisa_quando_bloqueio_permanece():
     assert _msg_aplicacao(
         {"desativado": True, "remocao": {"hosts": {"ok": True}, "chrome": {"ok": True}}}
     ) == " [foco desativado]"
+
+
+# 11. Regressão real (13/12/2026): desativar sem sessão ativa não limpava resíduo
+# =============================================================================
+
+
+def test_desativar_sem_sessao_tenta_remover_da_ultima(tmp_path, monkeypatch):
+    """Sessão já encerrada mas bloqueio de pé: `foco desativar` repete a remoção.
+
+    Na máquina real, a remoção original falhou por falta de permissão, a
+    sessão foi marcada CONCLUIDA e o comando seguinte dizia apenas
+    "Nenhuma sessão de foco ativa." — o /etc/hosts ficava bloqueado sem
+    saída pelo próprio comando que as mensagens indicam.
+    """
+    from types import SimpleNamespace
+
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _factory_tmp(tmp_path)
+    with factory() as db:
+        db.add(FocusSession(
+            perfil_id=None,
+            status=FocusSessionStatus.CONCLUIDA,
+            terminada_em=datetime(2026, 12, 13, 15, 0, tzinfo=timezone.utc),
+            perfil_snapshot={
+                "id": 1, "nome": "Estudo Profundo",
+                "dominios": ["youtube.com"], "processos": [], "whitelist": [],
+                "remocao": {"hosts": {"ok": False, "erro": "sem root"}},
+            },
+        ))
+        db.commit()
+    monkeypatch.setattr(mod_cli, "_sessao", lambda: factory)
+
+    chamadas = []
+
+    class _BlockerFake:
+        def __init__(self, perfil, whitelist=None):
+            self.perfil = perfil
+            chamadas.append(perfil)
+
+        def remover(self):
+            return {"hosts": {"ok": True}}
+
+    monkeypatch.setattr(mod_cli, "FocusBlocker", _BlockerFake)
+
+    saidas: list[str] = []
+    args = SimpleNamespace(json=False)
+    assert mod_cli._cmd_desativar(args, escrever=saidas.append) == 0
+    texto = "\n".join(saidas)
+    assert "tentando remover o bloqueio da última sessão" in texto
+    assert "já encerrada" in texto
+    assert "✓ Hosts" in texto
+    # perfil reconstruído do snapshot da última sessão
+    assert chamadas and chamadas[0].dominios == ["youtube.com"]
+    with factory() as db:
+        sessao = db.execute(select(FocusSession)).scalar_one()
+        assert sessao.status == FocusSessionStatus.CONCLUIDA
+        assert sessao.perfil_snapshot["remocao"] == {"hosts": {"ok": True}}
+    engine.dispose()
+
+
+def test_desativar_sem_sessao_e_sem_historico(tmp_path, monkeypatch):
+    """Sem sessão ativa e sem histórico: mensagem antiga, blocker intacto."""
+    from types import SimpleNamespace
+
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _factory_tmp(tmp_path)
+    monkeypatch.setattr(mod_cli, "_sessao", lambda: factory)
+
+    def _explode(perfil, whitelist=None):
+        raise AssertionError("FocusBlocker não devia ser construído")
+
+    monkeypatch.setattr(mod_cli, "FocusBlocker", _explode)
+
+    saidas: list[str] = []
+    args = SimpleNamespace(json=False)
+    assert mod_cli._cmd_desativar(args, escrever=saidas.append) == 0
+    assert saidas == ["Nenhuma sessão de foco ativa."]
+    engine.dispose()
