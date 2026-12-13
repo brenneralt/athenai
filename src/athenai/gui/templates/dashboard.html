@@ -132,6 +132,17 @@
             {% endif %}
         </section>
 
+        {% if passo %}
+        <section class="panel revelar" id="estudar-agora">
+            <h2 class="panel-titulo"><i class="bi bi-play-circle"></i> Estudar agora</h2>
+            <p class="panel-sub">{{ passo.detalhe }}</p>
+            <div class="d-flex align-items-center gap-3 flex-wrap">
+                <strong>{{ passo.titulo }}</strong>
+                <a class="btn btn-primary btn-sm" href="{{ passo.href }}">{{ passo.acao }}</a>
+            </div>
+        </section>
+        {% endif %}
+
         <section class="panel revelar">
             <h2 class="panel-titulo"><i class="bi bi-bullseye"></i> Foco de estudo</h2>
             {% set tem_foco = (rev.pendentes|default(0) > 0) or (plano and plano.blocos_hoje) or fraca %}

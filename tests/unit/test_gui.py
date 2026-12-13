@@ -187,6 +187,66 @@ def test_dashboard_banco_vazio_mostra_estado_honesto(gui):
         assert proibido.lower() not in html.lower()
 
 
+def test_dashboard_passo_sessao_em_andamento(gui, monkeypatch):
+    """Com sessão aberta, o passo principal é continuar de onde parou (D1)."""
+    modulo, cliente = gui
+    monkeypatch.setattr(modulo, "_resumo", lambda: {
+        "erros": [], "revisoes": {"pendentes": 0, "proxima": None},
+        "desempenho": {"por_disciplina": []},
+    })
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo(
+        sessao_em_andamento={
+            "block_id": 2, "rotulo": "Matemática — Porcentagem", "inicio": "13/12 15:25",
+        },
+    ))
+
+    html = cliente.get("/").text
+
+    assert "Estudar agora" in html
+    assert "Continue a sessão: Matemática — Porcentagem" in html
+    assert 'href="/ciclo"' in html
+    assert "Continuar no ciclo" in html
+
+
+def test_dashboard_passo_revisoes_vencidas(gui, monkeypatch):
+    """Sem sessão aberta, revisão vencida vence o próximo bloco (D1)."""
+    modulo, cliente = gui
+    monkeypatch.setattr(modulo, "_resumo", lambda: {
+        "erros": [], "revisoes": {"pendentes": 2, "proxima": "2026-12-13"},
+        "desempenho": {"por_disciplina": []},
+    })
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+
+    html = cliente.get("/").text
+
+    assert "Faça 2 revisão(ões) vencida(s)" in html
+    assert 'href="/questoes"' in html
+
+
+def test_proximo_passo_prioridades():
+    """Ordem determinística do passo: bloco do ciclo → disciplina fraca → nada."""
+    from athenai.gui.main import _proximo_passo
+
+    # sem sessão e sem revisões: próximo bloco do ciclo
+    passo = _proximo_passo({"revisoes": {"pendentes": 0}}, _payload_ciclo())
+    assert passo["titulo"] == "Próximo bloco: Matemática — Porcentagem"
+    assert passo["href"] == "/ciclo"
+
+    # sem ciclo: disciplina mais fraca (menor taxa, com amostra declarada)
+    ciclo_vazio = {"sessao_em_andamento": None, "proximo": None}
+    resumo = {"desempenho": {"por_disciplina": [
+        {"disciplina": "Português", "taxa": 80.0, "amostra": 5},
+        {"disciplina": "Matemática", "taxa": 25.0, "amostra": 4},
+    ]}}
+    passo = _proximo_passo(resumo, ciclo_vazio)
+    assert passo["titulo"] == "Reforce Matemática: 25.0% de acerto"
+    assert passo["href"] == "/questoes"
+
+    # sem base alguma: nenhum passo inventado
+    assert _proximo_passo({}, {}) is None
+    assert _proximo_passo({"erros": []}, ciclo_vazio) is None
+
+
 def test_professor_estado_inicial_sem_conversa(gui):
     _, cliente = gui
     html = cliente.get("/professor").text

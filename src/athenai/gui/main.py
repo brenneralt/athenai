@@ -366,14 +366,73 @@ def _resumo() -> dict[str, Any]:
     return {"erros": [_texto(result)]}
 
 
+def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, Any] | None:
+    """Um único próximo passo de estudo, derivado só do que já existe.
+
+    Prioridade determinística: sessão em andamento do ciclo → revisões
+    vencidas → próximo bloco do ciclo → disciplina mais fraca. Sem base
+    em nenhuma fonte, devolve `None` (o dashboard declara a ausência —
+    lacuna D1 da validação de uso real 13/12/2026).
+    """
+    sessao = ciclo.get("sessao_em_andamento") if isinstance(ciclo, dict) else None
+    if sessao:
+        return {
+            "titulo": f"Continue a sessão: {sessao.get('rotulo') or 'bloco em andamento'}",
+            "detalhe": (
+                f"em andamento desde {sessao['inicio']} — é de lá que você continua."
+                if sessao.get("inicio")
+                else "é de lá que você continua."
+            ),
+            "href": "/ciclo",
+            "acao": "Continuar no ciclo",
+        }
+    revisoes = resumo.get("revisoes") or {}
+    pendentes = revisoes.get("pendentes") or 0
+    if pendentes > 0:
+        detalhe = "Revisão espaçada vencida"
+        if revisoes.get("proxima"):
+            detalhe += f" · próxima em {revisoes['proxima']}"
+        detalhe += "."
+        return {
+            "titulo": f"Faça {pendentes} revisão(ões) vencida(s)",
+            "detalhe": detalhe,
+            "href": "/questoes",
+            "acao": "Revisar questões",
+        }
+    proximo = ciclo.get("proximo") if isinstance(ciclo, dict) else None
+    if proximo:
+        minutos = proximo.get("duracao_planejada_min")
+        detalhe = f"{minutos} min planejados." if minutos else "Bloco pendente na sequência do ciclo."
+        if proximo.get("motivo"):
+            detalhe = f"{proximo['motivo']} {detalhe}"
+        return {
+            "titulo": f"Próximo bloco: {proximo.get('rotulo') or 'bloco do ciclo'}",
+            "detalhe": detalhe,
+            "href": "/ciclo",
+            "acao": "Ir para o ciclo",
+        }
+    disciplinas = (resumo.get("desempenho") or {}).get("por_disciplina") or []
+    com_taxa = [d for d in disciplinas if isinstance(d, dict) and d.get("taxa") is not None]
+    if com_taxa:
+        fraca = min(com_taxa, key=lambda d: d["taxa"])
+        return {
+            "titulo": f"Reforce {fraca.get('disciplina')}: {fraca.get('taxa')}% de acerto",
+            "detalhe": f"Menor taxa entre as disciplinas com tentativa · amostra {fraca.get('amostra')} questão(ões).",
+            "href": "/questoes",
+            "acao": "Resolver questões",
+        }
+    return None
+
+
 # ===== Dashboard =====
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
+    resumo = _resumo()
     return templates.TemplateResponse(
         request,
         "dashboard.html",
-        {"r": _resumo()},
+        {"r": resumo, "passo": _proximo_passo(resumo, _ciclo_status())},
     )
 
 
