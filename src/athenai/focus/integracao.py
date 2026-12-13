@@ -145,5 +145,21 @@ def _msg_aplicacao(resumo: dict[str, Any]) -> str:
     if resumo.get("ativado"):
         partes.append(f"foco ativado ({resumo.get('perfil', '?')})")
     if resumo.get("desativado"):
-        partes.append("foco desativado")
+        # `remocao` vem camada a camada do FocusBlocker.remover(); dizer
+        # "foco desativado" quando hosts/policies continuam de pé é mentira
+        # (validação de uso real 13/12/2026 — a falha de permissão era
+        # engolida pela mensagem).
+        falhas = sorted(
+            nome
+            for nome, camada in (resumo.get("remocao") or {}).items()
+            if isinstance(camada, dict) and camada.get("ok") is False
+        )
+        if falhas:
+            partes.append(
+                "sessão de foco encerrada, mas o bloqueio permanece ("
+                + ", ".join(falhas)
+                + ") — rode `athenai foco desativar` no terminal"
+            )
+        else:
+            partes.append("foco desativado")
     return f" [{'; '.join(partes)}]"

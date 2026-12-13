@@ -346,6 +346,20 @@ def test_cmd_result_escapa_html_do_cli():
     assert "<script>" not in corpo
     assert "&lt;script&gt;" in corpo
     assert "falhou" in corpo
+    # sem jargão de desenvolvedor no status (validação 13/12/2026)
+    assert "exit" not in corpo
+
+
+def test_cmd_result_sucesso_sem_codigo_de_saida():
+    from athenai.gui.main import cmd_result
+
+    resposta = cmd_result(
+        {"exit_code": 0, "stdout": "Tudo certo", "stderr": "", "success": True}
+    )
+    corpo = resposta.body.decode() if isinstance(resposta.body, bytes) else resposta.body
+    assert "concluído" in corpo
+    assert "exit" not in corpo
+    assert "Tudo certo" in corpo
 
 
 def test_parse_historico_filtra_e_trunca():
@@ -462,6 +476,30 @@ def test_ciclo_estado_ativo_renderiza_sequencia_e_acoes(gui, monkeypatch):
     assert "Próximo: Matemática — Porcentagem" in resposta.text
     assert "Iniciar sessão" in resposta.text
     assert "Interromper (não avança)" not in resposta.text  # sem sessão aberta
+
+
+def test_ciclo_sessao_oferece_caminho_para_conteudo(gui, monkeypatch):
+    """Com sessão em andamento, o painel dá destino de estudo (não é só um
+    cronômetro) e a hora aparece legível — validação de uso real 13/12/2026."""
+    _m, client = gui
+    payload = _payload_ciclo(
+        sessao_em_andamento={
+            "block_id": 2,
+            "rotulo": "Matemática — Porcentagem",
+            "inicio": "13/12 15:25",
+        },
+    )
+    _falso_cli(monkeypatch, gui[0], payload)
+
+    resposta = client.get("/ciclo")
+    assert resposta.status_code == 200
+    assert "Sessão em andamento" in resposta.text
+    # caminhos para agir sobre o tópico do bloco
+    assert "Resolver questões do assunto" in resposta.text
+    assert "Estudar com o Professor" in resposta.text
+    # hora legível, não ISO cru com microssegundos
+    assert "desde 13/12 15:25" in resposta.text
+    assert "2026-12-13T" not in resposta.text
 
 
 def test_ciclo_acao_htmx_devolve_mensagem_e_painel(gui, monkeypatch):
@@ -897,3 +935,94 @@ def test_config_salvar_só_com_gemini_nao_mexe_no_cofre(gui, monkeypatch, tmp_pa
     assert Path(cfg.vault_path) == cofre.resolve()
     assert cfg.auto_sync is True
 
+
+
+def test_acao_ciclo_nao_congela_event_loop(gui, monkeypatch):
+    """A ação do ciclo roda o CLI em thread — o loop continua respondendo.
+
+    Regressão de uso real 13/12/2026: `bloco-encerrar` dispara a remoção
+    do foco (sudo/pkexec, minutos); rodada síncrono no endpoint, o POST
+    congelava a GUI inteira — nem `GET /` respondia durante a espera.
+    """
+    import asyncio
+    import time
+
+    from fastapi.responses import HTMLResponse
+    from starlette.requests import Request
+
+    _m, _client = gui
+
+    def _cli_lento(args, timeout=120, etapa=None):
+        time.sleep(1.0)
+        return {"exit_code": 0, "stdout": "{}", "stderr": "", "success": True}
+
+    monkeypatch.setattr(_m, "run_cli", _cli_lento)
+    monkeypatch.setattr(_m, "_painel_ciclo", lambda request, **kw: HTMLResponse("ok"))
+
+    async def cenario():
+        req = Request({
+            "type": "http", "method": "POST", "path": "/ciclo/revisoes",
+            "headers": [], "query_string": b"", "client": ("127.0.0.1", 1),
+            "server": ("test", 80),
+        })
+        inicio = time.monotonic()
+        tarefa = asyncio.ensure_future(_m.ciclo_revisoes(req))
+        await asyncio.sleep(0.1)
+        decorrido = time.monotonic() - inicio
+        resposta = await tarefa
+        return decorrido, time.monotonic() - inicio, resposta
+
+    durante, total, resposta = asyncio.run(cenario())
+    # com o CLI síncrono, `durante` seria ~1.0 s (loop bloqueado)
+    assert durante < 0.6
+    assert total > 0.9
+    assert resposta.status_code == 200
+
+
+def test_foco_desativar_nao_diz_ativado(gui, monkeypatch):
+    """O chip pós-desativação não pode dizer "Foco ativado" (validação 13/12).
+
+    O JSON de `foco desativar` tem o mesmo `resultados` do ativar, sem
+    `perfil` — a mensagem era montada por `_foco_mensagem_ativacao` e
+    afirmava "Foco ativado" logo após desativar (e com o bloqueio ainda
+    de pé, a falha de permissão aparecia só como ✗ solto).
+    """
+    _m, client = gui
+    payload = {
+        "sucesso": True,
+        "sessao_id": 3,
+        "resultados": {
+            "processos": {"ok": True, "nota": "processos_mortos_nao_sao_restaurados"},
+            "hosts": {"ok": False, "erro": "Falha ao executar como root"},
+            "navegadores": {"ok": False, "erro": "falhou"},
+        },
+    }
+
+    def _fake_cli(args, timeout=120, etapa=None):
+        return {"exit_code": 0, "stdout": json.dumps(payload), "stderr": "", "success": True}
+
+    monkeypatch.setattr(_m, "run_cli", _fake_cli)
+
+    resposta = client.post("/foco/desativar")
+
+    assert resposta.status_code == 200
+    assert "Foco desativado" in resposta.text
+    assert "Foco ativado —" not in resposta.text
+    # falha de permissão com o caminho de recuperação — nada é engolido
+    assert "bloqueio permanece" in resposta.text
+    assert "athenai foco desativar" in resposta.text
+
+
+def test_foco_mensagem_desativacao_variants():
+    from athenai.gui.main import _foco_mensagem_desativacao
+
+    ok = _foco_mensagem_desativacao(
+        {"resultados": {"hosts": {"ok": True}, "navegadores": {"ok": True, "precisa_reiniciar": True}}}
+    )
+    assert ok.startswith("Foco desativado — hosts ✓; navegadores ✓")
+    assert "Reinicie Chrome/Firefox" in ok
+    falha = _foco_mensagem_desativacao(
+        {"resultados": {"hosts": {"ok": False, "erro": "RequerRootError: pkexec"}}}
+    )
+    assert "hosts ✗" in falha
+    assert "bloqueio permanece" in falha

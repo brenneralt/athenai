@@ -53,6 +53,49 @@ class DependenciaFaltandoError(BlockerError):
     pass
 
 
+# Binários que hospedam o agente de autenticação polkit (o que mostra o
+# diálogo de senha do pkexec). Nomes por DE: GNOME/Cinnamon usam o agente
+# gnome, MATE o mate, KDE o kde, LXDE/LXQt o lxpolkit; o GNOME também
+# hospeda o agente dentro do gnome-shell.
+_AGENTES_POLKIT = (
+    "polkit-gnome-authentication-agent",
+    "polkit-mate-authentication-agent",
+    "polkit-kde-authentication-agent",
+    "lxpolkit",
+    "ukui-polkit",
+    "deepin-polkit",
+    "gnome-shell",
+)
+
+
+def _tem_agente_polkit() -> bool:
+    """Detecta agente de autenticação polkit em execução.
+
+    Sem agente, `pkexec` não tem como pedir senha e espera até o timeout
+    (120 s) sem diálogo algum — na validação de uso real 13/12/2026 isso
+    congelava a GUI em `bloco-encerrar` (Cinnamon sem agente rodando).
+    Em caso de dúvida (não foi possível inspecionar o /proc), mantém o
+    comportamento antigo (tentar pkexec).
+    """
+    import os
+
+    try:
+        entradas = os.listdir("/proc")
+    except OSError:
+        return True
+    for pid in entradas:
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as arquivo:
+                cmd = arquivo.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if any(agente in cmd for agente in _AGENTES_POLKIT):
+            return True
+    return False
+
+
 def _executar_como_root(args: list[str], input_data: Optional[str] = None) -> subprocess.CompletedProcess:
     """Executa comando com pkexec/sudo, pedindo senha se necessário.
 
@@ -68,10 +111,19 @@ def _executar_como_root(args: list[str], input_data: Optional[str] = None) -> su
     # Detecta se estamos em ambiente gráfico (para preferir pkexec)
     tem_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
-    # Ordem de tentativas: em GUI tenta pkexec primeiro; em terminal tenta sudo
-    if tem_display:
+    # Ordem de tentativas: em GUI tenta pkexec primeiro; em terminal tenta
+    # sudo. Sem agente polkit rodando, pkexec só esperaria o timeout (120 s)
+    # sem poder pedir senha — validação 13/12/2026 — então ele é pulado e o
+    # sudo assume (no terminal pergunta a senha; em GUI sem tty falha rápido
+    # com erro honesto em vez de travar).
+    if tem_display and _tem_agente_polkit():
         wrappers = (
             (["pkexec"], 120),
+            (["sudo", "-n"], 10),
+            (["sudo"], 60),
+        )
+    elif tem_display:
+        wrappers = (
             (["sudo", "-n"], 10),
             (["sudo"], 60),
         )

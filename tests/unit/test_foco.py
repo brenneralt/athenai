@@ -1107,3 +1107,83 @@ def test_painel_marca_perfil_padrao_selecionado_e_mostra_dominios():
     assert 'value="2" selected' not in html
     assert "instagram.com" in html
     assert "(padrão)" in html
+
+
+# 10. Regressão real (13/12/2026): pkexec sem agente polkit travava a GUI
+# =============================================================================
+
+
+def test_sem_agente_polkit_pkexec_e_pulado(monkeypatch):
+    """Com DISPLAY mas SEM agente polkit rodando, pkexec é pulado.
+
+    Na validação de uso real 13/12/2026 (Cinnamon sem agente), o pkexec
+    esperava senha por 120 s sem diálogo algum e o `bloco-encerrar`
+    congelava a GUI inteira nesse tempo.
+    """
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(mod_blocker, "_tem_agente_polkit", lambda: False)
+    chamadas = []
+
+    def _fake_run(cmd, capture_output=True, text=True, input=None, timeout=None):
+        chamadas.append(cmd)
+        if cmd[:2] == ["sudo", "-n"]:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="",
+                stderr="sudo: uma senha é necessária\n",
+            )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(mod_blocker.subprocess, "run", _fake_run)
+
+    resultado = mod_blocker._executar_como_root(["true"])
+
+    assert resultado.returncode == 0
+    assert chamadas[0][:2] == ["sudo", "-n"]
+    assert all(c[0] != "pkexec" for c in chamadas)  # nem um único espera de 120 s
+
+
+def test_com_agente_polkit_pkexec_continua_primeiro(monkeypatch):
+    """Com agente (desktop normal), a ordem antiga é preservada."""
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(mod_blocker, "_tem_agente_polkit", lambda: True)
+    chamadas = []
+
+    def _fake_run(cmd, capture_output=True, text=True, input=None, timeout=None):
+        chamadas.append(cmd)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(mod_blocker.subprocess, "run", _fake_run)
+
+    mod_blocker._executar_como_root(["true"])
+
+    assert chamadas[0][0] == "pkexec"
+
+
+def test_tem_agente_polkit_devolve_bool():
+    """A detecção inspect /proc e devolve bool — nunca levanta exceção."""
+    assert isinstance(mod_blocker._tem_agente_polkit(), bool)
+
+
+def test_msg_aplicacao_avisa_quando_bloqueio_permanece():
+    """`desativado` com camada falhando não pode dizer só "foco desativado".
+
+    Regressão 13/12/2026: a remoção falhava por falta de permissão e a
+    mensagem continuava "foco desativado" — o hosts ficava bloqueado sem
+    aviso algum.
+    """
+    msg = _msg_aplicacao({
+        "desativado": True,
+        "remocao": {
+            "processos": {"ok": True, "nota": "processos_mortos_nao_sao_restaurados"},
+            "hosts": {"ok": False, "erro": "Faha ao executar como root"},
+            "chrome": {"ok": True, "precisa_reiniciar": True},
+        },
+    })
+    assert "bloqueio permanece (hosts)" in msg
+    assert "athenai foco desativar" in msg
+    # remoção 100% ok mantém a mensagem de sempre
+    assert _msg_aplicacao(
+        {"desativado": True, "remocao": {"hosts": {"ok": True}, "chrome": {"ok": True}}}
+    ) == " [foco desativado]"

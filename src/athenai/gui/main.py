@@ -26,6 +26,7 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 from markupsafe import Markup
 
 from athenai.core.config import repo_root, salvar_env_var
@@ -324,9 +325,11 @@ def cmd_result(result: dict[str, Any]) -> HTMLResponse:
     """Fragmento HTML (para o HTMX injetar no alvo)."""
     body = _escape_html(_texto(result))
     ok = result["success"]
+    # Sem "(exit N)": código de saída é jargão de desenvolvedor, não informação
+    # de uso — o motivo em caso de falha está no corpo abaixo (validação 13/12).
     html = (
         f'<div class="saida-status {"ok" if ok else "erro"}">'
-        f'{"concluído" if ok else "falhou"} (exit {result["exit_code"]})</div>'
+        f'{"concluído" if ok else "falhou"}</div>'
         f'<pre class="saida">{body}</pre>'
     )
     return HTMLResponse(content=html)
@@ -1181,13 +1184,19 @@ def _painel_ciclo(request: Request, *, mensagem: str | None = None,
     )
 
 
-def _acao_ciclo(request: Request, args: list[str]) -> HTMLResponse:
+async def _acao_ciclo(request: Request, args: list[str]) -> HTMLResponse:
     """Executa uma ação do ciclo e devolve o painel atualizado.
 
     O CLI devolve JSON com a mensagem da ação; quando recusa (exit 2) o
     motivo vem como texto simples e vira alerta de erro — nada é engolido.
+
+    Assíncrono com CLI em thread (`run_in_threadpool`): o caminho
+    `bloco-encerrar` despacha a remoção do foco, que pode pedir senha
+    (sudo/pkexec) e levar minutos — rodar isso síncrono congelava a GUI
+    inteira (validação de uso real 13/12/2026: GET / não respondia durante
+    o POST do "Concluir bloco").
     """
-    result = run_cli([*args, "--json"])
+    result = await run_in_threadpool(run_cli, [*args, "--json"])
     stdout = result["stdout"].strip()
     if result["success"] and stdout:
         try:
@@ -1213,12 +1222,12 @@ async def ciclo_iniciar(
     args = ["ciclo", "iniciar", edital_chave, "--duracao", str(duracao)]
     if cargo.strip():
         args += ["--cargo", cargo.strip()]
-    return _acao_ciclo(request, args)
+    return await _acao_ciclo(request, args)
 
 
 @app.post("/ciclo/bloco/iniciar")
 async def ciclo_bloco_iniciar(request: Request):
-    return _acao_ciclo(request, ["ciclo", "bloco-iniciar"])
+    return await _acao_ciclo(request, ["ciclo", "bloco-iniciar"])
 
 
 @app.post("/ciclo/bloco/encerrar")
@@ -1227,7 +1236,7 @@ async def ciclo_bloco_encerrar(request: Request, resultado: str = Form(...),
     args = ["ciclo", "bloco-encerrar", "--resultado", resultado]
     if motivo.strip():
         args += ["--motivo", motivo.strip()]
-    return _acao_ciclo(request, args)
+    return await _acao_ciclo(request, args)
 
 
 @app.post("/ciclo/bloco/adiar")
@@ -1235,29 +1244,29 @@ async def ciclo_bloco_adiar(request: Request, motivo: str = Form("")):
     args = ["ciclo", "bloco-adiar"]
     if motivo.strip():
         args += ["--motivo", motivo.strip()]
-    return _acao_ciclo(request, args)
+    return await _acao_ciclo(request, args)
 
 
 @app.post("/ciclo/bloco/pular")
 async def ciclo_bloco_pular(request: Request, motivo: str = Form("")):
-    return _acao_ciclo(request, ["ciclo", "bloco-pular", "--motivo", motivo.strip()])
+    return await _acao_ciclo(request, ["ciclo", "bloco-pular", "--motivo", motivo.strip()])
 
 
 @app.post("/ciclo/concluir")
 async def ciclo_concluir(request: Request):
-    return _acao_ciclo(request, ["ciclo", "concluir"])
+    return await _acao_ciclo(request, ["ciclo", "concluir"])
 
 
 @app.post("/ciclo/dificuldade")
 async def ciclo_dificuldade(request: Request, motivo: str = Form(...)):
     """Registra dificuldade na sessão aberta (Etapa 2, cenário 7)."""
-    return _acao_ciclo(request, ["ciclo", "dificuldade", "--motivo", motivo.strip()])
+    return await _acao_ciclo(request, ["ciclo", "dificuldade", "--motivo", motivo.strip()])
 
 
 @app.post("/ciclo/revisoes")
 async def ciclo_revisoes(request: Request):
     """Inclui revisões SM-2 vencidas no ciclo (Etapa 2, cenário 9)."""
-    return _acao_ciclo(request, ["ciclo", "revisoes"])
+    return await _acao_ciclo(request, ["ciclo", "revisoes"])
 
 
 # ===== Foco (bloqueio de distrações, integrado ao ciclo) =====
@@ -1321,6 +1330,40 @@ def _foco_mensagem_ativacao(dados: dict[str, Any]) -> str:
     return " — ".join(partes)
 
 
+def _foco_mensagem_desativacao(dados: dict[str, Any]) -> str:
+    """Resumo do `foco desativar` para o chip de status.
+
+    O JSON devolve o mesmo `resultados` do ativar; a mensagem antiga era
+    `_foco_mensagem_ativacao` e dizia "Foco ativado" após uma desativação
+    (validação de uso real 13/12/2026).
+    """
+    partes = ["Foco desativado"]
+    resultados = dados.get("resultados") or {}
+    camadas = []
+    falhas = []
+    precisa_reiniciar = False
+    for nome, res in resultados.items():
+        if not isinstance(res, dict):
+            continue
+        if res.get("ok"):
+            camadas.append(f"{nome} ✓")
+            if res.get("precisa_reiniciar"):
+                precisa_reiniciar = True
+        else:
+            falhas.append(nome)
+            motivo = res.get("erro") or res.get("msg") or "falhou"
+            camadas.append(f"{nome} ✗ ({str(motivo)[:60]})")
+    if camadas:
+        partes.append("; ".join(camadas))
+    if precisa_reiniciar:
+        partes.append("⚠ Reinicie Chrome/Firefox para aplicar")
+    if falhas:
+        partes.append(
+            "bloqueio permanece — rode `athenai foco desativar` no terminal"
+        )
+    return " — ".join(partes)
+
+
 def _painel_foco(request: Request, *, mensagem: str | None = None,
                  erro: str | None = None) -> HTMLResponse:
     """Fragmento do foco — é o que as ações HTMX devolvem."""
@@ -1331,19 +1374,27 @@ def _painel_foco(request: Request, *, mensagem: str | None = None,
     )
 
 
-def _acao_foco(request: Request, args: list[str], *, timeout: int = 200) -> HTMLResponse:
+async def _acao_foco(request: Request, args: list[str], *, timeout: int = 200) -> HTMLResponse:
     """Executa uma ação do foco e devolve o painel atualizado.
 
     O bloqueio pode pedir senha (sudo/pkexec) e levar mais que o padrão —
-    timeout maior, com falha honesta quando estoura.
+    timeout maior, com falha honesta quando estoura. CLI em thread para o
+    event loop da GUI continuar respondendo durante a espera (validação
+    13/12/2026).
     """
-    result = run_cli([*args, "--json"], timeout=timeout)
+    result = await run_in_threadpool(run_cli, [*args, "--json"], timeout=timeout)
     stdout = result["stdout"].strip()
     if result["success"] and stdout:
         try:
             dados = json.loads(stdout)
             if isinstance(dados, dict) and "resultados" in dados:
-                return _painel_foco(request, mensagem=_foco_mensagem_ativacao(dados))
+                if "perfil" in dados:
+                    return _painel_foco(request, mensagem=_foco_mensagem_ativacao(dados))
+                # `foco desativar` devolve o mesmo "resultados" sem "perfil"
+                # — dizer "Foco ativado" aqui seria mentira (validação 13/12).
+                return _painel_foco(
+                    request, mensagem=_foco_mensagem_desativacao(dados)
+                )
             if isinstance(dados, dict) and "mensagem" in dados:
                 return _painel_foco(request, mensagem=dados.get("mensagem"))
         except json.JSONDecodeError:
@@ -1365,12 +1416,12 @@ async def foco_ativar(request: Request, perfil: int | None = Form(None),
         args += ["--perfil", str(perfil)]
     if duracao:
         args += ["--duracao", str(duracao)]
-    return _acao_foco(request, args)
+    return await _acao_foco(request, args)
 
 
 @app.post("/foco/desativar")
 async def foco_desativar(request: Request):
-    return _acao_foco(request, ["foco", "desativar"])
+    return await _acao_foco(request, ["foco", "desativar"])
 
 
 @app.post("/foco/perfil/criar")
@@ -1394,30 +1445,30 @@ async def foco_perfil_criar(
         args += ["--sem-chrome"]
     if not bloquear_firefox:
         args += ["--sem-firefox"]
-    return _acao_foco(request, args)
+    return await _acao_foco(request, args)
 
 
 @app.post("/foco/perfil/remover")
 async def foco_perfil_remover(request: Request, id: int = Form(...)):
     """Remover perfil (nível 3 — destrutivo, pede confirmação no navegador)."""
-    return _acao_foco(request, ["foco", "perfil", "remover", str(id), "--forcar"])
+    return await _acao_foco(request, ["foco", "perfil", "remover", str(id), "--forcar"])
 
 
 @app.post("/foco/config/ciclo")
 async def foco_config_ciclo(request: Request, estado: str = Form(...)):
     if estado not in ("ligar", "desligar"):
         return _painel_foco(request, erro="estado inválido (use ligar ou desligar)")
-    return _acao_foco(request, ["foco", "config", "ciclo", estado])
+    return await _acao_foco(request, ["foco", "config", "ciclo", estado])
 
 
 @app.post("/foco/config/whitelist")
 async def foco_config_whitelist(request: Request, dominios: str = Form(...)):
-    return _acao_foco(request, ["foco", "config", "whitelist", "--adicionar", dominios.strip()])
+    return await _acao_foco(request, ["foco", "config", "whitelist", "--adicionar", dominios.strip()])
 
 
 @app.post("/foco/config/definir-padrao")
 async def foco_config_definir_padrao(request: Request, id: int = Form(...)):
-    return _acao_foco(request, ["foco", "config", "definir-padrao", str(id)])
+    return await _acao_foco(request, ["foco", "config", "definir-padrao", str(id)])
 
 
 # ===== Conhecimento =====

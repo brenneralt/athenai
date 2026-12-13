@@ -80,6 +80,20 @@ def _como_utc(momento: datetime) -> datetime:
     return momento.astimezone(timezone.utc)
 
 
+def _inicio_legivel(momento: datetime | date | None) -> str | None:
+    """`dd/mm HH:MM` no fuso local da máquina.
+
+    O ISO cru com microssegundos (`2026-12-13T15:25:21.222429`) aparecia
+    na GUI e no CLI como "desde ..." (validação de uso real 13/12/2026).
+    Aceita `date` puro (caminhos de teste/legacy) devolvendo só `dd/mm`.
+    """
+    if momento is None:
+        return None
+    if isinstance(momento, datetime):
+        return _como_utc(momento).astimezone().strftime("%d/%m %H:%M")
+    return momento.strftime("%d/%m")
+
+
 # ---------- Consultas ----------
 
 
@@ -1203,7 +1217,7 @@ def estado_ciclo(db: Session) -> dict:
         sessao_info = {
             "block_id": sessao.block_id,
             "rotulo": _rotulo(bloco_sessao),
-            "inicio": sessao.inicio.isoformat() if sessao.inicio else None,
+            "inicio": _inicio_legivel(sessao.inicio),
         }
 
     proximo_info = None

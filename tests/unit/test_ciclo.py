@@ -1728,3 +1728,18 @@ class TestEtapa3ProximoBlocoEvidencia:
         bloco = ciclo.recomendar_proximo_bloco_evidencia(db, plano)
         assert bloco is not None
         assert bloco.topico_id == topico_a_id  # A vem primeiro por estar em_andamento
+
+
+def test_inicio_legivel_sem_iso_cru():
+    """`sessao_info.inicio` era ISO com microssegundos na GUI/CLI
+    (validação de uso real 13/12/2026) — agora é 'dd/mm HH:MM' local."""
+    dt = datetime(2026, 12, 13, 15, 25, 21, 222429, tzinfo=timezone.utc)
+    texto = ciclo._inicio_legivel(dt)
+    assert texto == dt.astimezone().strftime("%d/%m %H:%M")
+    assert "T" not in texto and "." not in texto
+    # naive (formato do SQLite) é tratado como UTC, igual a _como_utc
+    naive = datetime(2026, 12, 13, 15, 25, 21)
+    assert ciclo._inicio_legivel(naive) == naive.replace(tzinfo=timezone.utc).astimezone().strftime("%d/%m %H:%M")
+    # date puro (caminhos de teste/legacy) devolve só a data
+    assert ciclo._inicio_legivel(date(2026, 12, 13)) == "13/12"
+    assert ciclo._inicio_legivel(None) is None
