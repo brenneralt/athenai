@@ -48,15 +48,11 @@ class ParametrosPlanejamento:
     RESERVA_REVISAO = 0.20          # 20% para revisões
     RESERVA_SIMULADO = 0.10         # 10% para simulados
     RESERVA_FOLGA = 0.10            # 10% para folga/imprevistos
-    # ADR-010 (ausência de dados ≠ domínio 50%): constante legada, mantida
-    # apenas como registro histórico/parâmetro de diagnóstico em
-    # `PlanoSemanal.parametros`. NÃO é mais aplicada no cálculo de
-    # prioridade — ver `DOMINIO_NAO_MEDIDO`/`LACUNA_SEM_MEDIACAO`.
-    DOMINIO_PADRAO = 0.5
-    # ADR-010: disciplina SEM medição de domínio fica com valor `None`
-    # ("não medido"). No cálculo, ausência de evidência vira LACUNA TOTAL
-    # (`LACUNA_SEM_MEDIACAO`): o tópico é tratado como NÃO dominado e o
-    # planejamento agenda estudo. Nunca se assume domínio médio (GEMINI 4.7).
+    # ADR-010 (ausência de dados ≠ domínio presumido): disciplina SEM
+    # medição de domínio fica com valor `None` ("não medido"). No cálculo,
+    # ausência de evidência vira LACUNA TOTAL (`LACUNA_SEM_MEDIACAO`):
+    # o tópico é tratado como NÃO dominado e o planejamento agenda estudo.
+    # Nunca se assume domínio médio (GEMINI 4.7).
     DOMINIO_NAO_MEDIDO: float | None = None
     LACUNA_SEM_MEDIACAO = 1.0
     MIN_HORAS_DISCIPLINA = 2.0      # mínimo por disciplina eliminatória
@@ -247,12 +243,12 @@ def _calcular_prioridades(
 ) -> list[DisciplinaPlano]:
     """Calcula prioridade = peso × lacuna para cada disciplina.
 
-    ADR-010 (ausência de dados ≠ domínio 50%): disciplina sem medição em
+    ADR-010 (ausência de dados ≠ domínio presumido): disciplina sem medição em
     `dominios` fica com `dominio = None` ("não medido") e recebe lacuna
     TOTAL (`LACUNA_SEM_MEDIACAO`), ou seja, é tratada como NÃO dominada —
-    o planejamento agenda estudo. Antes desta correção o padrão era
-    `DOMINIO_PADRAO = 0.5`, o que transformava silenciosamente "sem dado"
-    em "50% dominado" e subestimava a prioridade (GEMINI 4.7).
+    o planejamento agenda estudo. Assumir um domínio médio para quem não
+    tem dado transformaria silenciosamente "sem dado" em domínio parcial
+    e subestimaria a prioridade (GEMINI 4.7).
     """
     resultado = []
     for d in disciplinas:
@@ -566,9 +562,7 @@ def gerar_plano_semanal(
             "reserva_simulado": p.RESERVA_SIMULADO,
             "reserva_folga": p.RESERVA_FOLGA,
             # ADR-010: disciplina sem medição é reportada como "não medido"
-            # (não como 50%). `dominio_padrao` permanece só como registro do
-            # parâmetro legado — não é aplicado em `_calcular_prioridades`.
-            "dominio_padrao": p.DOMINIO_PADRAO,
+            # (não como domínio presumido) — ver `_calcular_prioridades`.
             "dominio_ausente": "nao_medido",
             "horas_semana_declaradas": hs,
             "horas_fim_semana_declaradas": hf,

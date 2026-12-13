@@ -13,9 +13,9 @@ Cenários cobertos por este arquivo (serviço `athenai.contests.ciclo`):
  9. Revisões SM-2 integradas ao ciclo (Etapa 2)
 15. Preservar o histórico ao recalcular ou reorganizar o ciclo
 
-Os cenários 10–14 pertencem à Etapa 3 e 16 é transversal — não são
-implementados aqui de propósito (GEMINI: não criar funcionalidade
-prematura só para o teste passar).
+Os cenários 10–14 (Etapa 3) estão implementados neste arquivo a partir da
+classe TestEtapa3* e integrados ao fluxo principal (prompt 01, lote 4);
+16 é transversal.
 
 Cada teste roda em banco SQLite de `tmp_path` (`Base.metadata.create_all`);
 nenhum teste toca em `storage/athenai.db`.
@@ -1728,6 +1728,141 @@ class TestEtapa3ProximoBlocoEvidencia:
         bloco = ciclo.recomendar_proximo_bloco_evidencia(db, plano)
         assert bloco is not None
         assert bloco.topico_id == topico_a_id  # A vem primeiro por estar em_andamento
+
+
+    def test_sessao_aberta_e_interrompido_vencem_evidencia(
+        self, db_com_ciclo_prioridade
+    ):
+        """Invariantes 1–2 acima de evidência (auditoria QA, prompt 01).
+
+        Com sessão aberta em A e B interrompido de lacuna maior, o próximo
+        é A (sessão); sem sessão, o interrompido mais antigo (A) — nunca
+        avança para o outro interrompido por evidência.
+        """
+        from athenai.questions.models import PreparationPlan, StudySession
+
+        db, plano_id, _a, _b = db_com_ciclo_prioridade
+        plano = db.get(PreparationPlan, plano_id)
+        ciclo.recalcular_prioridades_evidencia(db, plano)  # B (lacuna 80%) > A
+
+        bloco_a = db.execute(
+            select(StudyBlock).where(StudyBlock.plano_id == plano_id, StudyBlock.ordem == 0)
+        ).scalar_one()
+        bloco_b = db.execute(
+            select(StudyBlock).where(StudyBlock.plano_id == plano_id, StudyBlock.ordem == 1)
+        ).scalar_one()
+        bloco_a.estado = "em_andamento"
+        bloco_b.estado = "interrompido"
+        sessao = StudySession(
+            block_id=bloco_a.id,
+            inicio=datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc),
+        )
+        db.add(sessao)
+        db.flush()
+
+        assert ciclo.proximo_bloco(db, plano).id == bloco_a.id
+        estado = ciclo.estado_ciclo(db)
+        assert estado["sessao_em_andamento"]["block_id"] == bloco_a.id
+        assert estado["proximo"]["id"] == bloco_a.id
+
+        sessao.estado = "encerrada"
+        bloco_a.estado = "interrompido"
+        db.flush()
+        assert ciclo.proximo_bloco(db, plano).id == bloco_a.id
+
+    def test_recalcular_limpa_prioridade_obsoleta(self, db_com_ciclo_prioridade):
+        """Domínio que volta a None limpa a prioridade persistida (QA lote 4)."""
+        from athenai.questions.models import PreparationPlan
+
+        db, plano_id, _a, topico_b_id = db_com_ciclo_prioridade
+        plano = db.get(PreparationPlan, plano_id)
+        topico_b = db.get(Topic, topico_b_id)
+        topico_b.dominio = None
+        topico_b.prioridade_evidencia = 0.99
+        db.flush()
+
+        ciclo.recalcular_prioridades_evidencia(db, plano)
+
+        assert topico_b.prioridade_evidencia is None
+
+    def test_estado_ciclo_usa_prioridade_evidencia_no_proximo(
+        self, db_com_ciclo_prioridade
+    ):
+        """O fluxo principal (estado_ciclo/proximo) respeita a evidência (lote 4).
+
+        Antes, a prioridade existia mas `estado_ciclo` usava só estado+ordem:
+        o próximo exibido ignorava a lacuna medida.
+        """
+        from athenai.questions.models import PreparationPlan
+
+        db, plano_id, _topico_a_id, _topico_b_id = db_com_ciclo_prioridade
+        plano = db.get(PreparationPlan, plano_id)
+
+        # Sem prioridades persistidas: vale a ordem original (A)
+        estado = ciclo.estado_ciclo(db)
+        assert estado["proximo"]["topico"] == "A"
+
+        # Com evidência recalculada: B (lacuna 80%) vence a ordem
+        ciclo.recalcular_prioridades_evidencia(db, plano)
+        estado = ciclo.estado_ciclo(db)
+        proximo = estado["proximo"]
+        assert proximo["topico"] == "B"
+        assert proximo["dominio"] == 0.2
+        assert proximo["prioridade_evidencia"] is not None
+        assert proximo["amostra_tentativas"] == 0
+        assert proximo["motivo"].startswith(
+            "Prioridade por evidência: domínio medido 20% (lacuna 80%)"
+        )
+
+    def test_encerrar_recalcula_e_persiste_evidencia(self, db_com_ciclo_prioridade):
+        """Encerrar recalcula domínio/retenção/transferência e o ponteiro usa evidência."""
+        from datetime import datetime, timezone
+
+        from athenai.questions.models import Attempt, PreparationPlan, Question
+
+        db, plano_id, topico_a_id, topico_b_id = db_com_ciclo_prioridade
+        plano = db.get(PreparationPlan, plano_id)
+
+        # 3 questões distintas do assunto B, 4 tentativas independentes (todas erro),
+        # espaçadas >= 3 dias → domínio 0, retenção 0, transferência 0 medidos.
+        questoes_b = []
+        for i in range(3):
+            q = Question(
+                banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Analista",
+                disciplina="Matemática", assunto="B",
+                enunciado=f"Questão B{i}", gabarito="A", origem="oficial",
+                questao_numero=10 + i,
+            )
+            db.add(q)
+            questoes_b.append(q)
+        db.flush()
+        dias = [1, 4, 8, 12]
+        for i, dia in enumerate(dias):
+            db.add(Attempt(
+                question_id=questoes_b[i % 3].id,
+                resposta="B", acerto=False,
+                nivel_assistencia="independente", tipo_sessao="estudo",
+                data=datetime(2026, 1, dia, 9, 0, tzinfo=timezone.utc),
+            ))
+        db.flush()
+
+        bloco_a = db.execute(
+            select(StudyBlock).where(StudyBlock.plano_id == plano_id, StudyBlock.ordem == 0)
+        ).scalar_one()
+        ciclo.encerrar_bloco(db, bloco_a.id, resultado="concluido")
+        db.commit()
+
+        topico_b = db.get(Topic, topico_b_id)
+        assert topico_b.dominio == 0.0
+        assert topico_b.retencao == 0.0
+        assert topico_b.transferencia == 0.0
+        assert topico_b.prioridade_evidencia is not None
+
+        estado = ciclo.estado_ciclo(db)
+        assert estado["proximo"]["topico"] == "B"
+        assert estado["proximo"]["amostra_tentativas"] == 4
+        assert "domínio medido 0%" in estado["proximo"]["motivo"]
+        assert plano.bloco_atual_id == estado["proximo"]["id"]
 
 
 def test_inicio_legivel_sem_iso_cru():

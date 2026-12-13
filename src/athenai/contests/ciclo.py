@@ -122,14 +122,52 @@ def sessao_aberta(db: Session, plano: PreparationPlan) -> StudySession | None:
 def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
     """Próximo bloco recomendado — regra determinística e explicável.
 
-    Ordem: sessão em andamento / interrompido → pendente → adiado; desempate
-    pela posição original na sequência (`ordem`).
+    Ordem de escolha (invariantes das Etapas 1–2 preservadas):
+    1. bloco da sessão aberta — é de lá que o estudante continua;
+    2. interrompido mais antigo (`ordem`) — interromper nunca avança a
+       sequência, nem para outro bloco interrompido;
+    3. pendentes, depois adiados — dentro de cada estado desempata a
+       prioridade por evidência persistida (`prioridade_evidencia`,
+       Etapa 3: maior lacuna medida primeiro; sem medição, por último) e
+       então a posição original (`ordem`).
+
+    A evidência NUNCA desempata dentro dos grupos 1–2 (auditoria QA do
+    prompt 01: com os dois no mesmo grupo, um interrompido de maior
+    lacuna vencia a sessão aberta e o ponteiro divergia da sessão).
+    Sem nenhuma evidência persistida, o resultado é exatamente a regra
+    de ordem das Etapas 1–2.
+
+    Fonte única da escolha: `estado_ciclo`, `_atualizar_ponteiro` e
+    `_bloco_alvo` passam todos por aqui (prompt 01, lote 4 — antes a
+    prioridade por evidência existia isolada em
+    `recomendar_proximo_bloco_evidencia` e o fluxo principal a ignorava).
     """
     candidatos = [
         b for b in plano.sequencia if b.estado in _PRIORIDADE_BLOCO
     ]
-    candidatos.sort(key=lambda b: (_PRIORIDADE_BLOCO[b.estado], b.ordem))
-    return candidatos[0] if candidatos else None
+    if not candidatos:
+        return None
+
+    sessao = sessao_aberta(db, plano)
+    if sessao is not None:
+        for bloco in candidatos:
+            if bloco.id == sessao.block_id:
+                return bloco
+
+    interrompidos = [b for b in candidatos if b.estado == "interrompido"]
+    if interrompidos:
+        return min(interrompidos, key=lambda b: b.ordem)
+
+    def chave(bloco: StudyBlock) -> tuple[int, float, int]:
+        pri_ev = bloco.topico.prioridade_evidencia if bloco.topico else None
+        return (
+            _PRIORIDADE_BLOCO[bloco.estado],
+            -(pri_ev if pri_ev is not None else -1.0),
+            bloco.ordem,
+        )
+
+    candidatos.sort(key=chave)
+    return candidatos[0]
 
 
 def posicoes_do_edital(
@@ -452,6 +490,14 @@ def encerrar_bloco(
         # no fim da sequência (cenário 8), sem travar o ciclo no assunto.
         _recomendar_reforco(db, plano, bloco)
 
+    # Etapa 3 integrada: ao encerrar, o domínio medido pelas tentativas
+    # feitas durante a sessão é recalculado e as prioridades por evidência
+    # são refeitas ANTES do ponteiro — o próximo bloco já nasce da regra
+    # única (estado → evidência → ordem). Sem tentativas novas, os valores
+    # persistem e `proximo_bloco` cai na ordem original.
+    atualizar_dominio_todos_topicos(db, plano)
+    recalcular_prioridades_evidencia(db, plano)
+
     # Aqui está a regra que impede avanço silencioso: o ponteiro é sempre
     # recalculado a partir do estado real. Interrompido → o próprio bloco
     # continua sendo o próximo.
@@ -760,7 +806,7 @@ def concluir_ciclo(db: Session) -> PreparationPlan:
 #  14. Ajuste de plano recalcula horas/dias com base em desempenho real
 #
 # Regras:
-# - Ausência de evidência = None (não 0.5). O risco DOMINIO_PADRAO=0.5 é evitado.
+# - Ausência de evidência = None (nunca domínio presumido).
 # - Domínio = combinação ponderada: independentes (50%) + retenção (30%) + transferência (20%)
 # - Retenção = acerto em reaplicação após intervalo mínimo (ex.: 3 dias)
 # - Transferência = acerto em questões diferentes do mesmo assunto (variações)
@@ -939,11 +985,19 @@ def calcular_dominio_topico(db: Session, topico_id: int) -> float | None:
 
 
 def atualizar_dominio_topico(db: Session, topico_id: int) -> float | None:
-    """Calcula e persiste o domínio do tópico (retorna o valor calculado)."""
+    """Calcula e persiste domínio, retenção e transferência do tópico.
+
+    As três colunas guardam exatamente o que foi medido (None = sem
+    amostra mínima) — antes retenção/transferência eram calculadas só
+    para compor o domínio e nunca persistidas (prompt 01, lote 4).
+    """
     dominio = calcular_dominio_topico(db, topico_id)
     topico = db.get(Topic, topico_id)
     if topico is not None:
         topico.dominio = dominio
+        tentativas = _tentativas_independentes_topico(db, topico_id)
+        topico.retencao = _calcular_retencao(tentativas)
+        topico.transferencia = _calcular_transferencia(db, topico_id)
         db.flush()
     return dominio
 
@@ -1016,10 +1070,11 @@ def recalcular_prioridades_evidencia(db: Session, plano: PreparationPlan) -> dic
                 bloco.disciplina_nome,
                 pesos.get(bloco.disciplina_nome, 1.0)
             )
-            if prioridade is not None:
-                topico = db.get(Topic, bloco.topico_id)
-                if topico is not None:
-                    topico.prioridade_evidencia = prioridade
+            # Grava também None: domínio que volta a não-medido limpa a
+            # prioridade obsoleta (senão ordena por evidência morta).
+            topico = db.get(Topic, bloco.topico_id)
+            if topico is not None:
+                topico.prioridade_evidencia = prioridade
             resultado[bloco.topico_id] = prioridade
     
     db.flush()
@@ -1099,47 +1154,16 @@ def ajustar_plano_desempenho_real(db: Session, plano: PreparationPlan) -> dict:
 
 
 def recomendar_proximo_bloco_evidencia(db: Session, plano: PreparationPlan) -> StudyBlock | None:
-    """Próximo bloco recomendado considerando prioridade por evidência (cenário 11).
-    
-    Se há tópicos com prioridade_evidencia calculada, ordena por ela (maior primeiro)
-    dentro dos blocos pendentes, respeitando a regra: em_andamento/interrompido → 
-    pendente → adiado. O peso da evidência só desempata dentro da mesma prioridade
-    de estado.
-    
-    Fallback: regra determinística original (proximo_bloco) se sem evidência.
+    """Próximo bloco após recalcular as prioridades por evidência (cenário 11).
+
+    Recalcula domínio/prioridade persistidos a partir das tentativas e
+    delega a escolha a `proximo_bloco` — fonte única, sem lógica de
+    ordenação duplicada. Útil como comando explícito (CLI
+    `proximo-evidencia`); o fluxo principal (`estado_ciclo`/ponteiro)
+    usa as prioridades já persistidas, recalculadas no `encerrar_bloco`.
     """
-    # Primeiro, pega candidatos pela regra original
-    candidatos = [
-        b for b in plano.sequencia if b.estado in _PRIORIDADE_BLOCO
-    ]
-    if not candidatos:
-        return None
-    
-    # Atualiza prioridades se necessário
     recalcular_prioridades_evidencia(db, plano)
-    
-    # Agrupa por prioridade de estado
-    por_estado: dict[int, list[StudyBlock]] = {}
-    for b in candidatos:
-        pri = _PRIORIDADE_BLOCO[b.estado]
-        por_estado.setdefault(pri, []).append(b)
-    
-    # Processa grupos em ordem de prioridade (0 = em_andamento/interrompido, etc.)
-    for pri_estado in sorted(por_estado.keys()):
-        grupo = por_estado[pri_estado]
-        if len(grupo) == 1:
-            return grupo[0]
-        
-        # Desempate por prioridade_evidencia (maior primeiro), depois ordem original
-        grupo_com_pri = []
-        for b in grupo:
-            pri_ev = b.topico.prioridade_evidencia if b.topico else None
-            grupo_com_pri.append((b, pri_ev if pri_ev is not None else -1, b.ordem))
-        
-        grupo_com_pri.sort(key=lambda x: (-x[1], x[2]))  # -prioridade (maior primeiro), depois ordem
-        return grupo_com_pri[0][0]
-    
-    return None
+    return proximo_bloco(db, plano)
 
 
 # ---------- Leitura para CLI/GUI ----------
@@ -1162,6 +1186,18 @@ def _motivo_recomendacao(
         return "Retomar: a última sessão foi interrompida neste bloco."
     if bloco.estado == "adiado":
         return "Bloco adiado voltou para a fila."
+    # Etapa 3: com domínio medido, o motivo declara a evidência (lacuna,
+    # prioridade calculada) em vez de fingir certeza genérica.
+    topico = bloco.topico
+    if topico is not None and topico.dominio is not None:
+        lacuna = 1.0 - topico.dominio
+        motivo = (
+            f"Prioridade por evidência: domínio medido {topico.dominio:.0%} "
+            f"(lacuna {lacuna:.0%})"
+        )
+        if topico.prioridade_evidencia is not None:
+            motivo += f" · prioridade {topico.prioridade_evidencia:.2f}"
+        return motivo + "."
     return "Próximo bloco da sequência do ciclo."
 
 
@@ -1222,6 +1258,7 @@ def estado_ciclo(db: Session) -> dict:
 
     proximo_info = None
     if proximo is not None:
+        topico_proximo = proximo.topico
         proximo_info = {
             "id": proximo.id,
             "ordem": proximo.ordem,
@@ -1233,6 +1270,16 @@ def estado_ciclo(db: Session) -> dict:
             "duracao_planejada_min": proximo.duracao_planejada_min,
             "duracao_realizada_min": proximo.duracao_realizada_min,
             "motivo": _motivo_recomendacao(proximo, sessao),
+            # Evidência declarada (Etapa 3): None = não medido, nunca 0/falseado
+            "dominio": topico_proximo.dominio if topico_proximo else None,
+            "prioridade_evidencia": (
+                topico_proximo.prioridade_evidencia if topico_proximo else None
+            ),
+            "amostra_tentativas": (
+                len(_tentativas_independentes_topico(db, proximo.topico_id))
+                if proximo.topico_id is not None
+                else None
+            ),
         }
 
     avisos: list[str] = []
