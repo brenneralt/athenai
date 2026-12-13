@@ -2893,6 +2893,19 @@ def cmd_questoes_professor(
         # `gerar_resolucao_guiada` recebe.
         buscar_fn = _buscar_fn_professor(db)
 
+        def _imprimir_fontes(fontes) -> None:
+            # Proveniência visível no CLI/GUI (prompt 01, lote 5): documento,
+            # página e trecho recuperados — sem isto a guiada mostrava só a
+            # mensagem (que cita doc/pág. da 1ª fonte) e perdia os trechos.
+            if fontes:
+                escrever("")
+                escrever("Fontes consultadas:")
+                for f in fontes:
+                    escrever(
+                        f"  - {f.get('documento')}, pág. {f.get('pagina')}: "
+                        f"{f.get('trecho', '')}"
+                    )
+
         if args.modo == "aula":
             aula = gerar_aula_estruturada(
                 contexto, args.disciplina, args.assunto or "",
@@ -2907,6 +2920,7 @@ def cmd_questoes_professor(
             if aula.exercicios:
                 escrever("")
                 escrever(f"Exercícios sugeridos: {', '.join(map(str, aula.exercicios))}")
+            _imprimir_fontes(aula.fontes)
             return 0
 
         if args.modo == "guiada":
@@ -2919,6 +2933,7 @@ def cmd_questoes_professor(
                 return 2
             resposta = gerar_resolucao_guiada(contexto, questao, buscar_fn=buscar_fn)
             escrever(resposta.mensagem)
+            _imprimir_fontes(resposta.fontes)
             return 0
 
         if args.modo == "desafio":

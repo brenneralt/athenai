@@ -270,6 +270,9 @@ def conversar(
 
     - `professor_id` ativo: os documentos vinculados ao professor são o
       escopo padrão da busca — nunca há busca global com professor ativo;
+    - `professor_id` informado mas inexistente/inativo: erro explícito
+      (`professor_invalido`), nada é consultado — nunca busca global
+      silenciosa com outro prompt (prompt 01, lote 5);
     - `document_ids` (menções `@`): restringem ainda mais; o conjunto
       final é `document_ids ∩ documentos_do_professor`;
     - interseção vazia responde `sem_documentos` com motivo explícito —
@@ -297,6 +300,21 @@ def conversar(
     professor = None
     if professor_id is not None:
         professor = _carregar_professor(db, professor_id)
+        if professor is None:
+            # ID informado mas inexistente/inativo: falha honesta, sem
+            # busca e sem LLM. Cair para o comportamento padrão faria uma
+            # busca global com o prompt genérico — escopo que o usuário
+            # nunca autorizou (prompt 01, lote 5).
+            return RespostaConversa(
+                pergunta=pergunta,
+                resposta=(
+                    f"O professor #{professor_id} não foi encontrado ou está "
+                    "inativo — nada foi consultado. Selecione um professor "
+                    "ativo ou remova a seleção para perguntar sem professor."
+                ),
+                status="sem_documentos",
+                detalhe="professor_invalido",
+            )
 
     # Usar configurações do professor se disponível
     limit_chunks = professor["limit_chunks"] if professor else top_k
