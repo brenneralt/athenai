@@ -23,6 +23,8 @@ class Args:
         defaults = {
             "limite": 50,
             "disciplina": None,
+            "assunto": None,
+            "todas": False,
             "json": False,
             "apenas_erros": False,
         }
@@ -241,3 +243,60 @@ def test_tentativas_texto_sem_dados(db):
 
     assert rc == 0
     assert "Nenhuma tentativa registrada" in "\n".join(saidas)
+
+
+# ===== Filtro por assunto e política de praticáveis (prompt 02, lote 3) =====
+
+
+def test_listar_filtra_por_assunto(db):
+    """--assunto filtra como --disciplina (ilike: igualdade case-insensitive)."""
+    _, Sessao, questao, _, _, _ = db
+
+    escrever, saidas = _capturar()
+    rc = cmd_questoes_listar(
+        Args(json=True, assunto="concordância verbal"),
+        escrever=escrever, Sessao=Sessao,
+    )
+    assert rc == 0
+    assert [d["id"] for d in json.loads(saidas[0])] == [questao.id]
+
+    escrever2, saidas2 = _capturar()
+    rc = cmd_questoes_listar(
+        Args(json=True, assunto="Porcentagem"), escrever=escrever2, Sessao=Sessao
+    )
+    assert rc == 0
+    assert json.loads(saidas2[0]) == []
+
+
+def test_listar_exclui_anuladas_e_sem_gabarito_por_padrao(db):
+    """Só praticáveis por padrão; --todas devolve o acervo de gestão."""
+    _, Sessao, questao, _, _, _ = db
+    with Sessao() as s:
+        anulada = Question(
+            banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina="Matemática", assunto="Porcentagem",
+            enunciado="Questão anulada pela banca?", gabarito="A",
+            anulada=True, origem="importado",
+        )
+        sem_gabarito = Question(
+            banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina="Matemática", assunto="Porcentagem",
+            enunciado="Gabarito ainda não divulgado?", gabarito=None,
+            origem="importado",
+        )
+        s.add_all([anulada, sem_gabarito])
+        s.commit()
+        ids = {questao.id, anulada.id, sem_gabarito.id}
+
+    escrever, saidas = _capturar()
+    rc = cmd_questoes_listar(Args(json=True), escrever=escrever, Sessao=Sessao)
+    assert rc == 0
+    praticaveis = [d["id"] for d in json.loads(saidas[0])]
+    assert praticaveis == [questao.id]  # nem anulada, nem sem gabarito
+
+    escrever2, saidas2 = _capturar()
+    rc = cmd_questoes_listar(
+        Args(json=True, todas=True), escrever=escrever2, Sessao=Sessao
+    )
+    assert rc == 0
+    assert {d["id"] for d in json.loads(saidas2[0])} == ids

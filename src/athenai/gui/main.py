@@ -1038,9 +1038,23 @@ async def diagnostico_item(request: Request, sessao_id: int, item_id: int):
 # ===== Questões =====
 
 @app.get("/questoes", response_class=HTMLResponse)
-async def questoes_page(request: Request):
+async def questoes_page(request: Request, disciplina: str = "", assunto: str = ""):
+    """Lista de questões — com filtro opcional de disciplina/assunto.
+
+    O filtro chega por query string (ex.: link do /estudar apontando para
+    o assunto do bloco em execução) e é repassado ao CLI — a página não
+    filtra por conta própria. Sem filtro, comportamento anterior.
+    """
+    args_listar = ["questoes", "listar", "--json", "--limite", "200"]
+    disciplina = disciplina.strip()
+    assunto = assunto.strip()
+    if disciplina:
+        args_listar += ["--disciplina", disciplina]
+    if assunto:
+        args_listar += ["--assunto", assunto]
+
     desempenho = run_cli(["questoes", "desempenho"])
-    questoes, erro_q = _lista_cli(["questoes", "listar", "--json", "--limite", "200"])
+    questoes, erro_q = _lista_cli(args_listar)
     tentativas, erro_t = _lista_cli(
         ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"]
     )
@@ -1049,6 +1063,8 @@ async def questoes_page(request: Request):
         "questoes": questoes,
         "tentativas": tentativas,
     }
+    if disciplina or assunto:
+        contexto["filtro"] = {"disciplina": disciplina, "assunto": assunto}
     aviso = erro_q or erro_t
     if aviso:
         contexto["aviso"] = aviso

@@ -1253,6 +1253,10 @@ def estado_ciclo(db: Session) -> dict:
         sessao_info = {
             "block_id": sessao.block_id,
             "rotulo": _rotulo(bloco_sessao),
+            # Contexto estruturado (prompt 02): a interface monta links
+            # filtrados (questões do assunto) sem parsing do rótulo.
+            "disciplina": bloco_sessao.disciplina_nome if bloco_sessao else None,
+            "topico": bloco_sessao.topico_texto if bloco_sessao else None,
             "inicio": _inicio_legivel(sessao.inicio),
         }
 

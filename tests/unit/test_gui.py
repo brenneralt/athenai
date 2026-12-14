@@ -248,6 +248,41 @@ def test_proximo_passo_prioridades():
     assert _proximo_passo({"erros": []}, ciclo_vazio) is None
 
 
+# ===== Questões com filtro (prompt 02, lote 3) =====
+
+
+def test_questoes_com_filtro_repassa_ao_cli(gui, monkeypatch):
+    """?disciplina/?assunto chegam ao `questoes listar` e o chip aparece."""
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, [])
+
+    html = cliente.get(
+        "/questoes",
+        params={"disciplina": "Língua Portuguesa", "assunto": "Concordância verbal"},
+    ).text
+
+    assert [
+        "questoes", "listar", "--json", "--limite", "200",
+        "--disciplina", "Língua Portuguesa",
+        "--assunto", "Concordância verbal",
+    ] in chamadas
+    assert "Filtro ativo" in html
+    assert "Língua Portuguesa" in html
+    assert "Concordância verbal" in html
+    assert 'href="/questoes"' in html  # limpar filtro
+
+
+def test_questoes_sem_filtro_nao_manda_flags(gui, monkeypatch):
+    """Sem query string, o comportamento anterior é preservado."""
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, [])
+
+    html = cliente.get("/questoes").text
+
+    assert ["questoes", "listar", "--json", "--limite", "200"] in chamadas
+    assert "Filtro ativo" not in html
+
+
 def test_professor_estado_inicial_sem_conversa(gui):
     _, cliente = gui
     html = cliente.get("/professor").text

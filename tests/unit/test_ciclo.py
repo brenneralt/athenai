@@ -1763,6 +1763,10 @@ class TestEtapa3ProximoBlocoEvidencia:
         assert ciclo.proximo_bloco(db, plano).id == bloco_a.id
         estado = ciclo.estado_ciclo(db)
         assert estado["sessao_em_andamento"]["block_id"] == bloco_a.id
+        # contexto estruturado da sessão (prompt 02, lote 3): a interface
+        # monta links filtrados sem parsing do rótulo
+        assert estado["sessao_em_andamento"]["disciplina"] == bloco_a.disciplina_nome
+        assert estado["sessao_em_andamento"]["topico"] == bloco_a.topico_texto
         assert estado["proximo"]["id"] == bloco_a.id
 
         sessao.estado = "encerrada"

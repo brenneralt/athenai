@@ -44,14 +44,14 @@ def _tabelas(db_path: Path) -> set[str]:
     return {linha[0] for linha in linhas}
 
 
-def test_cadeia_atual_e_0026():
-    """A cadeia real termina em 0026 (questão anulada) sobre a 0025 (nada presumido)."""
+def test_cadeia_atual_e_0027():
+    """A cadeia real termina em 0027 (vínculo tentativa↔sessão) sobre a 0026 (nada presumido)."""
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0026_questao_anulada"
-    revisao = script.get_revision("0026_questao_anulada")
-    assert revisao.down_revision == "0025_coordinator_pergunta_resp"
+    assert script.get_current_head() == "0027_attempt_study_session"
+    revisao = script.get_revision("0027_attempt_study_session")
+    assert revisao.down_revision == "0026_questao_anulada"
 
 
 def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
@@ -69,6 +69,8 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
+    rodar("downgrade", "-1")              # 0027 → 0026: vínculo some (tentativas seguem)
+    assert "question" in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0026 → 0025: só a coluna anulada some
     assert "question" in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0025 → 0024: só as colunas somem
@@ -179,7 +181,10 @@ def test_0024_coordinator_config_schema_e_defaults(alembic_env):
                for nome in indices)
 
     # downgrade da 0024 remove só a tabela nova; re-upgrade recria.
-    # (head atual é a 0026: -1 volta à 0025, -2 à 0024 e -3 sai da etapa 2)
+    # (head atual é a 0027: -1 volta à 0026, -2 à 0025, -3 à 0024 e
+    #  -4 sai da etapa 2 do coordenador)
+    rodar("downgrade", "-1")                        # 0027 → 0026
+    assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0026 → 0025
     assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0025 → 0024

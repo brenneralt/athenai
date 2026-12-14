@@ -101,13 +101,18 @@ def _estado(*, sessao=None, proximo=None, com_ciclo=True, posicoes=None):
 
 def _sessao():
     # block_id existe no JSON do CLI, mas NUNCA deve aparecer no HTML
-    return {"block_id": 7, "rotulo": ROTULO_BLOCO, "inicio": "14/12/2026 09:00"}
+    return {"block_id": 7, "rotulo": ROTULO_BLOCO,
+            "disciplina": "Língua Portuguesa",
+            "topico": "Concordância verbal",
+            "inicio": "14/12/2026 09:00"}
 
 
 def _proximo():
     return {
         "block_id": 8,
         "rotulo": ROTULO_BLOCO,
+        "disciplina": "Língua Portuguesa",
+        "topico": "Concordância verbal",
         "motivo": "Bloco pendente na sequência do ciclo.",
         "duracao_planejada_min": 45,
         "duracao_realizada_min": 0,
@@ -223,6 +228,42 @@ def test_pagina_sem_recursos_externos(gui):
     html = cliente.get("/estudar").text
     externos = re.findall(r'(?:src|href)="https?://[^"]+"', html)
     assert externos == [], f"recursos externos: {externos}"
+
+
+def test_passos_2_e_3_levam_o_contexto_do_bloco(gui, monkeypatch):
+    """Os links de questões carregam disciplina+assunto do bloco (lote 3).
+
+    Roundtrip: o /estudar monta a query string a partir do JSON do CLI
+    (sem parsing de rótulo) e o /questoes a repassa decodificada para
+    `questoes listar --disciplina ... --assunto ...`.
+    """
+    from html import unescape
+    from urllib.parse import parse_qs, urlparse
+
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()))
+    html = cliente.get("/estudar").text
+
+    links = re.findall(r'href="(/questoes\?[^"]+)"', html)
+    assert len(links) == 2, links  # passos 2 (praticar) e 3 (erros)
+    # autoescape do Jinja vira & em &amp; no HTML; o navegador decodifica
+    # ao navegar — o teste faz o mesmo antes de ler a query string
+    url = unescape(links[0])
+
+    consulta = parse_qs(urlparse(url).query)
+    assert consulta["disciplina"] == ["Língua Portuguesa"]
+    assert consulta["assunto"] == ["Concordância verbal"]
+
+    # abrir o link repassa os parâmetros ao CLI (o resto da página segue)
+    chamadas = _fake_cli(monkeypatch, m, _estado(sessao=_sessao(),
+                                                 proximo=_proximo()))
+    cliente.get(url)
+    assert [
+        "questoes", "listar", "--json", "--limite", "200",
+        "--disciplina", "Língua Portuguesa",
+        "--assunto", "Concordância verbal",
+    ] in chamadas
+    assert "Filtro ativo" in cliente.get(url).text
 
 
 # ===== Ações HTMX: disparam o CLI certo e devolvem o fragmento =====

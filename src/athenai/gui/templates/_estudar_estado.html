@@ -20,6 +20,14 @@
 
 {% set sessao = ciclo.sessao_em_andamento %}
 {% set proximo = ciclo.proximo %}
+{# Contexto do passo: a sessão em execução (A) ou o próximo bloco (C).
+   Os links de questões levam esse filtro na query string — o /questoes
+   repassa ao CLI, sem parsing de rótulo. #}
+{% set ctx = sessao if sessao else proximo %}
+{% set filtro_q = "" %}
+{% if ctx and ctx.disciplina %}
+    {% set filtro_q = "?disciplina=" ~ (ctx.disciplina|urlencode) ~ "&assunto=" ~ ((ctx.topico or "")|urlencode) %}
+{% endif %}
 
 {% if not ciclo.ciclo %}
 {# ---------- Situação B: nenhum ciclo ativo ---------- #}
@@ -89,10 +97,10 @@
         </li>
         <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
             <span>
-                <strong>2. Praticar</strong> — resolva questões e registre
-                resposta, tempo e confiança.
+                <strong>2. Praticar</strong> — resolva questões do assunto do
+                bloco e registre resposta, tempo e confiança.
             </span>
-            <a class="btn btn-outline flex-shrink-0" href="/questoes">
+            <a class="btn btn-outline flex-shrink-0" href="/questoes{{ filtro_q }}">
                 <i class="bi bi-pencil-square"></i> Resolver
             </a>
         </li>
@@ -113,7 +121,7 @@
                     </button>
                 </form>
                 {% endif %}
-                <a class="btn btn-outline" href="/questoes">
+                <a class="btn btn-outline" href="/questoes{{ filtro_q }}">
                     <i class="bi bi-eye"></i> Ver erros
                 </a>
             </span>

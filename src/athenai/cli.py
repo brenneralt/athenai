@@ -1894,6 +1894,10 @@ def main(argv: list[str] | None = None) -> int:
     lst_q = sub_quest.add_parser("listar", help="listar questões do banco (a GUI consome --json)")
     lst_q.add_argument("--limite", type=int, default=50)
     lst_q.add_argument("--disciplina", default=None)
+    lst_q.add_argument("--assunto", default=None,
+                       help="filtra por assunto (case-insensitive, como --disciplina)")
+    lst_q.add_argument("--todas", action="store_true",
+                       help="inclui anuladas e sem gabarito (padrão: só praticáveis)")
     lst_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     show_q = sub_quest.add_parser(
@@ -2302,6 +2306,16 @@ def cmd_questoes_listar(
         stmt = select(Question).order_by(Question.id.desc()).limit(args.limite)
         if args.disciplina:
             stmt = stmt.where(Question.disciplina.ilike(args.disciplina))
+        if getattr(args, "assunto", None):
+            stmt = stmt.where(Question.assunto.ilike(args.assunto))
+        if not getattr(args, "todas", False):
+            # Praticáveis só (prompt 01/02): anuladas pela banca e sem
+            # gabarito divulgado não podem ser avaliadas — responder sem
+            # gabarito não tem como comparar. `--todas` mantém a leitura
+            # de gestão (ex.: revisar o acervo) disponível.
+            stmt = stmt.where(
+                Question.anulada.is_(False), Question.gabarito.is_not(None)
+            )
         questoes = db.execute(stmt).scalars().all()
         linhas = [
             {
