@@ -422,6 +422,41 @@ def test_situacao_a_mostra_erros_dificuldades_e_revisoes(gui, monkeypatch):
     assert "block_id" not in html and "session_id" not in html
 
 
+def test_encerrar_mostra_resumo_da_sessao(gui, monkeypatch):
+    """Pós-encerrar: fragmento traz o painel de resumo (lote 7)."""
+    m, cliente = gui
+    resumo = {
+        "rotulo": ROTULO_BLOCO, "resultado": "concluido", "minutos": 40,
+        "tentativas_total": 3, "acertos": 1, "erros": 1, "pulos": 1,
+        "causas": {"atencao": 1}, "dificuldades": ["fórmula confusa"],
+    }
+    _fake_cli(
+        monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()),
+        estado_apos_acao=_estado(sessao=None, proximo=_proximo()),
+        acao_stdout=json.dumps(
+            {"mensagem": "Bloco concluído: X.", "resumo_sessao": resumo},
+            ensure_ascii=False),
+    )
+    html = cliente.post("/estudar/sessao/encerrar",
+                        data={"resultado": "concluido"}).text
+
+    assert "Resumo da sessão encerrada" in html
+    assert ROTULO_BLOCO in html
+    assert "40 min" in html
+    assert "3 tentativa(s) vinculada(s)" in html
+    assert "atencao ×1" in html
+    assert "fórmula confusa" in html
+    assert "session_id" not in html and "block_id" not in html
+
+
+def test_abertura_normal_sem_painel_de_resumo(gui, monkeypatch):
+    """GET comum não inventa resumo — painel só vem do encerramento."""
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()))
+    html = cliente.get("/estudar").text
+    assert "Resumo da sessão encerrada" not in html
+
+
 def test_situacao_c_sem_erros_nem_revisoes_e_honesto(gui, monkeypatch):
     m, cliente = gui
     _fake_cli(monkeypatch, m, _estado(sessao=None, proximo=_proximo()))

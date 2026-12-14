@@ -631,6 +631,49 @@ class TestCenario7DificuldadeNaSessao:
         assert estado["revisoes_pendentes"][0]["disciplina"] == primeiro.disciplina_nome
         assert estado["revisoes_pendentes"][0]["assunto"] == primeiro.topico_texto
 
+    def test_resumir_sessao_conta_so_tentativas_vinculadas(self, db):
+        """Lote 7: resumo conta acertos/erros/pulos VINCULADOS + causas + dificuldades."""
+        from athenai.questions import registrar_causa_erro, registrar_tentativa
+
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+
+        questao = Question(
+            banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina=primeiro.disciplina_nome, assunto=primeiro.topico_texto,
+            enunciado="Questão do bloco?", gabarito="A", origem="importado",
+        )
+        db.add(questao)
+        db.commit()
+
+        registrar_tentativa(db, questao.id, "A", study_session_id=sessao.id)
+        errada = registrar_tentativa(db, questao.id, "B", study_session_id=sessao.id)
+        registrar_causa_erro(db, errada.id, "atencao", origem_causa="confirmada")
+        registrar_tentativa(db, questao.id, "PULEI", study_session_id=sessao.id)
+        # independente (sem vínculo): NUNCA entra no resumo da sessão
+        registrar_tentativa(db, questao.id, "A")
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="fórmula confusa")
+        db.commit()
+
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        db.refresh(sessao)
+
+        resumo = ciclo.resumir_sessao(db, sessao)
+        assert resumo["resultado"] == "concluido"
+        assert resumo["tentativas_total"] == 3
+        assert resumo["acertos"] == 1 and resumo["erros"] == 1 and resumo["pulos"] == 1
+        assert resumo["causas"] == {"atencao": 1}
+        assert resumo["dificuldades"] == ["fórmula confusa"]
+        assert resumo["minutos"] == sessao.minutos
+        assert primeiro.disciplina_nome in resumo["rotulo"]
+
+        texto = ciclo.resumo_sessao_texto(resumo)
+        assert texto.startswith("Resumo da sessão:")
+        assert "3 tentativa(s) vinculadas" in texto
+        assert "atencao ×1" in texto
+
     def test_estado_sem_ciclo_tem_revisoes_vazias(self, db):
         """Sem plano: chaves do lote 5 presentes e vazias (contrato estável)."""
         estado = ciclo.estado_ciclo(db)

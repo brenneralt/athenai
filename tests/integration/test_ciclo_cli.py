@@ -174,6 +174,9 @@ class TestCenario2FluxoPelaCli:
         saida = capsys.readouterr().out
         assert "Bloco concluído" in saida
         assert "Próximo: Matemática — Porcentagem" in saida
+        # lote 7: o encerramento imprime o resumo factual da sessão
+        assert "Resumo da sessão:" in saida
+        assert "nenhuma tentativa vinculada" in saida
 
         assert main(["ciclo", "status", "--json"]) == 0
         dados = json.loads(capsys.readouterr().out)
@@ -199,6 +202,15 @@ class TestCenario2FluxoPelaCli:
         assert main(["ciclo", "bloco-iniciar"]) == 0
         capsys.readouterr()
 
+        assert main(["ciclo", "bloco-encerrar", "--resultado", "interrompido",
+                     "--motivo", "chamou", "--json"]) == 0
+        dados_encerrar = json.loads(capsys.readouterr().out)
+        # lote 7: JSON do encerramento traz resumo_sessao estruturado
+        assert dados_encerrar["resumo_sessao"]["resultado"] == "interrompido"
+        assert dados_encerrar["resumo_sessao"]["tentativas_total"] == 0
+        assert "Língua Portuguesa" in dados_encerrar["resumo_sessao"]["rotulo"]
+        assert main(["ciclo", "bloco-iniciar"]) == 0
+        capsys.readouterr()
         assert main(["ciclo", "bloco-encerrar", "--resultado", "interrompido",
                      "--motivo", "chamou"]) == 0
         saida = capsys.readouterr().out

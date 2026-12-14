@@ -11,6 +11,36 @@
 {% if mensagem %}
 <div class="chip chip-ok mb-3" role="status"><i class="bi bi-check-circle"></i> {{ mensagem }}</div>
 {% endif %}
+{% if resumo_sessao %}
+<section class="panel mb-4" aria-label="Resumo da sessão encerrada">
+    <h2 class="panel-titulo"><i class="bi bi-journal-check"></i> Resumo da sessão encerrada</h2>
+    <p class="panel-sub">
+        <strong>{{ resumo_sessao.rotulo }}</strong>
+        {% if resumo_sessao.resultado %} · {{ resumo_sessao.resultado }}{% endif %}
+        · {{ resumo_sessao.minutos }} min
+    </p>
+    <p class="mb-1">
+        {% if resumo_sessao.tentativas_total %}
+        {{ resumo_sessao.tentativas_total }} tentativa(s) vinculada(s):
+        {{ resumo_sessao.acertos }} acerto(s) ·
+        {{ resumo_sessao.erros }} erro(s) ·
+        {{ resumo_sessao.pulos }} pulo(s).
+        {% if resumo_sessao.causas %}
+        Causas dos erros:
+        {% for causa, n in resumo_sessao.causas.items() %}{{ causa }} ×{{ n }}{% if not loop.last %}, {% endif %}{% endfor %}.
+        {% endif %}
+        {% else %}
+        Nenhuma tentativa foi vinculada a esta sessão.
+        {% endif %}
+    </p>
+    {% if resumo_sessao.dificuldades %}
+    <p class="mb-0 form-text">
+        Dificuldades registradas:
+        {% for d in resumo_sessao.dificuldades %}{{ d }}{% if not loop.last %}; {% endif %}{% endfor %}
+    </p>
+    {% endif %}
+</section>
+{% endif %}
 {% if erro %}
 <div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
 {% endif %}

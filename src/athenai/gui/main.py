@@ -1428,7 +1428,8 @@ async def ciclo_revisoes(request: Request):
 
 # ===== Estudar agora — espaço único da sessão (prompt 02, lote 1) =====
 
-def _ctx_estudar(mensagem: str | None = None, erro: str | None = None) -> dict[str, Any]:
+def _ctx_estudar(mensagem: str | None = None, erro: str | None = None,
+                 resumo_sessao: dict[str, Any] | None = None) -> dict[str, Any]:
     """Contexto do /estudar: estado do ciclo + erros recentes do assunto.
 
     O status do ciclo vem PRIMEIRO (ordem importa para o contrato dos
@@ -1454,6 +1455,9 @@ def _ctx_estudar(mensagem: str | None = None, erro: str | None = None) -> dict[s
         "mensagem": mensagem,
         "erro": erro,
         "erros_recentes": erros_recentes,
+        # resumo da sessão recém-encerrada (lote 7): só existe na
+        # resposta imediata do encerrar; abertura normal vem None
+        "resumo_sessao": resumo_sessao,
     }
 
 
@@ -1473,11 +1477,13 @@ def _pagina_estudar(
 
 
 def _fragmento_estudar(
-    request: Request, *, mensagem: str | None = None, erro: str | None = None
+    request: Request, *, mensagem: str | None = None, erro: str | None = None,
+    resumo_sessao: dict[str, Any] | None = None,
 ) -> HTMLResponse:
     """Fragmento `#estudar-estado` — é o que as ações HTMX devolvem."""
     return templates.TemplateResponse(
-        request, "_estudar_estado.html", _ctx_estudar(mensagem, erro)
+        request, "_estudar_estado.html",
+        _ctx_estudar(mensagem, erro, resumo_sessao=resumo_sessao),
     )
 
 
@@ -1494,7 +1500,10 @@ async def _acao_estudar(request: Request, args: list[str]) -> HTMLResponse:
     if result["success"] and stdout:
         try:
             dados = json.loads(stdout)
-            return _fragmento_estudar(request, mensagem=dados.get("mensagem"))
+            return _fragmento_estudar(
+                request, mensagem=dados.get("mensagem"),
+                resumo_sessao=dados.get("resumo_sessao"),
+            )
         except json.JSONDecodeError:
             pass
     return _fragmento_estudar(request, erro=_texto(result))

@@ -506,6 +506,68 @@ def encerrar_bloco(
     return bloco
 
 
+def resumir_sessao(db: Session, sessao: StudySession) -> dict:
+    """Resumo factual de UMA sessão encerrada (prompt 02, lote 7).
+
+    Só conta o que está gravado: tentativas VINCULADAS a esta sessão
+    (contexto de execução do ADR-010 §7 — tentativas independentes do
+    mesmo assunto não entram), causas dos erros com análise e as
+    dificuldades registradas nela. Tempo vem de `sessao.minutos`
+    (relógio do encerramento), nunca de presença inferida. Sem LLM.
+    """
+    bloco = db.get(StudyBlock, sessao.block_id)
+    tentativas = list(
+        db.execute(
+            select(Attempt)
+            .where(Attempt.study_session_id == sessao.id)
+            .order_by(Attempt.id)
+        ).scalars()
+    )
+    causas: dict[str, int] = {}
+    for t in tentativas:
+        if t.acerto is False and t.erro is not None and t.erro.causa:
+            causas[t.erro.causa] = causas.get(t.erro.causa, 0) + 1
+
+    dificuldades = [
+        d.motivo
+        for d in _dificuldades_do_bloco(db, bloco)
+        if bloco is not None and d.session_id == sessao.id
+    ] if bloco is not None else []
+
+    return {
+        "rotulo": _rotulo(bloco),
+        "resultado": sessao.resultado,
+        "minutos": sessao.minutos or 0,
+        "tentativas_total": len(tentativas),
+        "acertos": sum(1 for t in tentativas if t.acerto is True),
+        "erros": sum(1 for t in tentativas if t.acerto is False),
+        "pulos": sum(1 for t in tentativas if t.acerto is None),
+        "causas": causas,
+        "dificuldades": dificuldades,
+    }
+
+
+def resumo_sessao_texto(resumo: dict) -> str:
+    """Linha legível do resumo da sessão (terminal e mensagens)."""
+    partes = [f"Resumo da sessão: {resumo['minutos']} min"]
+    if resumo["tentativas_total"]:
+        partes.append(
+            f"{resumo['tentativas_total']} tentativa(s) vinculadas "
+            f"({resumo['acertos']} acerto(s), {resumo['erros']} erro(s), "
+            f"{resumo['pulos']} pulo(s))"
+        )
+    else:
+        partes.append("nenhuma tentativa vinculada")
+    if resumo["causas"]:
+        causas = ", ".join(
+            f"{c} ×{n}" for c, n in sorted(resumo["causas"].items())
+        )
+        partes.append(f"causas dos erros: {causas}")
+    if resumo["dificuldades"]:
+        partes.append(f"{len(resumo['dificuldades'])} dificuldade(s) registrada(s)")
+    return " · ".join(partes) + "."
+
+
 def adiar_bloco(
     db: Session,
     block_id: int | None = None,
@@ -879,8 +941,13 @@ def _calcular_retencao(tentativas: list[Attempt]) -> float | None:
     for i in range(len(tentativas) - 1):
         t1 = tentativas[i]
         t2 = tentativas[i + 1]
-        
-        delta_dias = (t2.data - t1.data).days
+
+        if t1.data is None or t2.data is None:
+            continue
+        # SQLite devolve datetime naive; objetos frescos em memória são
+        # aware — normalizar dos dois lados (encerrar com tentativas
+        # vinculadas quebrava aqui com TypeError de fuso misto).
+        delta_dias = (_como_utc(t2.data) - _como_utc(t1.data)).days
         if delta_dias >= _INTERVALO_MINIMO_RETENCAO_DIAS:
             pares_validos += 1
             # Retenção: acertou na primeira E acertou na segunda após intervalo

@@ -1030,19 +1030,28 @@ def _resolver_posicao_ciclo(db, args) -> int:
     )
 
 
-def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None) -> None:
-    """Mostra o estado do ciclo (JSON para a interface, texto para o terminal)."""
+def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None,
+                    resumo_sessao: dict | None = None) -> None:
+    """Mostra o estado do ciclo (JSON para a interface, texto para o terminal).
+
+    `resumo_sessao` (lote 7): presente só no bloco-encerrar — no JSON
+    vai como chave `resumo_sessao`; no texto vira a linha final.
+    """
     from athenai.contests import ciclo as mod_ciclo
 
     estado = mod_ciclo.estado_ciclo(db)
     if getattr(args, "json", False):
         if mensagem:
             estado = {"mensagem": mensagem, **estado}
+        if resumo_sessao is not None:
+            estado = {"resumo_sessao": resumo_sessao, **estado}
         escrever(json.dumps(estado, ensure_ascii=False, indent=2))
         return
     if mensagem:
         escrever(mensagem)
     escrever(mod_ciclo.resumo_texto(estado))
+    if resumo_sessao is not None:
+        escrever(mod_ciclo.resumo_sessao_texto(resumo_sessao))
 
 
 def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> int:
@@ -1089,6 +1098,19 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 return 0
 
             if sub == "bloco-encerrar":
+                # Resumo da sessão que vai fechar (lote 7): captura a
+                # sessão aberta DO BLOCO-ALVO antes — depois do
+                # encerramento ela não está mais "aberta" para a
+                # consulta usual. Sem sessão aberta, não há resumo.
+                _plano_antes = mod_ciclo.plano_ativo(db)
+                _sessao_antes = None
+                if _plano_antes is not None:
+                    _alvo_antes = mod_ciclo._bloco_alvo(
+                        db, _plano_antes, getattr(args, "bloco", None)
+                    )
+                    _sessao_antes = mod_ciclo._sessao_aberta_do_bloco(
+                        db, _alvo_antes
+                    )
                 bloco = mod_ciclo.encerrar_bloco(
                     db,
                     getattr(args, "bloco", None),
@@ -1096,6 +1118,12 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     motivo=getattr(args, "motivo", None),
                 )
                 db.commit()
+                resumo_sessao = None
+                if _sessao_antes is not None:
+                    from athenai.questions.models import StudySession as _SS
+                    _sessao_fechada = db.get(_SS, _sessao_antes.id)
+                    if _sessao_fechada is not None:
+                        resumo_sessao = mod_ciclo.resumir_sessao(db, _sessao_fechada)
                 # Integração foco: desativa bloqueio ao fim do bloco
                 from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
                 resumo_foco = desativar_foco_no_bloco(db)
@@ -1114,7 +1142,8 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                         f"Sessão interrompida em {mod_ciclo._rotulo(bloco)} — "
                         "o ciclo continua exatamente neste bloco."
                     )
-                _imprimir_ciclo(db, args, escrever, f"{msg}{_msg_aplicacao(resumo_foco)}")
+                _imprimir_ciclo(db, args, escrever, f"{msg}{_msg_aplicacao(resumo_foco)}",
+                                resumo_sessao=resumo_sessao)
                 return 0
 
             if sub == "bloco-adiar":
