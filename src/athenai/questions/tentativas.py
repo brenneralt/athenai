@@ -17,6 +17,7 @@ from athenai.questions.models import (
     SpacedRepetitionCard,
     DiagnosticSession,
     DiagnosticItem,
+    StudySession,
     NIVEL_ASSISTENCIA,
     CAUSA_ERRO,
     ORIGEM_CAUSA,
@@ -51,6 +52,80 @@ class ErroTentativa(Exception):
     pass
 
 
+class ErroVinculoSessao(ErroTentativa):
+    """Vínculo tentativa ↔ StudySession recusado (ADR-010 §7).
+
+    É subclasse de ErroTentativa, mas separada para a interface distinguir
+    "recusa do vínculo" de outros erros de registro: a resposta pode ser
+    reenviada pela modalidade independente (sem study_session_id) e o
+    motivo precisa ser claro.
+    """
+
+
+def _normalizar_texto(texto: str) -> str:
+    """Igualdade normalizada disciplina/assunto: minúsculas + espaços únicos.
+
+    Comparação determinística (decisão do prompt 02, lote 2): sem fuzzy —
+    divergência recusa apenas o vínculo, nunca a resposta independente.
+    """
+    return " ".join((texto or "").split()).casefold()
+
+
+def validar_vinculo_sessao(
+    db: Session, study_session_id: int, questao: Question
+) -> StudySession:
+    """Valida o vínculo de uma tentativa à StudySession (ADR-010 §7).
+
+    Exige: sessão existente, `em_andamento`, bloco em execução de ciclo
+    com plano `ativo`, e questão compatível com a disciplina e o assunto
+    do bloco (igualdade normalizada). Levanta `ErroVinculoSessao` — o
+    chamador pode responder pela modalidade independente.
+    """
+    sessao = db.get(StudySession, study_session_id)
+    if sessao is None:
+        raise ErroVinculoSessao(
+            f"sessão de estudo {study_session_id} não encontrada"
+        )
+    if sessao.estado != "em_andamento":
+        raise ErroVinculoSessao(
+            f"sessão de estudo {study_session_id} está "
+            f"'{sessao.estado}' — só sessão em andamento aceita vínculo "
+            "(nunca retroativo)"
+        )
+    bloco = sessao.bloco
+    if bloco is None:
+        raise ErroVinculoSessao(
+            f"sessão de estudo {study_session_id} sem bloco associado"
+        )
+    if bloco.estado != "em_andamento":
+        raise ErroVinculoSessao(
+            f"bloco do assunto não está em execução (estado '{bloco.estado}')"
+        )
+    plano = bloco.plano
+    if plano is None or plano.estado != "ativo":
+        raise ErroVinculoSessao(
+            "o ciclo da sessão não está mais ativo — responda pela "
+            "modalidade independente"
+        )
+    if bloco.disciplina_nome and _normalizar_texto(
+        bloco.disciplina_nome
+    ) != _normalizar_texto(questao.disciplina):
+        raise ErroVinculoSessao(
+            f"a questão é de '{questao.disciplina}' e a sessão estuda "
+            f"'{bloco.disciplina_nome}' — respondida pela modalidade "
+            "independente"
+        )
+    if bloco.topico_texto and _normalizar_texto(
+        bloco.topico_texto
+    ) != _normalizar_texto(questao.assunto):
+        raise ErroVinculoSessao(
+            f"a questão é do assunto '{questao.assunto}' e a sessão estuda "
+            f"'{bloco.topico_texto}' — respondida pela modalidade "
+            "independente"
+        )
+    return sessao
+
+
 def registrar_tentativa(
     db: Session,
     question_id: int,
@@ -60,8 +135,15 @@ def registrar_tentativa(
     confianca_declarada: int | None = None,
     nivel_assistencia: NivelAssistencia = "independente",
     tipo_sessao: TipoSessao = "estudo",
+    study_session_id: int | None = None,
 ) -> Attempt:
-    """Registra uma tentativa do usuário em uma questão."""
+    """Registra uma tentativa do usuário em uma questão.
+
+    `study_session_id` é contexto de execução opcional (ADR-010 §7):
+    validado antes de gravar; se recusado, levanta `ErroVinculoSessao`
+    e o chamador pode reenviar sem o vínculo (modalidade independente).
+    Sem vínculo, nada muda em relação ao comportamento anterior.
+    """
     if nivel_assistencia not in NIVEL_ASSISTENCIA:
         raise ErroTentativa(f"Nível de assistência inválido: {nivel_assistencia}")
     if tipo_sessao not in TIPO_SESSAO:
@@ -70,6 +152,9 @@ def registrar_tentativa(
     questao = db.get(Question, question_id)
     if questao is None:
         raise ErroTentativa(f"Questão {question_id} não encontrada")
+
+    if study_session_id is not None:
+        validar_vinculo_sessao(db, study_session_id, questao)
 
     resposta_norm = resposta.upper().strip()
     acerto = None
@@ -88,6 +173,7 @@ def registrar_tentativa(
         confianca_declarada=confianca_declarada,
         nivel_assistencia=nivel_assistencia,
         tipo_sessao=tipo_sessao,
+        study_session_id=study_session_id,
         data=_utcnow(),
     )
     db.add(tentativa)

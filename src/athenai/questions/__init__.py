@@ -39,6 +39,8 @@ from athenai.questions.tentativas import (
     concluir_diagnostico,
     gerar_relatorio_diagnostico,
     ErroTentativa,
+    ErroVinculoSessao,
+    validar_vinculo_sessao,
     ErroAnalise,
     ErroDiagnostico,
 )
@@ -100,6 +102,8 @@ __all__ = [
     "concluir_diagnostico",
     "gerar_relatorio_diagnostico",
     "ErroTentativa",
+    "ErroVinculoSessao",
+    "validar_vinculo_sessao",
     "ErroAnalise",
     "ErroDiagnostico",
     # Simulados

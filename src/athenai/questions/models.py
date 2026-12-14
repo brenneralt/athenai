@@ -171,6 +171,15 @@ class Attempt(Base):
     confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0–100
     nivel_assistencia: Mapped[str] = mapped_column(String(30))  # NivelAssistencia
     tipo_sessao: Mapped[str] = mapped_column(String(20))  # TipoSessao
+    # Contexto de execução (ADR-010 §7, prompt 02): opcional, nunca
+    # retroativo — tentativas antigas ficam NULL. Só identifica em qual
+    # StudySession a resposta foi dada; a tentativa segue sendo a fonte
+    # de verdade da resposta e o ErrorAnalysis continua a análise do erro.
+    study_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("study_session.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     data: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -179,6 +188,7 @@ class Attempt(Base):
     )
 
     questao: Mapped[Question] = relationship(back_populates="tentativas")
+    sessao_estudo: Mapped["StudySession | None"] = relationship()
     erro: Mapped["ErrorAnalysis | None"] = relationship(
         back_populates="tentativa", uselist=False, cascade="all, delete-orphan"
     )

@@ -164,6 +164,45 @@ Concursos, não usa scraping. Concluir um bloco registra que a
   `estado_pedagogico = consolidado`; por isso ele continua não atribuído
   automaticamente (só evidência futura com limiar aprovado o define).
 
+### 7. Tentativas ligadas à sessão de execução (14/12/2026, prompt 02)
+
+**Problema:** `Attempt` tinha `tipo_sessao`, mas nenhuma ligação com
+`StudySession` — impossível responder "quantas questões foram resolvidas
+nesta sessão?", "quais erros ocorreram neste estudo?" ou produzir um resumo
+por execução sem misturar histórico de outras sessões.
+
+**Decisão:** coluna opcional **`attempt.study_session_id`**
+(FK → `study_session.id`, `ON DELETE SET NULL`, nullable) como **contexto de
+execução**, nunca como nova fonte de verdade: a tentativa continua sendo a
+resposta; `ErrorAnalysis` continua sendo a análise do erro; o SM-2 não muda
+de comportamento. **Nenhuma tabela nova** — `learning_event`,
+`study_activity` ou afins são rejeitados; a memória de aprendizagem segue
+sendo o ADR-009 (proposta separada).
+
+**Regras (validadas em código, GEMINI 4.3):**
+
+- O vínculo só grava se: a sessão existe, está `em_andamento`, o bloco
+  pertence a um ciclo com plano `ativo`, e a questão é compatível com a
+  **disciplina e o assunto do bloco** (igualdade normalizada — sem fuzzy).
+  Divergência **recusa apenas o vínculo** com mensagem clara; a resposta
+  pela modalidade independente continua disponível.
+- **Nunca** vincula retroativamente: tentativas antigas permanecem com
+  `study_session_id = NULL`, sem inferência por timestamps.
+- **Nunca** vincula automaticamente a sessão já encerrada.
+- Responder por página sem sessão ativa preserva o comportamento anterior
+  (`NULL`), inclusive `tipo_sessão`, assistência, tempo e confiança.
+
+**Migração `0027_attempt_study_session`** (aditiva; `batch_alter_table`
+porque o SQLite não aceita FK em `ALTER TABLE`, mesmo padrão da `0013etapa2`;
+`downgrade` remove só a coluna). Cadeia auditada antes de criar o arquivo:
+head real = `0026_questao_anulada`. **Não aplicada ao banco real nesta
+execução** — só bancos temporários e cópias controladas (AGENTS.md §4).
+
+**Alternativas rejeitadas:** tabela genérica de eventos de estudo
+(estutura paralela sem necessidade); inferir a sessão a partir de
+`Attempt.data` × `StudySession.inicio/fim` (inferência silenciosa, frágil
+com sessões sobrepostas e impossível para tentativas antigas).
+
 ## Consequências
 
 - **Etapa 1:** cenários **1–6, 15 e 17** cobertos por 28 testes novos

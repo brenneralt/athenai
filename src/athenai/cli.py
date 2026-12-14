@@ -61,6 +61,7 @@ from athenai.questions import (
     concluir_diagnostico,
     gerar_relatorio_diagnostico,
     ErroTentativa,
+    ErroVinculoSessao,
     ErroAnalise,
     ErroDiagnostico,
     NIVEL_ASSISTENCIA,
@@ -2020,6 +2021,13 @@ def main(argv: list[str] | None = None) -> int:
     resp.add_argument("--confianca", type=int, default=None, help="0-100")
     resp.add_argument("--assistencia", default="independente", choices=list(NIVEL_ASSISTENCIA))
     resp.add_argument("--sessao", default="estudo", choices=list(TIPO_SESSAO))
+    resp.add_argument(
+        "--study-session-id",
+        type=int,
+        default=None,
+        help="ID da StudySession aberta para vincular a tentativa "
+        "(ADR-010 §7); sem vínculo, a tentativa fica independente",
+    )
 
     erro_cmd = sub_quest.add_parser("erro", help="registrar causa de erro de uma tentativa")
     erro_cmd.add_argument("attempt_id", type=int)
@@ -2468,8 +2476,19 @@ def cmd_questoes_responder(
                 confianca_declarada=args.confianca,
                 nivel_assistencia=args.assistencia,
                 tipo_sessao=args.sessao,
+                study_session_id=getattr(args, "study_session_id", None),
             )
             db.commit()
+        except ErroVinculoSessao as e:
+            # Vínculo recusado, resposta não registrada (ADR-010 §7):
+            # a modalidade independente continua possível — o motivo é
+            # dito com clareza em vez de gravar silenciosamente errado.
+            escrever(f"Vínculo de sessão recusado: {e}")
+            escrever(
+                "Nada foi registrado. Reenvie sem --study-session-id para "
+                "responder pela modalidade independente."
+            )
+            return 2
         except ErroTentativa as e:
             escrever(f"Erro: {e}")
             return 2
