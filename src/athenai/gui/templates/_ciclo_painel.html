@@ -9,6 +9,13 @@
 <div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
 {% endif %}
 
+{# Contexto da sessão aberta para os atalhos (prompt 02, lote 8):
+   disciplina+assunto estruturados do JSON — sem parsear rótulo. #}
+{% set filtro_sessao = "" %}
+{% if ciclo.sessao_em_andamento and ciclo.sessao_em_andamento.disciplina %}
+    {% set filtro_sessao = "?disciplina=" ~ (ciclo.sessao_em_andamento.disciplina|urlencode) ~ "&assunto=" ~ ((ciclo.sessao_em_andamento.topico or "")|urlencode) %}
+{% endif %}
+
 {% if ciclo.erro %}
 <div class="vazio">
     <i class="bi bi-exclamation-triangle"></i>
@@ -109,16 +116,22 @@
         <button class="btn btn-primary" hx-post="/ciclo/bloco/iniciar" hx-target="#ciclo-painel" hx-swap="outerHTML">
             <i class="bi bi-play-fill"></i> Iniciar sessão
         </button>
+        <a class="btn btn-outline" href="/estudar">
+            <i class="bi bi-play-circle"></i> Estudar agora
+        </a>
         {% endif %}
 
         {% if ciclo.sessao_em_andamento %}
         {# Sessão rodando sem destino de estudo era beco sem saída: o tópico
            está no rótulo, mas não havia atalho para agir sobre ele
            (validação de uso real 13/12/2026). #}
-        <a class="btn btn-outline" href="/questoes">
+        <a class="btn btn-primary" href="/estudar">
+            <i class="bi bi-play-circle"></i> Estudar agora
+        </a>
+        <a class="btn btn-outline" href="/questoes{{ filtro_sessao }}">
             <i class="bi bi-pencil-square"></i> Resolver questões do assunto
         </a>
-        <a class="btn btn-outline" href="/professor">
+        <a class="btn btn-outline" href="/professor{{ filtro_sessao }}">
             <i class="bi bi-mortarboard"></i> Estudar com o Professor
         </a>
         <button class="btn btn-primary" hx-post="/ciclo/bloco/encerrar"

@@ -205,8 +205,10 @@ def test_dashboard_passo_sessao_em_andamento(gui, monkeypatch):
 
     assert "Estudar agora" in html
     assert "Continue a sessão: Matemática — Porcentagem" in html
-    assert 'href="/ciclo"' in html
-    assert "Continuar no ciclo" in html
+    # lote 8: o destino de estudo é o /estudar, não mais o painel /ciclo
+    assert 'href="/estudar"' in html
+    assert "Continuar estudando" in html
+    assert "Continuar no ciclo" not in html
 
 
 def test_dashboard_passo_revisoes_vencidas(gui, monkeypatch):
@@ -231,7 +233,8 @@ def test_proximo_passo_prioridades():
     # sem sessão e sem revisões: próximo bloco do ciclo
     passo = _proximo_passo({"revisoes": {"pendentes": 0}}, _payload_ciclo())
     assert passo["titulo"] == "Próximo bloco: Matemática — Porcentagem"
-    assert passo["href"] == "/ciclo"
+    assert passo["href"] == "/estudar"  # lote 8: destino de estudo é o /estudar
+    assert passo["acao"] == "Estudar agora"
 
     # sem ciclo: disciplina mais fraca (menor taxa, com amostra declarada)
     ciclo_vazio = {"sessao_em_andamento": None, "proximo": None}
@@ -654,6 +657,8 @@ def test_ciclo_estado_ativo_renderiza_sequencia_e_acoes(gui, monkeypatch):
     assert "Língua Portuguesa — Interpretação de texto" in resposta.text
     assert "Próximo: Matemática — Porcentagem" in resposta.text
     assert "Iniciar sessão" in resposta.text
+    # lote 8: sem sessão, o painel também aponta para o espaço de estudo
+    assert 'href="/estudar"' in resposta.text
     assert "Interromper (não avança)" not in resposta.text  # sem sessão aberta
 
 
@@ -665,6 +670,8 @@ def test_ciclo_sessao_oferece_caminho_para_conteudo(gui, monkeypatch):
         sessao_em_andamento={
             "block_id": 2,
             "rotulo": "Matemática — Porcentagem",
+            "disciplina": "Matemática",
+            "topico": "Porcentagem",
             "inicio": "13/12 15:25",
         },
     )
@@ -673,9 +680,21 @@ def test_ciclo_sessao_oferece_caminho_para_conteudo(gui, monkeypatch):
     resposta = client.get("/ciclo")
     assert resposta.status_code == 200
     assert "Sessão em andamento" in resposta.text
-    # caminhos para agir sobre o tópico do bloco
+    # lote 8: atalho primário para o espaço único de estudo…
+    assert 'href="/estudar"' in resposta.text
+    assert "Estudar agora" in resposta.text
+    # …e os caminhos para agir sobre o tópico levam o contexto da sessão
     assert "Resolver questões do assunto" in resposta.text
     assert "Estudar com o Professor" in resposta.text
+    from html import unescape
+    from urllib.parse import parse_qs, urlparse
+
+    for padrao in (r'href="(/questoes\?[^"]+)"', r'href="(/professor\?[^"]+)"'):
+        links = re.findall(padrao, resposta.text)
+        assert len(links) == 1, (padrao, links)
+        consulta = parse_qs(urlparse(unescape(links[0])).query)
+        assert consulta["disciplina"] == ["Matemática"], consulta
+        assert consulta["assunto"] == ["Porcentagem"], consulta
     # hora legível, não ISO cru com microssegundos
     assert "desde 13/12 15:25" in resposta.text
     assert "2026-12-13T" not in resposta.text

@@ -383,8 +383,10 @@ def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, A
                 if sessao.get("inicio")
                 else "é de lá que você continua."
             ),
-            "href": "/ciclo",
-            "acao": "Continuar no ciclo",
+            # prompt 02, lote 8: o destino de estudo é o /estudar
+            # (espaço único da sessão) — o /ciclo segue gestão da sequência
+            "href": "/estudar",
+            "acao": "Continuar estudando",
         }
     revisoes = resumo.get("revisoes") or {}
     pendentes = revisoes.get("pendentes") or 0
@@ -408,8 +410,8 @@ def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, A
         return {
             "titulo": f"Próximo bloco: {proximo.get('rotulo') or 'bloco do ciclo'}",
             "detalhe": detalhe,
-            "href": "/ciclo",
-            "acao": "Ir para o ciclo",
+            "href": "/estudar",
+            "acao": "Estudar agora",
         }
     disciplinas = (resumo.get("desempenho") or {}).get("por_disciplina") or []
     com_taxa = [d for d in disciplinas if isinstance(d, dict) and d.get("taxa") is not None]
