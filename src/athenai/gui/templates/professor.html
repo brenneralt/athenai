@@ -31,6 +31,18 @@
         </span>
     </div>
 
+    {% if disciplina or assunto or questao %}
+    <div class="chip chip-acc mb-2" role="status">
+        <i class="bi bi-bookmark"></i>
+        Contexto da conversa:
+        {% if disciplina %}<strong>{{ disciplina }}</strong>{% endif %}
+        {% if disciplina and assunto %} — {% endif %}
+        {% if assunto %}<strong>{{ assunto }}</strong>{% endif %}
+        {% if questao %} · questão em resolução{% endif %}
+        <a href="/professor" class="ms-2 text-decoration-underline">limpar contexto</a>
+    </div>
+    {% endif %}
+
     <div class="professor-seletor" style="margin: 0.5rem 0; padding: 0.5rem; background: var(--cor-superficie, #f8f9fa); border-radius: var(--raio, 8px); border: 1px solid var(--cor-borda, #dee2e6);">
         <label class="form-label" style="margin-bottom: 0.25rem; font-weight: 600;">
             <i class="bi bi-person-badge"></i> Professor Ativo:
@@ -91,6 +103,7 @@
     <form class="composer" id="formPergunta" method="post" action="/professor/conversar"
           hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend">
         <input type="hidden" name="historico" id="historico" value="">
+        {% if questao %}<input type="hidden" name="questao" value="{{ questao }}">{% endif %}
         <input type="hidden" name="fontes_json" id="fontes_json" value="[]">
         <input type="hidden" name="professor_id" id="professor_id_hidden" value="">
         <div class="composer-caixa">
@@ -106,6 +119,9 @@
             <label class="sr-only" for="ctxDisciplina">Disciplina (opcional)</label>
             <input class="form-control form-control-sm" id="ctxDisciplina" name="disciplina"
                    maxlength="120" placeholder="Disciplina (opcional)" value="{{ disciplina }}">
+            <label class="sr-only" for="ctxAssunto">Assunto (opcional)</label>
+            <input class="form-control form-control-sm" id="ctxAssunto" name="assunto"
+                   maxlength="120" placeholder="Assunto (opcional)" value="{{ assunto }}">
             <label class="sr-only" for="ctxEdital">Concurso ou edital (opcional)</label>
             <input class="form-control form-control-sm" id="ctxEdital" name="edital"
                    maxlength="80" placeholder="Concurso/edital (opcional)" value="{{ edital }}">

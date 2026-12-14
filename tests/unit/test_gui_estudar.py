@@ -188,7 +188,7 @@ def test_situacao_a_sessao_em_andamento(gui, monkeypatch):
     for passo in ("1. Entender", "2. Praticar", "3. Analisar erros",
                   "4. Revisar", "5. Encerrar"):
         assert passo in html, passo
-    assert 'href="/professor"' in html
+    assert 'href="/professor?' in html  # passo 1 com o contexto do bloco
     assert 'href="/questoes"' in html
     assert 'hx-post="/estudar/dificuldade"' in html
     assert 'hx-post="/estudar/revisoes"' in html
@@ -253,6 +253,13 @@ def test_passos_2_e_3_levam_o_contexto_do_bloco(gui, monkeypatch):
     consulta = parse_qs(urlparse(url).query)
     assert consulta["disciplina"] == ["Língua Portuguesa"]
     assert consulta["assunto"] == ["Concordância verbal"]
+
+    # passo 1 (Professor) leva o mesmo contexto do bloco (lote 4)
+    links_prof = re.findall(r'href="(/professor\?[^"]+)"', html)
+    assert len(links_prof) == 1, links_prof
+    consulta_prof = parse_qs(urlparse(unescape(links_prof[0])).query)
+    assert consulta_prof["disciplina"] == ["Língua Portuguesa"]
+    assert consulta_prof["assunto"] == ["Concordância verbal"]
 
     # abrir o link repassa os parâmetros ao CLI (o resto da página segue)
     chamadas = _fake_cli(monkeypatch, m, _estado(sessao=_sessao(),
@@ -337,3 +344,25 @@ def test_falha_do_cli_vira_alerta_honesto(gui, monkeypatch):
     assert 'id="estudar-estado"' in resposta.text
     # a falha não vira sucesso nem engole o motivo
     assert "chip-warn" in resposta.text
+
+
+def test_falha_ao_ler_o_ciclo_nao_vira_sem_ciclo(gui, monkeypatch):
+    """Erro do `ciclo status` é erro — nunca a Situação B ("nenhum ciclo").
+
+    Regressão real (14/12/2026): banco na 0026 sem a coluna do Lote 2
+    fazia o status falhar e a página afirmar "nenhum ciclo".
+    """
+    m, cliente = gui
+
+    def fake_falha(args):
+        return {"exit_code": 1, "stdout": "",
+                "stderr": "sqlite3.OperationalError: no such column: attempt.study_session_id",
+                "success": False}
+
+    monkeypatch.setattr(m, "run_cli", fake_falha)
+    html = cliente.get("/estudar").text
+
+    assert "Não foi possível ler o ciclo" in html
+    assert "no such column" in html
+    assert "Nenhum ciclo de estudos ativo" not in html
+    assert "Criar ciclo" not in html

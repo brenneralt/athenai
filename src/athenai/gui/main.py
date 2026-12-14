@@ -449,6 +449,8 @@ def _pagina_professor(
     r: dict[str, Any] | None = None,
     pergunta: str = "",
     disciplina: str = "",
+    assunto: str = "",
+    questao: str = "",
     edital: str = "",
 ) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -459,9 +461,24 @@ def _pagina_professor(
             "mensagens": mensagens,
             "pergunta": pergunta,
             "disciplina": disciplina,
+            "assunto": assunto,
+            "questao": questao,
             "edital": edital,
         },
     )
+
+
+def _questao_contexto_valida(bruto: object) -> str:
+    """ID de questão do contexto: só inteiro positivo vira contexto.
+
+    Qualquer outra coisa (texto, zero, negativo) é ignorada — o contexto
+    opcional nunca derruba a conversa nem vaza para o CLI como lixo.
+    """
+    try:
+        valor = int(str(bruto).strip())
+    except (TypeError, ValueError):
+        return ""
+    return str(valor) if valor > 0 else ""
 
 
 def _parse_historico(bruto: str) -> list[dict[str, str]]:
@@ -486,8 +503,22 @@ def _parse_historico(bruto: str) -> list[dict[str, str]]:
 
 
 @app.get("/professor", response_class=HTMLResponse)
-async def professor_page(request: Request):
-    return _pagina_professor(request, [])
+async def professor_page(
+    request: Request, disciplina: str = "", assunto: str = "", questao: str = ""
+):
+    """Conversa com contexto opcional (prompt 02, lote 4).
+
+    O /estudar chega aqui com ?disciplina/&assunto do bloco; ?questao=
+    liga a conversa a uma questão em resolução. O contexto é só
+    preenchimento dos campos — nada é enviado ao modelo na abertura.
+    """
+    return _pagina_professor(
+        request,
+        [],
+        disciplina=disciplina.strip()[:120],
+        assunto=assunto.strip()[:120],
+        questao=_questao_contexto_valida(questao),
+    )
 
 
 def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | None]:
@@ -675,6 +706,8 @@ async def professor_conversar(
     pergunta: str = Form(""),
     sugestao: str = Form(""),
     disciplina: str = Form(""),
+    assunto: str = Form(""),
+    questao: str = Form(""),
     edital: str = Form(""),
     historico: str = Form(""),
     fontes_json: str = Form(""),
@@ -683,6 +716,8 @@ async def professor_conversar(
     texto = (pergunta or "").strip() or (sugestao or "").strip()
     texto = texto[:_MAX_PERGUNTA]
     disciplina = (disciplina or "").strip()[:120]
+    assunto = (assunto or "").strip()[:120]
+    questao_ctx = _questao_contexto_valida(questao)
     edital = (edital or "").strip()[:80]
     historico_limpo = _parse_historico(historico)
 
@@ -768,6 +803,8 @@ async def professor_conversar(
             mensagens,
             pergunta="",
             disciplina=disciplina,
+            assunto=assunto,
+            questao=questao_ctx,
             edital=edital,
         )
 
@@ -801,6 +838,8 @@ async def professor_conversar(
             mensagens,
             pergunta="",
             disciplina=disciplina,
+            assunto=assunto,
+            questao=questao_ctx,
             edital=edital,
         )
 
@@ -838,12 +877,18 @@ async def professor_conversar(
             mensagens,
             pergunta="",
             disciplina=disciplina,
+            assunto=assunto,
+            questao=questao_ctx,
             edital=edital,
         )
 
     args = ["professor", "conversar", texto, "--json"]
     if disciplina:
         args += ["--disciplina", disciplina]
+    if assunto:
+        args += ["--assunto", assunto]
+    if questao_ctx:
+        args += ["--questao", questao_ctx]
     if edital:
         args += ["--edital", edital]
     if historico_limpo:
@@ -898,6 +943,8 @@ async def professor_conversar(
         mensagens,
         pergunta="",
         disciplina=disciplina,
+        assunto=assunto,
+        questao=questao_ctx,
         edital=edital,
     )
 

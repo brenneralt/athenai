@@ -9,7 +9,18 @@
 <div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
 {% endif %}
 
-{% if not ciclo.ciclo %}
+{% if ciclo.erro %}
+<div class="vazio">
+    <i class="bi bi-exclamation-triangle"></i>
+    <strong>Não foi possível ler o ciclo</strong>
+    <p>
+        O estado do ciclo falhou ao carregar — isso não significa que ele
+        não exista. O erro devolvido foi:
+    </p>
+    <p class="form-text" style="white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow: auto;">{{ ciclo.erro }}</p>
+</div>
+
+{% elif not ciclo.ciclo %}
 <div class="vazio">
     <i class="bi bi-arrow-repeat"></i>
     <strong>Nenhum ciclo ativo</strong>

@@ -14,22 +14,32 @@
 {% if erro %}
 <div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
 {% endif %}
-{% if ciclo.erro %}
-<div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ ciclo.erro }}</div>
-{% endif %}
 
 {% set sessao = ciclo.sessao_em_andamento %}
 {% set proximo = ciclo.proximo %}
 {# Contexto do passo: a sessão em execução (A) ou o próximo bloco (C).
-   Os links de questões levam esse filtro na query string — o /questoes
-   repassa ao CLI, sem parsing de rótulo. #}
+   Os links de questões e do Professor levam esse filtro na query
+   string — /questoes e /professor repassam ao CLI, sem parsing de
+   rótulo. #}
 {% set ctx = sessao if sessao else proximo %}
 {% set filtro_q = "" %}
 {% if ctx and ctx.disciplina %}
     {% set filtro_q = "?disciplina=" ~ (ctx.disciplina|urlencode) ~ "&assunto=" ~ ((ctx.topico or "")|urlencode) %}
 {% endif %}
 
-{% if not ciclo.ciclo %}
+{% if ciclo.erro %}
+{# ---------- Erro de leitura: NÃO é "sem ciclo" — falha honesta ---------- #}
+<div class="vazio">
+    <i class="bi bi-exclamation-triangle"></i>
+    <strong>Não foi possível ler o ciclo</strong>
+    <p>
+        O estado do ciclo falhou ao carregar — isso não significa que ele
+        não exista. O erro devolvido foi:
+    </p>
+    <p class="form-text" style="white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow: auto;">{{ ciclo.erro }}</p>
+</div>
+
+{% elif not ciclo.ciclo %}
 {# ---------- Situação B: nenhum ciclo ativo ---------- #}
 <div class="vazio">
     <i class="bi bi-arrow-repeat"></i>
@@ -91,7 +101,7 @@
                 <strong>1. Entender</strong> — leve o assunto do bloco para a
                 conversa com o Professor.
             </span>
-            <a class="btn btn-outline flex-shrink-0" href="/professor">
+            <a class="btn btn-outline flex-shrink-0" href="/professor{{ filtro_q }}">
                 <i class="bi bi-mortarboard"></i> Abrir
             </a>
         </li>

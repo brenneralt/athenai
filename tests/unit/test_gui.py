@@ -384,6 +384,89 @@ def test_professor_envia_historico_e_contexto_ao_cli(gui, monkeypatch):
     assert len(enviado) == 2
 
 
+def test_professor_com_contexto_mostra_chip_e_preenchido(gui):
+    """?disciplina/?assunto/?questao chegam preenchidos (prompt 02, lote 4)."""
+    _, cliente = gui
+    html = cliente.get(
+        "/professor",
+        params={
+            "disciplina": "Língua Portuguesa",
+            "assunto": "Concordância verbal",
+            "questao": "42",
+        },
+    ).text
+    assert "Contexto da conversa" in html
+    assert "<strong>Língua Portuguesa</strong>" in html
+    assert "<strong>Concordância verbal</strong>" in html
+    assert "questão em resolução" in html
+    assert 'href="/professor"' in html  # limpar contexto
+    # campos do formulário já preenchidos; questão vai oculta, sem número no chip
+    assert 'value="Concordância verbal"' in html
+    assert 'name="questao" value="42"' in html
+
+
+def test_professor_sem_contexto_sem_chip(gui):
+    _, cliente = gui
+    html = cliente.get("/professor").text
+    assert "Contexto da conversa" not in html
+    assert 'name="questao"' not in html
+
+
+def test_professor_questao_invalida_e_ignorada(gui):
+    """?questao=abc/0/-1 não vira contexto nem campo oculto."""
+    _, cliente = gui
+    for bruto in ("abc", "0", "-3"):
+        html = cliente.get("/professor", params={"questao": bruto}).text
+        assert "Contexto da conversa" not in html, bruto
+        assert 'name="questao"' not in html, bruto
+
+
+def test_professor_envia_assunto_e_questao_ao_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, _payload_ok())
+    cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={
+            "pergunta": "explique de novo",
+            "disciplina": "Língua Portuguesa",
+            "assunto": "Concordância verbal",
+            "questao": "42",
+        },
+    )
+    args = chamadas[0]
+    assert args[args.index("--assunto") + 1] == "Concordância verbal"
+    assert args[args.index("--questao") + 1] == "42"
+
+
+def test_professor_questao_invalida_nao_vai_ao_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _falso_cli(monkeypatch, m, _payload_ok())
+    cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "oi", "questao": "abc"},
+    )
+    assert "--questao" not in chamadas[0]
+    assert "--assunto" not in chamadas[0]
+
+
+def test_ciclo_falha_ao_ler_nao_vira_nenhum_ciclo(gui, monkeypatch):
+    """Erro do `ciclo status` no /ciclo é erro honesto, não "nenhum ciclo"."""
+    m, cliente = gui
+
+    def fake_falha(args):
+        return {"exit_code": 1, "stdout": "",
+                "stderr": "sqlite3.OperationalError: no such column: attempt.study_session_id",
+                "success": False}
+
+    monkeypatch.setattr(m, "run_cli", fake_falha)
+    html = cliente.get("/ciclo").text
+    assert "Não foi possível ler o ciclo" in html
+    assert "no such column" in html
+    assert "Nenhum ciclo ativo" not in html
+
+
 def test_professor_historico_ilegivel_nao_derruba_a_conversa(gui, monkeypatch):
     m, cliente = gui
     chamadas = _falso_cli(monkeypatch, m, _payload_ok())
