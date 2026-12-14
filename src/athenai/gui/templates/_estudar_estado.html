@@ -1,0 +1,159 @@
+{# Partial de /estudar (prompt 02, lote 1): as três situações do ADR-010
+   (A: sessão em andamento; B: nenhum ciclo; C: ciclo sem sessão) e o
+   fluxo da sessão em cinco passos. Toda ação HTMX devolve este fragmento
+   com hx-target="#estudar-estado" hx-swap="outerHTML" — estado e seções
+   são trocados juntos, nada fica desatualizado após uma ação.
+
+   Cabeçalho só com rótulos legíveis (disciplina — tópico, horário):
+   IDs técnicos (block_id, session_id) nunca aparecem aqui. #}
+<div id="estudar-estado">
+
+{% if mensagem %}
+<div class="chip chip-ok mb-3" role="status"><i class="bi bi-check-circle"></i> {{ mensagem }}</div>
+{% endif %}
+{% if erro %}
+<div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
+{% endif %}
+{% if ciclo.erro %}
+<div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ ciclo.erro }}</div>
+{% endif %}
+
+{% set sessao = ciclo.sessao_em_andamento %}
+{% set proximo = ciclo.proximo %}
+
+{% if not ciclo.ciclo %}
+{# ---------- Situação B: nenhum ciclo ativo ---------- #}
+<div class="vazio">
+    <i class="bi bi-arrow-repeat"></i>
+    <strong>Nenhum ciclo de estudos ativo</strong>
+    <p>
+        O ciclo é a sequência contínua de blocos até a prova — fica salvo e
+        retoma exatamente de onde você parou.
+    </p>
+    <a class="btn btn-primary" href="/ciclo">
+        <i class="bi bi-plus-circle"></i> Criar ciclo
+    </a>
+    {% if not ciclo.posicoes_disponiveis %}
+    <p class="form-text mt-2">
+        Nenhum edital conferido com disciplinas — importe e revise um edital primeiro.
+    </p>
+    {% endif %}
+</div>
+
+{% else %}
+{# ---------- Situações A e C ---------- #}
+<section class="panel mb-4">
+    {% if sessao %}
+    <h2 class="panel-titulo"><i class="bi bi-stopwatch"></i> Sessão em andamento</h2>
+    <p class="panel-sub">
+        <strong>{{ sessao.rotulo }}</strong> — desde {{ sessao.inicio }}.
+        Continue daqui: cada resposta fica ligada a esta sessão e alimenta
+        o resumo do bloco.
+    </p>
+    {% elif proximo %}
+    <h2 class="panel-titulo"><i class="bi bi-signpost"></i> Próximo bloco</h2>
+    <p class="panel-sub">
+        <strong>{{ proximo.rotulo }}</strong>
+        {% if proximo.duracao_planejada_min %} · {{ proximo.duracao_planejada_min }} min planejados{% endif %}
+        {% if proximo.motivo %}<br>{{ proximo.motivo }}{% endif %}
+    </p>
+    <button class="btn btn-primary" hx-post="/estudar/sessao/iniciar"
+            hx-target="#estudar-estado" hx-swap="outerHTML">
+        <i class="bi bi-play-fill"></i> Iniciar sessão
+    </button>
+    {% else %}
+    <h2 class="panel-titulo"><i class="bi bi-check2-circle"></i> Ciclo concluído</h2>
+    <p class="panel-sub">Todos os blocos da sequência foram resolvidos.</p>
+    {% endif %}
+
+    {% for aviso in ciclo.avisos %}
+    <div class="chip chip-warn mb-2"><i class="bi bi-exclamation-triangle"></i> {{ aviso }}</div>
+    {% endfor %}
+</section>
+
+<section class="panel mb-4">
+    <h2 class="panel-titulo"><i class="bi bi-list-check"></i> Fluxo da sessão</h2>
+    <p class="panel-sub">
+        Entender → praticar → analisar → revisar → encerrar. Cada passo
+        reutiliza o que já existe no AthenAI — nada aqui inventa estado novo.
+    </p>
+    <ul class="list-group">
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
+            <span>
+                <strong>1. Entender</strong> — leve o assunto do bloco para a
+                conversa com o Professor.
+            </span>
+            <a class="btn btn-outline flex-shrink-0" href="/professor">
+                <i class="bi bi-mortarboard"></i> Abrir
+            </a>
+        </li>
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
+            <span>
+                <strong>2. Praticar</strong> — resolva questões e registre
+                resposta, tempo e confiança.
+            </span>
+            <a class="btn btn-outline flex-shrink-0" href="/questoes">
+                <i class="bi bi-pencil-square"></i> Resolver
+            </a>
+        </li>
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
+            <span>
+                <strong>3. Analisar erros</strong> — veja o gabarito e a causa,
+                e registre o que você não entendeu.
+            </span>
+            <span class="d-flex gap-2 flex-shrink-0">
+                {% if sessao %}
+                <form class="d-flex gap-2" hx-post="/estudar/dificuldade"
+                      hx-target="#estudar-estado" hx-swap="outerHTML">
+                    <input type="text" class="form-control" name="motivo"
+                           placeholder="o que você não entendeu?"
+                           style="max-width:14rem" required>
+                    <button class="btn btn-outline" type="submit">
+                        <i class="bi bi-exclamation-diamond"></i> Dificuldade
+                    </button>
+                </form>
+                {% endif %}
+                <a class="btn btn-outline" href="/questoes">
+                    <i class="bi bi-eye"></i> Ver erros
+                </a>
+            </span>
+        </li>
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
+            <span>
+                <strong>4. Revisar</strong> — inclua na sequência as revisões
+                SM-2 vencidas do seu banco.
+            </span>
+            <button class="btn btn-outline flex-shrink-0" hx-post="/estudar/revisoes"
+                    hx-target="#estudar-estado" hx-swap="outerHTML">
+                <i class="bi bi-arrow-repeat"></i> Sincronizar
+            </button>
+        </li>
+        {% if sessao %}
+        <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
+            <span>
+                <strong>5. Encerrar</strong> — conclua o bloco ou interrompa
+                sem avançar; dificuldades viram recomendação de reforço.
+            </span>
+            <span class="d-flex gap-2 flex-shrink-0">
+                <button class="btn btn-primary" hx-post="/estudar/sessao/encerrar"
+                        hx-vals='{"resultado": "concluido"}'
+                        hx-target="#estudar-estado" hx-swap="outerHTML">
+                    <i class="bi bi-check2-circle"></i> Concluir
+                </button>
+                <form class="d-flex gap-2" hx-post="/estudar/sessao/encerrar"
+                      hx-target="#estudar-estado" hx-swap="outerHTML">
+                    <input type="hidden" name="resultado" value="interrompido">
+                    <input type="text" class="form-control" name="motivo"
+                           placeholder="motivo da interrupção" style="max-width:13rem">
+                    <button class="btn btn-outline" type="submit">
+                        <i class="bi bi-pause-fill"></i> Interromper
+                    </button>
+                </form>
+            </span>
+        </li>
+        {% endif %}
+    </ul>
+</section>
+{% endif %}
+
+</div>

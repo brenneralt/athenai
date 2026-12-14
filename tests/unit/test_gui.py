@@ -34,6 +34,7 @@ ROTAS = [
     "/questoes",
     "/plano",
     "/ciclo",
+    "/estudar",
     "/conhecimento",
     "/editais",
     "/trilhas",

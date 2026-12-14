@@ -1363,6 +1363,89 @@ async def ciclo_revisoes(request: Request):
     return await _acao_ciclo(request, ["ciclo", "revisoes"])
 
 
+# ===== Estudar agora — espaço único da sessão (prompt 02, lote 1) =====
+
+def _ctx_estudar(mensagem: str | None = None, erro: str | None = None) -> dict[str, Any]:
+    return {"ciclo": _ciclo_status(), "mensagem": mensagem, "erro": erro}
+
+
+def _pagina_estudar(
+    request: Request, *, mensagem: str | None = None, erro: str | None = None
+) -> HTMLResponse:
+    """Página completa `/estudar` (Situações A/B/C do ADR-010).
+
+    Cabeçalho só com rótulos legíveis (disciplina — tópico, horário):
+    IDs técnicos (block_id, session_id) ficam no JSON do CLI, nunca no
+    HTML. Sem item novo no menu — a página é alcançável pelo card do
+    dashboard e pelo painel do ciclo.
+    """
+    return templates.TemplateResponse(
+        request, "estudar.html", _ctx_estudar(mensagem, erro)
+    )
+
+
+def _fragmento_estudar(
+    request: Request, *, mensagem: str | None = None, erro: str | None = None
+) -> HTMLResponse:
+    """Fragmento `#estudar-estado` — é o que as ações HTMX devolvem."""
+    return templates.TemplateResponse(
+        request, "_estudar_estado.html", _ctx_estudar(mensagem, erro)
+    )
+
+
+async def _acao_estudar(request: Request, args: list[str]) -> HTMLResponse:
+    """Executa ação do ciclo e devolve o fragmento `/estudar` atualizado.
+
+    Mesmo contrato de `_acao_ciclo` (CLI em thread; JSON com `mensagem`;
+    exit 2 vira alerta honesto), mas renderizando `_estudar_estado.html`:
+    os botões miram `#estudar-estado`, então estado + seções são trocados
+    juntos e nada fica desatualizado após a ação.
+    """
+    result = await run_in_threadpool(run_cli, [*args, "--json"])
+    stdout = result["stdout"].strip()
+    if result["success"] and stdout:
+        try:
+            dados = json.loads(stdout)
+            return _fragmento_estudar(request, mensagem=dados.get("mensagem"))
+        except json.JSONDecodeError:
+            pass
+    return _fragmento_estudar(request, erro=_texto(result))
+
+
+@app.get("/estudar", response_class=HTMLResponse)
+async def estudar_page(request: Request):
+    return _pagina_estudar(request)
+
+
+@app.post("/estudar/sessao/iniciar")
+async def estudar_sessao_iniciar(request: Request):
+    return await _acao_estudar(request, ["ciclo", "bloco-iniciar"])
+
+
+@app.post("/estudar/sessao/encerrar")
+async def estudar_sessao_encerrar(
+    request: Request, resultado: str = Form(...), motivo: str = Form("")
+):
+    args = ["ciclo", "bloco-encerrar", "--resultado", resultado]
+    if motivo.strip():
+        args += ["--motivo", motivo.strip()]
+    return await _acao_estudar(request, args)
+
+
+@app.post("/estudar/dificuldade")
+async def estudar_dificuldade(request: Request, motivo: str = Form(...)):
+    """Registra dificuldade na sessão aberta (passo 3 do fluxo)."""
+    return await _acao_estudar(
+        request, ["ciclo", "dificuldade", "--motivo", motivo.strip()]
+    )
+
+
+@app.post("/estudar/revisoes")
+async def estudar_revisoes(request: Request):
+    """Inclui revisões SM-2 vencidas no ciclo (passo 4 do fluxo)."""
+    return await _acao_estudar(request, ["ciclo", "revisoes"])
+
+
 # ===== Foco (bloqueio de distrações, integrado ao ciclo) =====
 
 def _foco_estado() -> dict[str, Any]:

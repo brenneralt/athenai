@@ -1,0 +1,298 @@
+"""`/estudar` — espaço único da sessão de estudo (prompt 02, lote 1).
+
+Cobre as três situações do ADR-010 na página:
+- A: sessão em andamento → cabeçalho com rótulo legível, fluxo em cinco
+  passos, passo 5 (encerrar) visível;
+- B: nenhum ciclo → estado vazio honesto + caminho para criar o ciclo;
+- C: ciclo sem sessão → próximo bloco + "Iniciar sessão", sem passo 5.
+
+E as ações HTMX: cada POST dispara o subcomando `athenai ciclo ...`
+correto (o CLI é a fonte única) e devolve o fragmento `#estudar-estado`
+atualizado; falha do CLI (exit 2) aparece como alerta honesto. O cabeçalho
+nunca expõe IDs técnicos (block_id/session_id) e o menu não ganha item.
+
+O `run_cli` é substituído por um falso: nenhum subprocesso, banco sempre
+temporário (padrão do test_gui.py) — nunca `storage/athenai.db`.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import re
+
+import pytest
+
+from athenai.core.database import Base, make_engine
+
+# modelos registrados no metadata (create_all do banco temporário da GUI)
+import athenai.core.models  # noqa: F401
+import athenai.profile.models  # noqa: F401
+import athenai.interview.models  # noqa: F401
+import athenai.contests.models  # noqa: F401
+import athenai.questions.models  # noqa: F401
+import athenai.knowledge.models  # noqa: F401
+import athenai.focus.models  # noqa: F401
+import athenai.coordenador.models  # noqa: F401
+
+ROTULO_BLOCO = "Língua Portuguesa — Concordância verbal"
+
+
+@pytest.fixture()
+def gui(tmp_path, monkeypatch):
+    """Módulo da GUI apontando para um banco temporário vazio + TestClient."""
+    original = os.environ.get("ATHENAI_DB_PATH")
+    db = tmp_path / "estudar.db"
+    monkeypatch.setenv("ATHENAI_DB_PATH", str(db))
+    engine = make_engine(db)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+
+    import athenai.gui.main as m
+
+    importlib.reload(m)
+
+    from fastapi.testclient import TestClient
+
+    yield m, TestClient(m.app)
+
+    if original is None:
+        os.environ.pop("ATHENAI_DB_PATH", None)
+    else:
+        os.environ["ATHENAI_DB_PATH"] = original
+    importlib.reload(m)
+
+
+def _estado(*, sessao=None, proximo=None, com_ciclo=True, posicoes=None):
+    """Payload no formato de `athenai ciclo status --json` (estado_ciclo)."""
+    return {
+        "ciclo": {
+            "estado": "ativo",
+            "edital_identificacao": "IBGE — Teste 2027",
+            "cargo": "Recenseador",
+            "data_inicio": "01/01/2026",
+            "data_prova": "01/03/2026",
+            "dias_restantes": 60,
+            "concluidos": 0,
+            "total_blocos": 5,
+            "percentual": 0,
+            "pulados": 0,
+            "tempo_realizado_min": 0,
+            "tempo_planejado_min": 225,
+            "horas_revisao": None,
+            "horas_simulados": None,
+            "bloco_atual": None,
+        }
+        if com_ciclo
+        else None,
+        "proximo": proximo,
+        "sessao_em_andamento": sessao,
+        "sequencia": [],
+        "posicoes_disponiveis": posicoes
+        if posicoes is not None
+        else [
+            {"edital": "ibge-03-2026", "cargo": "Recenseador",
+             "rotulo": "IBGE — Recenseador"}
+        ],
+        "avisos": [],
+    }
+
+
+def _sessao():
+    # block_id existe no JSON do CLI, mas NUNCA deve aparecer no HTML
+    return {"block_id": 7, "rotulo": ROTULO_BLOCO, "inicio": "14/12/2026 09:00"}
+
+
+def _proximo():
+    return {
+        "block_id": 8,
+        "rotulo": ROTULO_BLOCO,
+        "motivo": "Bloco pendente na sequência do ciclo.",
+        "duracao_planejada_min": 45,
+        "duracao_realizada_min": 0,
+        "tipo": "estudo",
+        "estado": "pendente",
+    }
+
+
+def _fake_cli(monkeypatch, m, estado, *, estado_apos_acao=None,
+              acao_stdout=None, acao_exit=0, acao_stderr=""):
+    """run_cli falso: `ciclo status` devolve o estado; ações, o resultado.
+
+    Depois de qualquer ação, os próximos `ciclo status` devolvem
+    `estado_apos_acao` (ou o mesmo estado) — simula a transição real
+    (ex.: iniciar sessão → status passa a mostrar a sessão).
+    """
+    chamadas: list[list[str]] = []
+    acoes = {"n": 0}
+
+    def fake(args):
+        chamadas.append(list(args))
+        if args[:2] == ["ciclo", "status"]:
+            atual = estado if acoes["n"] == 0 else (estado_apos_acao or estado)
+            return {"exit_code": 0,
+                    "stdout": json.dumps(atual, ensure_ascii=False),
+                    "stderr": "", "success": True}
+        acoes["n"] += 1
+        stdout = (
+            acao_stdout
+            if acao_stdout is not None
+            else json.dumps({"mensagem": "ok"}, ensure_ascii=False)
+        )
+        return {"exit_code": acao_exit, "stdout": stdout,
+                "stderr": acao_stderr, "success": acao_exit == 0}
+
+    monkeypatch.setattr(m, "run_cli", fake)
+    return chamadas
+
+
+# ===== Página: as três situações =====
+
+
+def test_situacao_b_sem_ciclo(gui):
+    _, cliente = gui
+    resposta = cliente.get("/estudar")
+    assert resposta.status_code == 200
+    html = resposta.text
+    assert "Nenhum ciclo de estudos ativo" in html
+    assert 'href="/ciclo"' in html  # caminho para criar o ciclo
+    # sem ciclo não há fluxo a exibir (estado honesto, nada simulado)
+    assert "Fluxo da sessão" not in html
+
+
+def test_situacao_b_sem_editais_mostra_hint(gui, monkeypatch):
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(com_ciclo=False, posicoes=[]))
+    html = cliente.get("/estudar").text
+    assert "importe e revise um edital primeiro" in html
+
+
+def test_situacao_a_sessao_em_andamento(gui, monkeypatch):
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()))
+    html = cliente.get("/estudar").text
+
+    assert "Sessão em andamento" in html
+    assert ROTULO_BLOCO in html
+    assert "14/12/2026 09:00" in html
+    # cabeçalho sem IDs técnicos (o JSON tem block_id; o HTML, não)
+    assert "block_id" not in html
+    assert "session_id" not in html
+    # os cinco passos do fluxo; passo 5 visível só com sessão
+    for passo in ("1. Entender", "2. Praticar", "3. Analisar erros",
+                  "4. Revisar", "5. Encerrar"):
+        assert passo in html, passo
+    assert 'href="/professor"' in html
+    assert 'href="/questoes"' in html
+    assert 'hx-post="/estudar/dificuldade"' in html
+    assert 'hx-post="/estudar/revisoes"' in html
+    assert 'hx-post="/estudar/sessao/encerrar"' in html
+    # com sessão aberta não se oferece "iniciar"
+    assert "Iniciar sessão" not in html
+
+
+def test_situacao_c_ciclo_sem_sessao(gui, monkeypatch):
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(sessao=None, proximo=_proximo()))
+    html = cliente.get("/estudar").text
+
+    assert "Próximo bloco" in html
+    assert ROTULO_BLOCO in html
+    assert "Iniciar sessão" in html
+    assert "block_id" not in html
+    # sem sessão não há passo 5 nem ações de sessão
+    assert "5. Encerrar" not in html
+    assert 'hx-post="/estudar/sessao/encerrar"' not in html
+    # passos 1–4 continuam disponíveis (estudo independente é legítimo)
+    assert "1. Entender" in html and "4. Revisar" in html
+
+
+def test_menu_sem_item_novo(gui, monkeypatch):
+    """/estudar não entra na sidebar: nenhum item fica ativo na página."""
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()))
+    html = cliente.get("/estudar").text
+    assert 'aria-current="page"' not in html
+    assert 'href="/estudar"' not in html.split(
+        '<ul class="nav-principal">')[1].split("</ul>")[0]
+
+
+def test_pagina_sem_recursos_externos(gui):
+    _, cliente = gui
+    html = cliente.get("/estudar").text
+    externos = re.findall(r'(?:src|href)="https?://[^"]+"', html)
+    assert externos == [], f"recursos externos: {externos}"
+
+
+# ===== Ações HTMX: disparam o CLI certo e devolvem o fragmento =====
+
+
+def test_iniciar_sessao_chama_cli_e_devolve_situacao_a(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _fake_cli(
+        monkeypatch, m, _estado(sessao=None, proximo=_proximo()),
+        estado_apos_acao=_estado(sessao=_sessao(), proximo=_proximo()),
+        acao_stdout=json.dumps({"mensagem": "Sessão iniciada: X"},
+                               ensure_ascii=False),
+    )
+    resposta = cliente.post("/estudar/sessao/iniciar")
+
+    assert resposta.status_code == 200
+    assert ["ciclo", "bloco-iniciar", "--json"] in chamadas
+    # fragmento HTMX com o estado já atualizado (sessão em andamento)
+    assert 'id="estudar-estado"' in resposta.text
+    assert "Sessão iniciada" in resposta.text  # chip de mensagem
+    assert "Próximo bloco" not in resposta.text  # estado novo, não o velho
+
+
+def test_encerrar_sessao_passa_resultado(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _fake_cli(monkeypatch, m, _estado(sessao=_sessao(),
+                                                 proximo=_proximo()))
+    resposta = cliente.post("/estudar/sessao/encerrar",
+                            data={"resultado": "concluido"})
+
+    assert resposta.status_code == 200
+    assert ["ciclo", "bloco-encerrar", "--resultado", "concluido",
+            "--json"] in chamadas
+
+
+def test_interromper_sessao_passa_motivo(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _fake_cli(monkeypatch, m, _estado(sessao=_sessao(),
+                                                 proximo=_proximo()))
+    cliente.post("/estudar/sessao/encerrar",
+                 data={"resultado": "interrompido", "motivo": "café"})
+
+    assert ["ciclo", "bloco-encerrar", "--resultado", "interrompido",
+            "--motivo", "café", "--json"] in chamadas
+
+
+def test_dificuldade_e_revisoes_usam_o_cli(gui, monkeypatch):
+    m, cliente = gui
+    chamadas = _fake_cli(monkeypatch, m, _estado(sessao=_sessao(),
+                                                 proximo=_proximo()))
+
+    cliente.post("/estudar/dificuldade", data={"motivo": "não sei usar a fórmula"})
+    cliente.post("/estudar/revisoes")
+
+    assert ["ciclo", "dificuldade", "--motivo", "não sei usar a fórmula",
+            "--json"] in chamadas
+    assert ["ciclo", "revisoes", "--json"] in chamadas
+
+
+def test_falha_do_cli_vira_alerta_honesto(gui, monkeypatch):
+    m, cliente = gui
+    _fake_cli(
+        monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()),
+        acao_exit=2,
+        acao_stdout="Erro: já há uma sessão em andamento em «X»",
+    )
+    resposta = cliente.post("/estudar/sessao/iniciar")
+
+    assert resposta.status_code == 200
+    assert "já há uma sessão em andamento" in resposta.text
+    assert 'id="estudar-estado"' in resposta.text
+    # a falha não vira sucesso nem engole o motivo
+    assert "chip-warn" in resposta.text
