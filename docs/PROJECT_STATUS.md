@@ -626,3 +626,27 @@ O Build classificou X1 (edital v25 sem `conferido`) como bloqueante de Simulados
 
 Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decisão vigente do ADR-003 (projetos separados e importação por arquivo) não foi alterada; a sincronização por URL exige revisão explícita do ADR antes de implementação.
 
+## Prompt 02 — Espaço único "Estudar agora" (14/12/2026)
+
+**Objetivo:** transformar a sessão do ADR-010 num fluxo único (entender → praticar → analisar erros → revisar → encerrar com resumo), sem planejadores/ciclos paralelos. Adendo §7 no ADR-010. Branch `feat/consolidacao-sistema-estudos`, **9 commits publicados** (`3e860a9..9eadde8`); nenhum push em `main`.
+
+- **Lote 2** (`3e860a9`): `attempt.study_session_id` (FK `SET NULL`, contexto de execução) + migration `0027_attempt_study_session`; vínculo validado por igualdade normalizada disciplina+assunto (`ErroVinculoSessao` recusa ANTES de gravar; divergência nunca bloqueia resposta independente).
+- **Lote 1** (`f7e3592`): página `/estudar` com as 3 situações do ADR-010 (sessão em andamento / sem ciclo honesto / próximo bloco), fragmento HTMX único, cabeçalho sem IDs técnicos, 4 POSTs finos sobre os mesmos subcomandos `athenai ciclo ...` (CLI segue fonte única). Sem item novo no menu.
+- **Lote 3** (`e0bc6a2`): `questoes listar --assunto` + exclusão por padrão de anuladas/sem-gabarito (`--todas` preserva a gestão); `estado_ciclo` expõe `disciplina`/`topico` da sessão; passos 2–3 do `/estudar` e `/questoes` com filtro/chip/contagem.
+- **Lote 4** (`9c1395c`): Professor com contexto do bloco (chip, campos, `--assunto`/`--questao` ao CLI; questão inválida ignorada). Abertura da página sem chamada a LLM.
+- **Lote 6** (`4433e2f`, implementado antes do 5 por interrupção de uso real): foco automático grava `study_session_id` da sessão aberta (NULL honesto sem sessão aberta).
+- **Lote 5** (`fccff5a`): erros recentes do assunto na página (`questoes tentativas --disciplina/--assunto` + campos estruturados), dificuldades DA SESSÃO no `estado_ciclo`, revisões vencidas no passo 4.
+- **Lote 7** (`b75b3b7`): `resumir_sessao()` — resumo factual ao encerrar (tentativas vinculadas, causas, dificuldades, minutos) no JSON/texto do CLI e em painel no `/estudar`. Correção colateral: retenção normaliza fusos (`_como_utc`), que quebrava o encerramento com tentativas vinculadas.
+- **Lote 8** (`743881c`): dashboard ("Estudar agora") e painel `/ciclo` apontam para `/estudar`; atalhos do painel levam o contexto da sessão.
+- **Lote 9** (`9eadde8`): `tests/integration/test_estudar_e2e.py` — 12 cenários ponta a ponta (TestClient + CLI real em subprocesso, banco temporário; foco com blocker mockado).
+
+**Banco real:** migration `0027` aplicada em 14/12/2026 COM autorização expressa do usuário e backup prévio verificado (`storage/backups/athenai-20261214-144808-pre0027.db`, versão `0026`, plano ativo preservado). Ciclo real confirmado após a migration (1/20 concluído; bloco 2 para retomar). Antes da migration, o `/estudar` exibia "nenhum ciclo" porque a falha de leitura era mascarada como ausência — corrigido no Lote 4 (erro honesto em `/estudar` e `/ciclo`, com teste de regressão).
+
+**Verificação (14/12/2026):** suíte completa **exit 0, 1163 testes coletados, 0 falhas**; `ruff check src tests migrations` limpo. Validação E2E por TestClient + CLI real em bancos temporários (fumaças por lote + arquivo do Lote 9); **não** houve validação manual no navegador nesta execução — a conferência visual no navegador fica para o uso real.
+
+**Limites respeitados:** sem migrations além da `0027` (aditiva, com downgrade testado em banco temporário); sem `learning_event`/tabela genérica; sem FSRS/novo algoritmo; sem persistência de chat nova; sem tocar Model Gateway/provedores; sem serviços residentes; tempo nunca tratado como atenção.
+
+**Pendências (não bloqueiam):** hunks paralelos de diagnóstico/coordenador no working tree (`cli.py`, `gui/main.py`, `questions/tentativas.py`) preservados sem commit (staging seletivo em todos os lotes); resíduo de foco em `/etc/hosts`+policies (comando `athenai foco desativar` com banco da sessão GUI, ainda sem retorno do usuário); destino do perfil 2 duplicado; ADR-011 Etapa 5 (§9) aguardando decisão.
+
+**Próxima tarefa recomendada:** semana de uso real do `/estudar` (congelar funcionalidades em 20/12/2026): abrir pelo card do dashboard, estudar com o bloco real, e registrar qualquer atrito de uso antes de novas features.
+
