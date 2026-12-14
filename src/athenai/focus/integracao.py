@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from athenai.focus.cli import _obter_config, _sessao_foco_aberta
+from athenai.questions.models import StudySession
 from athenai.focus.models import (
     FocusProfile,
     FocusProfileStatus,
@@ -61,9 +63,26 @@ def ativar_foco_no_bloco(db: Session, bloco_id: int | None) -> dict[str, Any]:
         # Import local: evita ciclo focus → blocker no import do módulo
         from athenai.focus.blocker import FocusBlocker
 
+        # Vínculo com a sessão de estudo aberta do bloco (prompt 02,
+        # lote 6): o foco automático nasce junto da sessão (`bloco-
+        # iniciar` abre a sessão antes de ativar o foco), então a
+        # FocusSession guarda as duas FKs — bloco e sessão. Sem sessão
+        # aberta neste instante, fica NULL honestamente (nunca chuta).
+        study_session_id = None
+        if bloco_id is not None:
+            sessao_bloco = db.execute(
+                select(StudySession).where(
+                    StudySession.block_id == bloco_id,
+                    StudySession.estado == "em_andamento",
+                )
+            ).scalars().first()
+            if sessao_bloco is not None:
+                study_session_id = sessao_bloco.id
+
         sessao = FocusSession(
             perfil_id=perfil.id,
             study_block_id=bloco_id,
+            study_session_id=study_session_id,
             perfil_snapshot={
                 "id": perfil.id,
                 "nome": perfil.nome,
@@ -87,6 +106,7 @@ def ativar_foco_no_bloco(db: Session, bloco_id: int | None) -> dict[str, Any]:
         db.flush()
 
         resumo.update({"ativado": True, "sessao_id": sessao.id, "perfil": perfil.nome,
+                       "study_session_id": study_session_id,
                        "aplicacao": resultados})
         return resumo
     except Exception as erro:  # noqa: BLE001 — foco não pode derrubar o estudo

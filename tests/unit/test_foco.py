@@ -66,7 +66,7 @@ from athenai.focus.models import (
     FocusSession,
     FocusSessionStatus,
 )
-from athenai.questions.models import PreparationPlan, StudyBlock
+from athenai.questions.models import PreparationPlan, StudyBlock, StudySession
 
 PROVA = date.today() + timedelta(days=60)
 
@@ -563,8 +563,58 @@ def test_ativar_foco_no_bloco_cria_sessao_ativa_vinculada(db, monkeypatch):
     sessao_foco = db.execute(select(FocusSession)).scalar_one()
     assert sessao_foco.status == FocusSessionStatus.ATIVA
     assert sessao_foco.study_block_id == bloco.id
+    # sem sessão de estudo aberta neste instante: NULL honesto (lote 6)
+    assert sessao_foco.study_session_id is None
+    assert resumo["study_session_id"] is None
     assert sessao_foco.perfil_snapshot["nome"] == "Estudo Profundo"
     assert sessao_foco.perfil_snapshot["aplicacao"] == _resultado_aplicacao_ok()
+
+
+def test_ativar_foco_vincula_sessao_de_estudo_aberta(db, monkeypatch):
+    """Com sessão do bloco aberta, FocusSession guarda study_session_id (lote 6)."""
+    bloco = _bloco(db)
+    perfil = _perfil(db)
+    cfg = _obter_config(db)
+    cfg.perfil_padrao_id = perfil.id
+    cfg.foco_automatico_no_ciclo = True
+    db.commit()
+
+    sessao_estudo = StudySession(block_id=bloco.id, estado="em_andamento")
+    db.add(sessao_estudo)
+    db.commit()
+
+    mock_fb = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    mock_fb.aplicar.return_value = _resultado_aplicacao_ok()
+    monkeypatch.setattr(mod_blocker, "FocusBlocker", lambda p, whitelist=None: mock_fb)
+
+    resumo = ativar_foco_no_bloco(db, bloco.id)
+
+    assert resumo["ativado"] is True
+    sessao_foco = db.execute(select(FocusSession)).scalar_one()
+    assert sessao_foco.study_session_id == sessao_estudo.id
+    assert sessao_foco.study_block_id == bloco.id
+    assert resumo["study_session_id"] == sessao_estudo.id
+
+
+def test_ativar_foco_sessao_encerrada_nao_vincula(db, monkeypatch):
+    """Sessão do bloco já encerrada não é vinculada (só a aberta)."""
+    bloco = _bloco(db)
+    perfil = _perfil(db)
+    cfg = _obter_config(db)
+    cfg.perfil_padrao_id = perfil.id
+    cfg.foco_automatico_no_ciclo = True
+    db.commit()
+    db.add(StudySession(block_id=bloco.id, estado="encerrada"))
+    db.commit()
+
+    mock_fb = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    mock_fb.aplicar.return_value = _resultado_aplicacao_ok()
+    monkeypatch.setattr(mod_blocker, "FocusBlocker", lambda p, whitelist=None: mock_fb)
+
+    resumo = ativar_foco_no_bloco(db, bloco.id)
+
+    assert resumo["ativado"] is True
+    assert db.execute(select(FocusSession)).scalar_one().study_session_id is None
 
 
 def test_ativar_foco_desligado_nao_ativa(db, monkeypatch):
