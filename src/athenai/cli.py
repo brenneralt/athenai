@@ -1908,6 +1908,10 @@ def main(argv: list[str] | None = None) -> int:
 
     tent_q = sub_quest.add_parser("tentativas", help="listar tentativas recentes (a GUI consome --json)")
     tent_q.add_argument("--limite", type=int, default=20)
+    tent_q.add_argument("--disciplina", default=None,
+                        help="filtra pela disciplina da questão (case-insensitive)")
+    tent_q.add_argument("--assunto", default=None,
+                        help="filtra pelo assunto da questão (case-insensitive)")
     tent_q.add_argument("--apenas-erros", action="store_true", help="somente respostas erradas")
     tent_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
@@ -2384,13 +2388,24 @@ def cmd_questoes_tentativas(
     """Lista tentativas recentes (somente leitura; a GUI consome --json)."""
     from sqlalchemy import select
 
-    from athenai.questions.models import Attempt
+    from athenai.questions.models import Attempt, Question
 
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         stmt = select(Attempt).order_by(Attempt.id.desc()).limit(args.limite)
         if args.apenas_erros:
             stmt = stmt.where(Attempt.acerto.is_(False))
+        # Filtro por disciplina/assunto DA QUESTÃO (prompt 02, lote 5):
+        # mesmo ilike do `questoes listar` — igualdade case-insensitive,
+        # via join. Sem filtro, nenhum join (comportamento anterior).
+        disciplina_f = getattr(args, "disciplina", None)
+        assunto_f = getattr(args, "assunto", None)
+        if disciplina_f or assunto_f:
+            stmt = stmt.join(Question, Attempt.question_id == Question.id)
+            if disciplina_f:
+                stmt = stmt.where(Question.disciplina.ilike(disciplina_f))
+            if assunto_f:
+                stmt = stmt.where(Question.assunto.ilike(assunto_f))
         tentativas = db.execute(stmt).scalars().all()
         linhas = []
         for t in tentativas:
@@ -2425,6 +2440,10 @@ def cmd_questoes_tentativas(
                     "causa": causa,
                     "origem_causa": origem_causa,
                     "data": quando,
+                    # estruturados (lote 5): a interface filtra/monta
+                    # sem parsear o rótulo textual
+                    "disciplina": t.questao.disciplina if t.questao is not None else None,
+                    "assunto": t.questao.assunto if t.questao is not None else None,
                 }
             )
 

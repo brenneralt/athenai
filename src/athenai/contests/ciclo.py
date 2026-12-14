@@ -1212,6 +1212,8 @@ def estado_ciclo(db: Session) -> dict:
             "sessao_em_andamento": None,
             "sequencia": [],
             "posicoes_disponiveis": posicoes_disponiveis(db),
+            "revisoes_pendentes": [],
+            "revisoes_pendentes_total": 0,
             "avisos": ["Nenhum ciclo ativo."],
         }
 
@@ -1258,6 +1260,25 @@ def estado_ciclo(db: Session) -> dict:
             "disciplina": bloco_sessao.disciplina_nome if bloco_sessao else None,
             "topico": bloco_sessao.topico_texto if bloco_sessao else None,
             "inicio": _inicio_legivel(sessao.inicio),
+            # Dificuldades DESTA sessão (prompt 02, lote 5): a interface
+            # lista o que foi registrado — só a sessão aberta, nunca o
+            # histórico inteiro do bloco. Mais recentes primeiro.
+            "dificuldades": [
+                {
+                    "motivo": d.motivo,
+                    "disciplina": d.disciplina_nome,
+                    "topico": d.topico_texto,
+                    "criado_em": (
+                        d.criado_em.strftime("%d/%m/%Y %H:%M")
+                        if d.criado_em is not None
+                        else ""
+                    ),
+                }
+                for d in reversed(_dificuldades_do_bloco(db, bloco_sessao))
+                if bloco_sessao is not None and d.session_id == sessao.id
+            ]
+            if bloco_sessao is not None
+            else [],
         }
 
     proximo_info = None
@@ -1294,7 +1315,30 @@ def estado_ciclo(db: Session) -> dict:
             "Todos os blocos foram resolvidos — encerre o ciclo quando quiser."
         )
 
+    # Revisões vencidas para o passo 4 da sessão (prompt 02, lote 5):
+    # total real + teto de exibição — a lista completa continua no
+    # `questoes revisao`; aqui é contexto da sessão, não gestão.
+    from athenai.questions.tentativas import obter_revisoes_pendentes
+
+    pendentes = obter_revisoes_pendentes(db)
+    revisoes_info = []
+    for card in pendentes[:10]:
+        disciplina_c, assunto_c = _interpretar_cartao(card)
+        revisoes_info.append(
+            {
+                "disciplina": disciplina_c,
+                "assunto": assunto_c or card.escopo_chave,
+                "proxima_revisao": (
+                    card.proxima_revisao.isoformat()
+                    if card.proxima_revisao is not None
+                    else None
+                ),
+            }
+        )
+
     return {
+        "revisoes_pendentes": revisoes_info,
+        "revisoes_pendentes_total": len(pendentes),
         "ciclo": {
             "estado": plano.estado,
             "edital": edital.chave if edital is not None else None,

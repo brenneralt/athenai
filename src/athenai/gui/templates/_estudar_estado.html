@@ -118,6 +118,34 @@
             <span>
                 <strong>3. Analisar erros</strong> — veja o gabarito e a causa,
                 e registre o que você não entendeu.
+                {% if ctx %}
+                <span class="form-text d-block mt-1">
+                    Erros recentes neste assunto:
+                    {% if erros_recentes %}
+                    <ul class="mb-0">
+                        {% for e in erros_recentes %}
+                        <li>{{ e.data }} — {{ e.causa or "causa pendente" }} · {{ e.questao_label }}</li>
+                        {% endfor %}
+                    </ul>
+                    {% else %}
+                    nenhum até agora.
+                    {% endif %}
+                </span>
+                {% endif %}
+                {% if sessao %}
+                <span class="form-text d-block mt-1">
+                    Dificuldades registradas nesta sessão:
+                    {% if sessao.dificuldades %}
+                    <ul class="mb-0">
+                        {% for d in sessao.dificuldades %}
+                        <li>{{ d.criado_em }} — {{ d.motivo }}</li>
+                        {% endfor %}
+                    </ul>
+                    {% else %}
+                    nenhuma até agora.
+                    {% endif %}
+                </span>
+                {% endif %}
             </span>
             <span class="d-flex gap-2 flex-shrink-0">
                 {% if sessao %}
@@ -140,6 +168,25 @@
             <span>
                 <strong>4. Revisar</strong> — inclua na sequência as revisões
                 SM-2 vencidas do seu banco.
+                {% set revisoes = ciclo.revisoes_pendentes|default([], true) %}
+                <span class="form-text d-block mt-1">
+                    {% if revisoes %}
+                    {{ ciclo.revisoes_pendentes_total or revisoes|length }} revisão(ões) vencida(s):
+                    <ul class="mb-0">
+                        {% for r in revisoes %}
+                        <li>
+                            {% if r.disciplina %}<strong>{{ r.disciplina }}</strong>{% if r.assunto %} — {% endif %}{% endif %}{{ r.assunto or "" }}
+                            {% if r.proxima_revisao %} · vence {{ r.proxima_revisao }}{% endif %}
+                        </li>
+                        {% endfor %}
+                    </ul>
+                    {% if ciclo.revisoes_pendentes_total and ciclo.revisoes_pendentes_total > revisoes|length %}
+                    e mais {{ ciclo.revisoes_pendentes_total - revisoes|length }} na lista completa de revisões.
+                    {% endif %}
+                    {% else %}
+                    Nenhuma revisão vencida no momento.
+                    {% endif %}
+                </span>
             </span>
             <button class="btn btn-outline flex-shrink-0" hx-post="/estudar/revisoes"
                     hx-target="#estudar-estado" hx-swap="outerHTML">

@@ -1429,7 +1429,32 @@ async def ciclo_revisoes(request: Request):
 # ===== Estudar agora — espaço único da sessão (prompt 02, lote 1) =====
 
 def _ctx_estudar(mensagem: str | None = None, erro: str | None = None) -> dict[str, Any]:
-    return {"ciclo": _ciclo_status(), "mensagem": mensagem, "erro": erro}
+    """Contexto do /estudar: estado do ciclo + erros recentes do assunto.
+
+    O status do ciclo vem PRIMEIRO (ordem importa para o contrato dos
+    testes e para ler o contexto já atualizado pós-ação); só então os
+    erros recentes do assunto do bloco são buscados via CLI — a GUI
+    nunca lê o banco direto. Sem contexto (Situação B/erro), nenhuma
+    busca extra é feita.
+    """
+    ciclo = _ciclo_status()
+    erros_recentes: list[dict[str, Any]] = []
+    if ciclo.get("ciclo"):
+        contexto = ciclo.get("sessao_em_andamento") or ciclo.get("proximo")
+        if contexto and contexto.get("disciplina"):
+            args_erros = [
+                "questoes", "tentativas", "--json", "--apenas-erros",
+                "--limite", "5", "--disciplina", contexto["disciplina"],
+            ]
+            if contexto.get("topico"):
+                args_erros += ["--assunto", contexto["topico"]]
+            erros_recentes, _ = _lista_cli(args_erros)
+    return {
+        "ciclo": ciclo,
+        "mensagem": mensagem,
+        "erro": erro,
+        "erros_recentes": erros_recentes,
+    }
 
 
 def _pagina_estudar(

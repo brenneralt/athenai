@@ -64,7 +64,8 @@ def gui(tmp_path, monkeypatch):
     importlib.reload(m)
 
 
-def _estado(*, sessao=None, proximo=None, com_ciclo=True, posicoes=None):
+def _estado(*, sessao=None, proximo=None, com_ciclo=True, posicoes=None,
+            revisoes=None, revisoes_total=0):
     """Payload no formato de `athenai ciclo status --json` (estado_ciclo)."""
     return {
         "ciclo": {
@@ -95,16 +96,19 @@ def _estado(*, sessao=None, proximo=None, com_ciclo=True, posicoes=None):
             {"edital": "ibge-03-2026", "cargo": "Recenseador",
              "rotulo": "IBGE — Recenseador"}
         ],
+        "revisoes_pendentes": revisoes if revisoes is not None else [],
+        "revisoes_pendentes_total": revisoes_total,
         "avisos": [],
     }
 
 
-def _sessao():
+def _sessao(dificuldades=None):
     # block_id existe no JSON do CLI, mas NUNCA deve aparecer no HTML
     return {"block_id": 7, "rotulo": ROTULO_BLOCO,
             "disciplina": "Língua Portuguesa",
             "topico": "Concordância verbal",
-            "inicio": "14/12/2026 09:00"}
+            "inicio": "14/12/2026 09:00",
+            "dificuldades": dificuldades if dificuldades is not None else []}
 
 
 def _proximo():
@@ -122,12 +126,14 @@ def _proximo():
 
 
 def _fake_cli(monkeypatch, m, estado, *, estado_apos_acao=None,
-              acao_stdout=None, acao_exit=0, acao_stderr=""):
+              acao_stdout=None, acao_exit=0, acao_stderr="", erros=None):
     """run_cli falso: `ciclo status` devolve o estado; ações, o resultado.
 
     Depois de qualquer ação, os próximos `ciclo status` devolvem
     `estado_apos_acao` (ou o mesmo estado) — simula a transição real
     (ex.: iniciar sessão → status passa a mostrar a sessão).
+    `questoes tentativas` (leitura do lote 5) devolve `erros` e NÃO
+    conta como ação — leituras não disparam a transição de estado.
     """
     chamadas: list[list[str]] = []
     acoes = {"n": 0}
@@ -138,6 +144,10 @@ def _fake_cli(monkeypatch, m, estado, *, estado_apos_acao=None,
             atual = estado if acoes["n"] == 0 else (estado_apos_acao or estado)
             return {"exit_code": 0,
                     "stdout": json.dumps(atual, ensure_ascii=False),
+                    "stderr": "", "success": True}
+        if args[:2] == ["questoes", "tentativas"]:
+            return {"exit_code": 0,
+                    "stdout": json.dumps(erros or [], ensure_ascii=False),
                     "stderr": "", "success": True}
         acoes["n"] += 1
         stdout = (
@@ -366,3 +376,58 @@ def test_falha_ao_ler_o_ciclo_nao_vira_sem_ciclo(gui, monkeypatch):
     assert "no such column" in html
     assert "Nenhum ciclo de estudos ativo" not in html
     assert "Criar ciclo" not in html
+
+
+# ===== Seções da sessão: erros, dificuldades, revisões (lote 5) =====
+
+
+def test_situacao_a_mostra_erros_dificuldades_e_revisoes(gui, monkeypatch):
+    m, cliente = gui
+    sessao = _sessao(dificuldades=[
+        {"motivo": "travei na fórmula do sujeito", "disciplina": "Língua Portuguesa",
+         "topico": "Concordância verbal", "criado_em": "14/12/2026 09:12"},
+    ])
+    revisoes = [{"disciplina": "Língua Portuguesa",
+                 "assunto": "Concordância verbal",
+                 "proxima_revisao": "2026-12-13"}]
+    chamadas = _fake_cli(
+        monkeypatch, m,
+        _estado(sessao=sessao, proximo=_proximo(),
+                revisoes=revisoes, revisoes_total=1),
+        erros=[
+            {"data": "14/12/2026 09:05", "causa": "desconhecimento",
+             "questao_label": "Língua Portuguesa · Concordância verbal: enunciado X",
+             "disciplina": "Língua Portuguesa", "assunto": "Concordância verbal"},
+        ],
+    )
+    html = cliente.get("/estudar").text
+
+    # erros recentes do assunto, com causa e data
+    assert "Erros recentes neste assunto" in html
+    assert "desconhecimento" in html
+    assert "14/12/2026 09:05" in html
+    # dificuldades DESTA sessão
+    assert "Dificuldades registradas nesta sessão" in html
+    assert "travei na fórmula do sujeito" in html
+    # revisões vencidas com contagem
+    assert "1 revisão(ões) vencida(s)" in html
+    assert "vence 2026-12-13" in html
+    # a busca de erros foi filtrada pelo contexto do bloco no CLI
+    assert [
+        "questoes", "tentativas", "--json", "--apenas-erros", "--limite", "5",
+        "--disciplina", "Língua Portuguesa",
+        "--assunto", "Concordância verbal",
+    ] in chamadas
+    # IDs técnicos do JSON nunca viram texto na página
+    assert "block_id" not in html and "session_id" not in html
+
+
+def test_situacao_c_sem_erros_nem_revisoes_e_honesto(gui, monkeypatch):
+    m, cliente = gui
+    _fake_cli(monkeypatch, m, _estado(sessao=None, proximo=_proximo()))
+    html = cliente.get("/estudar").text
+
+    assert "nenhum até agora" in html  # erros do assunto: vazio honesto
+    assert "Nenhuma revisão vencida no momento" in html
+    # sem sessão aberta não há seção de dificuldades da sessão
+    assert "Dificuldades registradas nesta sessão" not in html

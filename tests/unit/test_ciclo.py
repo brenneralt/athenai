@@ -598,6 +598,45 @@ class TestCenario7DificuldadeNaSessao:
         assert dif.motivo == "não sei montar a equação"
         assert _contar(db, StudyDifficulty) == 1
 
+    def test_estado_expoe_dificuldades_da_sessao_e_revisoes_pendentes(self, db):
+        """Lote 5: estado_ciclo lista dificuldades DA SESSÃO e revisões vencidas."""
+        from datetime import date, timedelta
+
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="travei na fórmula")
+
+        # cartão vencido (ontem) e um futuro (não entra)
+        db.add(SpacedRepetitionCard(
+            escopo_tipo="assunto", escopo_id=1,
+            escopo_chave=f"assunto:{primeiro.disciplina_nome}:{primeiro.topico_texto}",
+            proxima_revisao=date.today() - timedelta(days=1),
+        ))
+        db.add(SpacedRepetitionCard(
+            escopo_tipo="assunto", escopo_id=2,
+            escopo_chave="assunto:Matemática:Porcentagem",
+            proxima_revisao=date.today() + timedelta(days=5),
+        ))
+        db.commit()
+
+        estado = ciclo.estado_ciclo(db)
+        difs = estado["sessao_em_andamento"]["dificuldades"]
+        assert [d["motivo"] for d in difs] == ["travei na fórmula"]
+        assert difs[0]["disciplina"] == primeiro.disciplina_nome
+        assert difs[0]["topico"] == primeiro.topico_texto
+
+        assert estado["revisoes_pendentes_total"] == 1
+        assert estado["revisoes_pendentes"][0]["disciplina"] == primeiro.disciplina_nome
+        assert estado["revisoes_pendentes"][0]["assunto"] == primeiro.topico_texto
+
+    def test_estado_sem_ciclo_tem_revisoes_vazias(self, db):
+        """Sem plano: chaves do lote 5 presentes e vazias (contrato estável)."""
+        estado = ciclo.estado_ciclo(db)
+        assert estado["revisoes_pendentes"] == []
+        assert estado["revisoes_pendentes_total"] == 0
+
     def test_dificuldade_exige_sessao_aberta_e_motivo(self, db):
         pos = _semear(db)
         plano = ciclo.criar_ciclo(db, pos.id)

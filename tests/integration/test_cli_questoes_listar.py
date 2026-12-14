@@ -300,3 +300,46 @@ def test_listar_exclui_anuladas_e_sem_gabarito_por_padrao(db):
     )
     assert rc == 0
     assert {d["id"] for d in json.loads(saidas2[0])} == ids
+
+
+# ===== Tentativas por assunto + campos estruturados (prompt 02, lote 5) =====
+
+
+def test_tentativas_filtra_por_disciplina_e_assunto(db):
+    """--disciplina/--assunto filtram pela questão; JSON traz os dois estruturados."""
+    _, Sessao, questao, errada, certa, pendente = db
+
+    escrever, saidas = _capturar()
+    rc = cmd_questoes_tentativas(
+        Args(json=True, apenas_erros=True, disciplina="Língua Portuguesa",
+             assunto="concordância verbal"),
+        escrever=escrever, Sessao=Sessao,
+    )
+    assert rc == 0
+    dados = json.loads(saidas[0])
+    # só os 2 erros da questão (errada + pendente), nunca o acerto
+    assert {d["id"] for d in dados} == {errada.id, pendente.id}
+    for d in dados:
+        assert d["disciplina"] == "Língua Portuguesa"
+        assert d["assunto"] == "Concordância verbal"
+
+    escrever2, saidas2 = _capturar()
+    rc = cmd_questoes_tentativas(
+        Args(json=True, apenas_erros=True, assunto="Porcentagem"),
+        escrever=escrever2, Sessao=Sessao,
+    )
+    assert rc == 0
+    assert json.loads(saidas2[0]) == []  # vazio honesto, sem erro
+
+
+def test_tentativas_sem_filtro_mantem_chaves_estruturadas(db):
+    """Sem flags, o comportamento anterior vale — com disciplina/assunto no JSON."""
+    _, Sessao, _, errada, certa, pendente = db
+    escrever, saidas = _capturar()
+    rc = cmd_questoes_tentativas(
+        Args(json=True, apenas_erros=False), escrever=escrever, Sessao=Sessao
+    )
+    assert rc == 0
+    dados = json.loads(saidas[0])
+    assert {d["id"] for d in dados} == {errada.id, certa.id, pendente.id}
+    assert all(d["disciplina"] == "Língua Portuguesa" for d in dados)
