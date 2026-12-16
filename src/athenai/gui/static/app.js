@@ -190,9 +190,55 @@
     if (digitando) digitando.classList.remove("ativo");
   });
 
-  document.addEventListener("htmx:responseError", function () {
+  /* Falha de requisição → aviso visível no topo do conteúdo (R1, C1).
+     O detalhe técnico (status + corpo) vai só para o console: o usuário vê
+     linguagem de uso, não jargão nem traceback. */
+  function mostrarAvisoHtmx(mensagem) {
+    var regiao = document.getElementById("avisoHtmx");
+    if (!regiao) return;
+    regiao.textContent = mensagem;
+    regiao.hidden = false;
+    window.clearTimeout(mostrarAvisoHtmx._ocultar);
+    mostrarAvisoHtmx._ocultar = window.setTimeout(function () {
+      regiao.hidden = true;
+      regiao.textContent = "";
+    }, 9000);
+  }
+
+  function mensagemDeFalha(xhr) {
+    var status = xhr ? xhr.status : 0;
+    if (status === 422) {
+      return "Formulário incompleto ou inválido — confira os campos obrigatórios e tente novamente.";
+    }
+    if (status === 404) {
+      return "Endereço não encontrado (404). Recarregue a página e tente de novo.";
+    }
+    if (status === 500) {
+      return "Erro interno ao executar a operação — tente novamente. Detalhe técnico no console do navegador.";
+    }
+    if (!status) {
+      return "Falha de conexão com o servidor local — verifique se o AthenAI está rodando.";
+    }
+    return "A operação falhou (HTTP " + status + "). Tente novamente.";
+  }
+
+  document.addEventListener("htmx:responseError", function (evt) {
     var digitando = document.querySelector(".digitando");
     if (digitando) digitando.classList.remove("ativo");
+    var xhr = evt.detail && evt.detail.xhr;
+    if (xhr) {
+      console.error(
+        "[athenai] requisição falhou:", xhr.status,
+        (xhr.responseText || "").slice(0, 500)
+      );
+    }
+    mostrarAvisoHtmx(mensagemDeFalha(xhr));
+  });
+
+  document.addEventListener("htmx:sendError", function () {
+    var digitando = document.querySelector(".digitando");
+    if (digitando) digitando.classList.remove("ativo");
+    mostrarAvisoHtmx(mensagemDeFalha(null));
   });
 
   /* --- 5. Trocas do HTMX (chat, resultados) ------------------------------- */

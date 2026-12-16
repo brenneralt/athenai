@@ -1,0 +1,275 @@
+"""Importação no Knowledge Engine sem IDs técnicos quebrados (R3, C1).
+
+Defeitos cobertos:
+- a GUI fixava `value="1"` em oportunidade/edital — importava sempre no
+  primeiro registro (o campo agora é opcional e vazio vira `None`);
+- ID inexistente passava direto para o INSERT (FK quebrada/órfã) — agora
+  o CLI valida antes e recusa com mensagem de uso;
+- campo opcional vazio gerava 422 silencioso — agora é normalizado.
+"""
+
+import importlib
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from athenai.core.database import Base, make_engine
+
+import athenai.core.models  # noqa: F401
+import athenai.profile.models  # noqa: F401
+import athenai.interview.models  # noqa: F401
+import athenai.contests.models  # noqa: F401
+import athenai.questions.models  # noqa: F401
+import athenai.questions.simulados  # noqa: F401
+import athenai.knowledge.models  # noqa: F401
+import athenai.focus.models  # noqa: F401
+import athenai.coordenador.models  # noqa: F401
+
+
+@pytest.fixture
+def db_conhecimento(tmp_path, monkeypatch):
+    """Banco temporário com todas as tabelas, no ambiente do knowledge CLI."""
+    db = tmp_path / "conhecimento_r3.db"
+    monkeypatch.setenv("ATHENAI_DB_PATH", str(db))
+    engine = make_engine(db)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    return db
+
+
+@pytest.fixture()
+def gui(tmp_path, monkeypatch):
+    """Módulo da GUI apontando para um banco temporário vazio + TestClient."""
+    original = os.environ.get("ATHENAI_DB_PATH")
+    db = tmp_path / "gui_r3.db"
+    monkeypatch.setenv("ATHENAI_DB_PATH", str(db))
+    engine = make_engine(db)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+
+    import athenai.gui.main as m
+
+    importlib.reload(m)
+
+    from fastapi.testclient import TestClient
+
+    yield m, TestClient(m.app)
+
+    if original is None:
+        os.environ.pop("ATHENAI_DB_PATH", None)
+    else:
+        os.environ["ATHENAI_DB_PATH"] = original
+    importlib.reload(m)
+
+
+def _args(caminho: str, oportunidade=None, edital=None, recursivo=False):
+    return SimpleNamespace(
+        caminho=caminho,
+        oportunidade=oportunidade,
+        edital=edital,
+        recursivo=recursivo,
+    )
+
+
+# ===== CLI: validação antes do INSERT =====
+
+
+def test_oportunidade_inexistente_e_recusada(db_conhecimento, tmp_path, monkeypatch, capsys):
+    """ID inexistente: recusa com mensagem de uso e nem chama a ingestão."""
+    from athenai.knowledge import cli as kcli
+
+    arquivo = tmp_path / "material.txt"
+    arquivo.write_text("conteúdo", encoding="utf-8")
+
+    chamadas = []
+    monkeypatch.setattr(
+        kcli, "ingest_file", lambda *a, **k: chamadas.append(a) or SimpleNamespace()
+    )
+
+    codigo = kcli.cmd_importar(_args(str(arquivo), oportunidade=999))
+
+    assert codigo == 1
+    assert chamadas == []  # nada foi inserido
+    saida = capsys.readouterr()
+    assert "oportunidade 999 não existe" in saida.err
+    assert "oportunidade lista" in saida.err
+
+
+def test_edital_inexistente_e_recusado(db_conhecimento, tmp_path, monkeypatch, capsys):
+    """ID de edital inexistente: recusa antes do INSERT, sem traceback."""
+    from athenai.knowledge import cli as kcli
+
+    arquivo = tmp_path / "material.txt"
+    arquivo.write_text("conteúdo", encoding="utf-8")
+
+    chamadas = []
+    monkeypatch.setattr(
+        kcli, "ingest_file", lambda *a, **k: chamadas.append(a) or SimpleNamespace()
+    )
+
+    codigo = kcli.cmd_importar(_args(str(arquivo), edital=999))
+
+    assert codigo == 1
+    assert chamadas == []
+    saida = capsys.readouterr()
+    assert "edital 999 não existe" in saida.err
+    assert "Traceback" not in saida.err
+
+
+def test_ids_validos_segue_para_ingestao(db_conhecimento, tmp_path, monkeypatch, capsys):
+    """ID que existe: segue para a ingestão normalmente."""
+    from athenai.contests.models import NoticeVersion, Opportunity
+    from athenai.core.database import make_session_factory
+    from athenai.knowledge import cli as kcli
+
+    factory = make_session_factory(make_engine(db_conhecimento))
+    with factory() as s:
+        opp = Opportunity(orgao="IBGE", situacao="aberto")
+        s.add(opp)
+        s.commit()
+        opp_id = opp.id
+        nv = NoticeVersion(
+            chave="ibge-03-2026",
+            arquivo="edital_ibge_2026.pdf",
+            hash_sha256="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            versao=1,
+            texto_por_pagina=[],
+        )
+        s.add(nv)
+        s.commit()
+        nv_id = nv.id
+
+    arquivo = tmp_path / "material.txt"
+    arquivo.write_text("conteúdo", encoding="utf-8")
+
+    recebidos = {}
+
+    def _falso_ingest(db, caminho, opportunity_id=None, notice_version_id=None):
+        recebidos["oportunidade"] = opportunity_id
+        recebidos["edital"] = notice_version_id
+        return SimpleNamespace(filename="material.txt", id=7, total_chunks=1)
+
+    monkeypatch.setattr(kcli, "ingest_file", _falso_ingest)
+
+    codigo = kcli.cmd_importar(
+        _args(str(arquivo), oportunidade=opp_id, edital=nv_id)
+    )
+
+    assert codigo == 0
+    assert recebidos == {"oportunidade": opp_id, "edital": nv_id}
+    assert "Documento importado" in capsys.readouterr().out
+
+
+def test_sem_ids_nao_valida_nada(db_conhecimento, tmp_path, monkeypatch):
+    """Sem --oportunidade/--edital a importação segue direto (campos opcionais)."""
+    from athenai.knowledge import cli as kcli
+
+    arquivo = tmp_path / "material.txt"
+    arquivo.write_text("conteúdo", encoding="utf-8")
+
+    monkeypatch.setattr(
+        kcli,
+        "ingest_file",
+        lambda *a, **k: SimpleNamespace(filename="material.txt", id=1, total_chunks=1),
+    )
+
+    assert kcli.cmd_importar(_args(str(arquivo))) == 0
+
+
+# ===== GUI: campo opcional vazio nunca vira 422 =====
+
+
+def _falso_cli_gravador(monkeypatch, m):
+    chamadas: list[list[str]] = []
+
+    def fake(args, *a, **k):
+        chamadas.append(list(args))
+        return {"exit_code": 0, "stdout": "ok", "stderr": "", "success": True}
+
+    monkeypatch.setattr(m, "run_cli", fake)
+    return chamadas
+
+
+def test_importar_gui_ids_vazios_nao_gera_422(gui, monkeypatch):
+    """HTMX envia '' em campo opcional: 200, sem flag nenhuma no CLI."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/importar",
+        data={"arquivo": "material.pdf", "oportunidade": "", "edital": ""},
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == [["conhecimento", "importar", "material.pdf"]]
+
+
+def test_importar_gui_ids_preenchidos_vao_para_o_cli(gui, monkeypatch):
+    """IDs preenchidos são repassados como estão."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/importar",
+        data={"arquivo": "material.pdf", "oportunidade": "5", "edital": "3"},
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == [
+        ["conhecimento", "importar", "material.pdf", "--oportunidade", "5", "--edital", "3"]
+    ]
+
+
+def test_importar_gui_sem_campos_opcionais_funciona(gui, monkeypatch):
+    """Formulário sem os campos opcionais (ou só com o arquivo) funciona."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post("/conhecimento/importar", data={"arquivo": "material.pdf"})
+
+    assert resposta.status_code == 200
+    assert chamadas == [["conhecimento", "importar", "material.pdf"]]
+
+
+def test_buscar_gui_topk_vazio_usa_padrao(gui, monkeypatch):
+    """top_k vazio cai no padrão 10 em vez de 422."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/buscar",
+        data={"query": "porcentagem", "top_k": "", "oportunidade": ""},
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == [
+        ["conhecimento", "buscar", "porcentagem", "--limite", "10"]
+    ]
+
+
+def test_perguntar_gui_topk_vazio_usa_padrao(gui, monkeypatch):
+    """top_k vazio cai no padrão 5 em vez de 422."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/perguntar", data={"query": "o que é?", "top_k": ""}
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == [
+        ["conhecimento", "perguntar", "o que é?", "--top-k", "5"]
+    ]
+
+
+def test_formulario_conhecimento_sem_value_fixo():
+    """O template não fixa mais `value="1"` nos IDs (importava no registro 1)."""
+    from athenai.gui import main as m
+
+    html = (Path(m.__file__).parent / "templates" / "conhecimento.html").read_text(
+        encoding="utf-8"
+    )
+    assert 'id="c-oportunidade" value="1"' not in html.replace("\n", " ")
+    assert 'id="c-edital" value="1"' not in html.replace("\n", " ")

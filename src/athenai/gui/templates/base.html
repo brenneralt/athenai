@@ -76,6 +76,9 @@
         </header>
 
         <main class="content" id="conteudo" tabindex="-1">
+            {# Falha de requisição HTMX (422/5xx/sem conexão) vira aviso visível
+               aqui — nunca erro silencioso (R1, auditoria C1). Populado por app.js. #}
+            <div class="aviso-htmx" id="avisoHtmx" role="alert" aria-live="assertive" hidden></div>
             {% block content %}{% endblock %}
 
             <footer class="rodape">

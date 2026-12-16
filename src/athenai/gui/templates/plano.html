@@ -62,7 +62,7 @@
         <div>
             <label class="form-label" for="plano-edital">Edital (chave)</label>
             <input type="text" class="form-control" name="edital_chave" id="plano-edital"
-                   value="{{ conc.chave if conc and conc.chave else '' }}">
+                   value="{{ conc.chave if conc and conc.chave else '' }}" required>
             {% if conc and conc.versao %}
             <small class="form-text">usando v{{ conc.versao }}{% if conc.estado == 'conferido' %} — conferida{% endif %}</small>
             {% endif %}

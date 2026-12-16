@@ -740,6 +740,25 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
 .saida-status.ok { background: var(--c-ok-soft); color: var(--c-ok); }
 .saida-status.erro { background: var(--c-danger-soft); color: var(--c-danger); }
 
+/* Aviso global de falha de requisição (R1, auditoria C1): 422/5xx/conexão
+   viram mensagem visível no topo do conteúdo — nunca erro silencioso.
+   Populado e ocultado por app.js (htmx:responseError / htmx:sendError). */
+.aviso-htmx {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  margin-bottom: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
+  border: 1px solid #f6d9cc;
+  border-radius: var(--r-md);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+.aviso-htmx:empty { display: none; }
+.aviso-htmx[hidden] { display: none; }
+
 /* --- 15. Estados vazios ---------------------------------------------------- */
 .vazio {
   display: flex;
@@ -971,6 +990,22 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
   0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-4px); }
 }
+
+/* espera explícita do Professor — o estado se diz em palavras, não só no
+   botão (R5, auditoria C1). O HTMX alterna .htmx-request na duração da
+   requisição (hx-indicator no formulário) e o texto some sozinho. */
+.aguarde {
+  display: none;
+  align-items: center;
+  gap: 0.5em;
+  padding: var(--s-2) var(--s-3);
+  background: var(--c-accent-soft);
+  color: var(--c-accent-hover);
+  border-radius: var(--r-md);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+.aguarde.htmx-request { display: flex; }
 
 .chat-vazio {
   margin: auto;

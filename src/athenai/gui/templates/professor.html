@@ -101,7 +101,8 @@
     </div>
 
     <form class="composer" id="formPergunta" method="post" action="/professor/conversar"
-          hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend">
+          hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend"
+          hx-indicator="#aguardeProfessor">
         <input type="hidden" name="historico" id="historico" value="">
         {% if questao %}<input type="hidden" name="questao" value="{{ questao }}">{% endif %}
         <input type="hidden" name="fontes_json" id="fontes_json" value="[]">
@@ -114,6 +115,10 @@
             <button class="btn-enviar" type="submit" aria-label="Enviar pergunta">
                 <i class="bi bi-send-fill" aria-hidden="true"></i>
             </button>
+        </div>
+        <div class="aguarde" id="aguardeProfessor" aria-live="polite">
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+            Aguardando resposta do Professor — busca no acervo e modelo levam alguns segundos…
         </div>
         <div class="composer-linha">
             <label class="sr-only" for="ctxDisciplina">Disciplina (opcional)</label>

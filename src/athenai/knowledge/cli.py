@@ -12,10 +12,12 @@ Comandos:
 """
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from athenai.core.database import get_session
@@ -45,6 +47,8 @@ from athenai.knowledge.evaluation import (
     EvaluationResult,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def cmd_importar(args: argparse.Namespace) -> int:
     """Importa arquivo ou diretório para o Knowledge Engine."""
@@ -55,6 +59,24 @@ def cmd_importar(args: argparse.Namespace) -> int:
 
     with get_session() as db:
         try:
+            # R3 — referência validada ANTES de qualquer INSERT: ID inexistente
+            # virava FK quebrada/registro órfão no banco (auditoria C1).
+            from athenai.contests.models import NoticeVersion, Opportunity
+
+            if args.oportunidade is not None and db.get(Opportunity, args.oportunidade) is None:
+                print(
+                    f"Erro: oportunidade {args.oportunidade} não existe — use "
+                    "`athenai oportunidade lista` para ver os IDs válidos.",
+                    file=sys.stderr,
+                )
+                return 1
+            if args.edital is not None and db.get(NoticeVersion, args.edital) is None:
+                print(
+                    f"Erro: edital {args.edital} não existe — use "
+                    "`athenai edital listar` para ver os IDs válidos.",
+                    file=sys.stderr,
+                )
+                return 1
             if path.is_file():
                 doc = ingest_file(
                     db,
@@ -75,7 +97,31 @@ def cmd_importar(args: argparse.Namespace) -> int:
                 for doc in docs:
                     status = "✓" if doc.status == DocumentStatus.READY else "✗"
                     print(f"  {status} {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
+        except UnicodeDecodeError:
+            # Arquivo binário/legível como texto: motivo claro, sem traceback
+            # e sem deixar transação pendente (R2, auditoria C1).
+            db.rollback()
+            print(
+                "Erro: não foi possível ler o arquivo como texto UTF-8 — "
+                "o conteúdo pode não ser o formato esperado (PDF/TXT/MD). "
+                "Verifique o arquivo e tente de novo.",
+                file=sys.stderr,
+            )
+            return 1
+        except IntegrityError:
+            db.rollback()
+            print(
+                "Erro: conflito de integridade ao gravar o documento "
+                "(duplicidade ou referência inválida). Nada foi mantido — "
+                "tente de novo.",
+                file=sys.stderr,
+            )
+            return 1
         except Exception as e:
+            # Detalhe técnico (traceback) vai para o log; a mensagem para o
+            # usuário é o motivo resumido (R2, auditoria C1).
+            db.rollback()
+            logger.exception("falha ao importar %s", path)
             print(f"Erro ao importar: {e}", file=sys.stderr)
             return 1
     return 0

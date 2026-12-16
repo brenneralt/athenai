@@ -13,6 +13,7 @@ Regras desta camada (GEMINI 4.7, 16.4):
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -32,6 +33,10 @@ from markupsafe import Markup
 from athenai.core.config import repo_root, salvar_env_var
 
 app = FastAPI(title="AthenAI GUI", version="0.4.0")
+
+# Detalhe técnico de falha do CLI vai para o log do processo (terminal onde a
+# GUI abriu); a tela mostra só mensagem amigável (R2, auditoria C1).
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).parent
 
@@ -322,9 +327,27 @@ def _texto(result: dict[str, Any]) -> str:
 
 
 def cmd_result(result: dict[str, Any]) -> HTMLResponse:
-    """Fragmento HTML (para o HTMX injetar no alvo)."""
+    """Fragmento HTML (para o HTMX injetar no alvo).
+
+    Em falha: o detalhe técnico (exit code + stderr completo, inclusive
+    traceback) é registrado no log do processo e a tela recebe mensagem
+    amigável — stderr cru de exceção nunca é exibido ao usuário (R2, C1).
+    """
     body = _escape_html(_texto(result))
     ok = result["success"]
+    if not ok:
+        stderr = (result.get("stderr") or "").strip()
+        logger.error(
+            "CLI falhou (exit=%s): %s",
+            result.get("exit_code"),
+            stderr or result.get("stdout") or "(sem saída)",
+        )
+        if "Traceback (most recent call last)" in stderr:
+            body = _escape_html(
+                "Ocorreu um erro inesperado ao executar a operação. "
+                "O detalhe técnico foi registrado no log do processo — "
+                "tente novamente."
+            )
     # Sem "(exit N)": código de saída é jargão de desenvolvedor, não informação
     # de uso — o motivo em caso de falha está no corpo abaixo (validação 13/12).
     html = (
@@ -481,6 +504,29 @@ def _questao_contexto_valida(bruto: object) -> str:
     except (TypeError, ValueError):
         return ""
     return str(valor) if valor > 0 else ""
+
+
+def _id_opcional(bruto: object) -> int | None:
+    """ID opcional de formulário (R3): vazio ou inválido vira `None`.
+
+    Aceita `""` vindo do HTMX — campo opcional nunca gera 422 silencioso.
+    """
+    if bruto is None:
+        return None
+    try:
+        valor = int(str(bruto).strip())
+    except (TypeError, ValueError):
+        return None
+    return valor if valor > 0 else None
+
+
+def _inteiro_positivo(bruto: object, *, padrao: int) -> int:
+    """Inteiro de formulário com padrão: vazio/lixo cai no padrão (R3)."""
+    try:
+        valor = int(str(bruto).strip())
+    except (TypeError, ValueError):
+        return padrao
+    return valor if valor > 0 else padrao
 
 
 def _parse_historico(bruto: str) -> list[dict[str, str]]:
@@ -739,8 +785,10 @@ async def professor_conversar(
         if match_nome:
             nome_prof = match_nome.group(1).strip()
             professor_id_ativo = None
-            # Buscar professor ativo por nome
-            result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+            # Buscar professor ativo por nome (subprocesso em thread — R5)
+            result = await run_in_threadpool(
+                run_cli, ["conhecimento", "professor", "listar", "--json", "--so-ativos"]
+            )
             if result["success"] and result["stdout"].strip():
                 try:
                     professores = json.loads(result["stdout"])
@@ -760,8 +808,11 @@ async def professor_conversar(
                 )
 
     # Menção por id: valida existência e atividade antes de consultar
+    # (subprocesso em thread — R5, auditoria C1)
     if professor_id_ativo is not None and match is not None:
-        result_prof = run_cli(["conhecimento", "professor", "mostrar", str(professor_id_ativo), "--json"])
+        result_prof = await run_in_threadpool(
+            run_cli, ["conhecimento", "professor", "mostrar", str(professor_id_ativo), "--json"]
+        )
         prof_ok = False
         if result_prof["success"] and result_prof["stdout"].strip():
             try:
@@ -811,7 +862,12 @@ async def professor_conversar(
         )
 
     # Resolver fontes_json para document_ids
-    document_ids, erro_fontes = _resolver_fontes_json(fontes_json)
+    # Resolução de fontes e chamada ao LLM rodam em thread (R5, auditoria C1):
+    # sem isso a rota síncrona congelava o event loop e o servidor inteiro
+    # respondia só depois da resposta do modelo.
+    document_ids, erro_fontes = await run_in_threadpool(
+        _resolver_fontes_json, fontes_json
+    )
     if erro_fontes:
         dados = {
             "pergunta": texto,
@@ -901,7 +957,9 @@ async def professor_conversar(
     if professor_id_ativo is not None:
         args += ["--professor", str(professor_id_ativo)]
 
-    result = run_cli(args)
+    # LLM em thread: a GUI continua servindo outras abas/páginas durante a
+    # espera (R5, auditoria C1 — padrão já usado em /estudar e /ciclo).
+    result = await run_in_threadpool(run_cli, args)
 
     dados: dict[str, Any] | None = None
     if result["stdout"].strip():
@@ -1276,7 +1334,8 @@ async def questoes_professor(
         args += ["--questao", str(questao)]
     if tipo_desafio:
         args += ["--tipo-desafio", tipo_desafio]
-    return cmd_result(run_cli(args))
+    # Geração pelo LLM em thread — não congela o servidor (R5, C1).
+    return cmd_result(await run_in_threadpool(run_cli, args))
 
 
 @app.post("/questoes/deletar")
@@ -1757,38 +1816,46 @@ async def conhecimento_page(request: Request):
 @app.post("/conhecimento/importar")
 async def conhecimento_importar(
     arquivo: str = Form(...),
-    oportunidade: int | None = Form(None),
-    edital: int | None = Form(None),
+    oportunidade: str | None = Form(None),
+    edital: str | None = Form(None),
 ):
+    # IDs opcionais chegam como string (campo vazio = sem filtro): normaliza
+    # aqui para nunca estourar 422 em campo opcional (R3, auditoria C1).
+    oportunidade_id = _id_opcional(oportunidade)
+    edital_id = _id_opcional(edital)
     args = ["conhecimento", "importar", arquivo]
-    if oportunidade is not None:
-        args += ["--oportunidade", str(oportunidade)]
-    if edital is not None:
-        args += ["--edital", str(edital)]
+    if oportunidade_id is not None:
+        args += ["--oportunidade", str(oportunidade_id)]
+    if edital_id is not None:
+        args += ["--edital", str(edital_id)]
     return cmd_result(run_cli(args))
 
 
 @app.post("/conhecimento/buscar")
 async def conhecimento_buscar(
     query: str = Form(...),
-    top_k: int = Form(10),
-    oportunidade: int | None = Form(None),
+    top_k: str | None = Form(None),
+    oportunidade: str | None = Form(None),
 ):
-    args = ["conhecimento", "buscar", query, "--limite", str(top_k)]
-    if oportunidade is not None:
-        args += ["--oportunidade", str(oportunidade)]
+    limite = _inteiro_positivo(top_k, padrao=10)
+    oportunidade_id = _id_opcional(oportunidade)
+    args = ["conhecimento", "buscar", query, "--limite", str(limite)]
+    if oportunidade_id is not None:
+        args += ["--oportunidade", str(oportunidade_id)]
     return cmd_result(run_cli(args))
 
 
 @app.post("/conhecimento/perguntar")
 async def conhecimento_perguntar(
     query: str = Form(...),
-    top_k: int = Form(5),
-    oportunidade: int | None = Form(None),
+    top_k: str | None = Form(None),
+    oportunidade: str | None = Form(None),
 ):
-    args = ["conhecimento", "perguntar", query, "--top-k", str(top_k)]
-    if oportunidade is not None:
-        args += ["--oportunidade", str(oportunidade)]
+    top = _inteiro_positivo(top_k, padrao=5)
+    oportunidade_id = _id_opcional(oportunidade)
+    args = ["conhecimento", "perguntar", query, "--top-k", str(top)]
+    if oportunidade_id is not None:
+        args += ["--oportunidade", str(oportunidade_id)]
     return cmd_result(run_cli(args))
 
 

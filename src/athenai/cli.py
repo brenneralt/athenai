@@ -2494,6 +2494,8 @@ def cmd_questoes_importar(
     """Importa questões de arquivo JSON (ADR-003)."""
     from pathlib import Path
 
+    from sqlalchemy.exc import IntegrityError
+
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         try:
@@ -2509,6 +2511,29 @@ def cmd_questoes_importar(
             db.commit()
         except ErroImportacao as e:
             escrever(f"Erro: {e}")
+            return 2
+        except UnicodeDecodeError:
+            # Arquivo binário/não-UTF-8 não é JSON: erro claro, sem traceback
+            # (R2, auditoria C1).
+            escrever(
+                "Erro: o arquivo não pôde ser lido como texto UTF-8 — "
+                "provavelmente não é o JSON esperado. Exporte as questões "
+                "em JSON (UTF-8) e tente de novo."
+            )
+            return 2
+        except IntegrityError:
+            # Falha de constraint no flush/commit: nada é mantido (rollback) e
+            # o usuário vê motivo, não stacktrace (R2, auditoria C1).
+            db.rollback()
+            escrever(
+                "Erro: conflito de integridade no banco ao importar "
+                "(registro duplicado ou referência inválida). Nada foi "
+                "gravado — corrija o arquivo e importe de novo."
+            )
+            return 2
+        except OSError as e:
+            # Arquivo inexistente, sem permissão, etc. (R2).
+            escrever(f"Erro: não foi possível ler o arquivo: {e}")
             return 2
 
         escrever(
