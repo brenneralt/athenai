@@ -33,18 +33,55 @@
 {% endif %}
 
 <div class="card mb-4">
-    <div class="card-header"><h5 class="mb-0"><i class="bi bi-upload"></i> Importar Questões (JSON)</h5></div>
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-upload"></i> Importar Questões (JSON ou PDF)</h5></div>
     <div class="card-body">
         <div class="row g-3">
-            <div class="col-md-4"><input type="text" class="form-control" name="arquivo" id="q-arquivo" placeholder="Arquivo JSON" required></div>
-            <div class="col-md-2"><input type="text" class="form-control" name="banca" id="q-banca" value="Cebraspe" placeholder="Banca"></div>
-            <div class="col-md-2"><input type="number" class="form-control" name="ano" id="q-ano" value="2026" placeholder="Ano"></div>
-            <div class="col-md-2"><input type="text" class="form-control" name="orgao" id="q-orgao" value="IBGE" placeholder="Órgão"></div>
-            <div class="col-md-2"><input type="text" class="form-control" name="cargo" id="q-cargo" value="Recenseador" placeholder="Cargo"></div>
+            <div class="col-md-4">
+                <label for="q-arquivo" class="form-label">Arquivo (.json ou .pdf)</label>
+                <input type="file" class="form-control" name="arquivo" id="q-arquivo"
+                       accept=".json,.pdf" required>
+            </div>
+            <div class="col-md-2">
+                <label for="q-banca" class="form-label">Banca</label>
+                <input type="text" class="form-control" name="banca" id="q-banca" value="Cebraspe">
+            </div>
+            <div class="col-md-2">
+                <label for="q-ano" class="form-label">Ano</label>
+                <input type="number" class="form-control" name="ano" id="q-ano" value="2026">
+            </div>
+            <div class="col-md-2">
+                <label for="q-orgao" class="form-label">Órgão</label>
+                <input type="text" class="form-control" name="orgao" id="q-orgao" value="IBGE">
+            </div>
+            <div class="col-md-2">
+                <label for="q-cargo" class="form-label">Cargo</label>
+                <input type="text" class="form-control" name="cargo" id="q-cargo" value="Recenseador">
+            </div>
         </div>
-        <button class="btn btn-primary mt-3" hx-post="/questoes/importar" hx-include="#q-arquivo,#q-banca,#q-ano,#q-orgao,#q-cargo" hx-target="#q-result">
+        <div class="row g-3 mt-1">
+            <div class="col-md-4">
+                <label for="q-disciplina" class="form-label">Disciplina (para PDF)</label>
+                <input type="text" class="form-control" name="disciplina" id="q-disciplina"
+                       placeholder="Ex.: Língua Portuguesa" value="Não especificada">
+            </div>
+            <div class="col-md-4">
+                <label for="q-assunto" class="form-label">Assunto (para PDF)</label>
+                <input type="text" class="form-control" name="assunto" id="q-assunto"
+                       placeholder="Ex.: Compreensão de texto" value="Não especificado">
+            </div>
+            <div class="col-md-4 d-flex align-items-end">
+                <a href="/questoes/template" class="btn btn-outline-secondary" download>
+                    <i class="bi bi-download"></i> Baixar JSON de exemplo
+                </a>
+            </div>
+        </div>
+        <button class="btn btn-primary mt-3" hx-post="/questoes/importar"
+                hx-encoding="multipart/form-data"
+                hx-include="#q-arquivo,#q-banca,#q-ano,#q-orgao,#q-cargo,#q-disciplina,#q-assunto"
+                hx-target="#q-result">
             <i class="bi bi-cloud-upload"></i> Importar
         </button>
+        <small class="text-muted ms-2">Aceita .json (formato do exemplo) ou .pdf (enunciados numerados com alternativas A–E).</small>
     </div>
 </div>
 
@@ -137,7 +174,7 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-trash"></i> Deletar Questão</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-7">
+                    <div class="col-12">
                         <select class="form-select" name="questao_id" id="del-qid">
                             {% if questoes %}
                             <option value="" selected>Selecione a questão…</option>
@@ -149,17 +186,15 @@
                             {% endif %}
                         </select>
                         {% if not questoes %}
-                        <div class="form-text">Importe um JSON no card acima para deletar.</div>
+                        <div class="form-text">Importe um JSON ou PDF no card acima para deletar.</div>
+                        {% else %}
+                        <div class="form-text" id="del-aviso">Selecione uma questão para habilitar a exclusão.</div>
                         {% endif %}
                     </div>
-                    <div class="col-5">
-                        <div class="form-check mt-4">
-                            <input class="form-check-input" type="checkbox" name="forcar" id="del-forcar" value="true">
-                            <label class="form-check-label" for="del-forcar">Confirmar (não perguntar)</label>
-                        </div>
-                    </div>
                 </div>
-                <button class="btn btn-danger mt-2 w-100" hx-post="/questoes/deletar" hx-include="#del-qid,#del-forcar" hx-target="#q-result">
+                <button class="btn btn-danger mt-2 w-100" id="del-botao" disabled
+                        hx-post="/questoes/deletar" hx-include="#del-qid" hx-target="#q-result"
+                        hx-confirm="Tem certeza? Esta ação apaga a questão e todo o histórico dela (tentativas, erros e revisões) e não pode ser desfeita.">
                     <i class="bi bi-trash"></i> Deletar
                 </button>
             </div>
@@ -259,6 +294,31 @@
         </div>
     </div>
 </div>
+
+{% if leitura %}
+<div class="card mb-4">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-book"></i> No acervo, sem gabarito (leitura)</h5></div>
+    <div class="card-body">
+        <p class="form-text mb-3">
+            Questões importadas de PDF (enunciados sem gabarito). Não aparecem em
+            "Responder Questão" nem nas métricas. Use para leitura e revisão do enunciado.
+        </p>
+        <div class="list-group">
+            {% for q in leitura %}
+            <div class="list-group-item">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <strong>{{ q.label }}</strong>
+                        <br><small class="text-muted">{{ q.disciplina }} — {{ q.assunto }}</small>
+                    </div>
+                    <span class="badge bg-secondary">Sem gabarito</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endif %}
 
 <div class="card">
     <div class="card-header"><h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5></div>

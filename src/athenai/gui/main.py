@@ -326,15 +326,52 @@ def _texto(result: dict[str, Any]) -> str:
     return result["stdout"].strip() or result["stderr"].strip() or "(sem saída)"
 
 
+# Termos que denunciam saída técnica (SQL, traceback, jargão de instalação).
+# Nenhum deles é informação de uso para quem está aprendendo o app.
+_MARCADORES_TECNICOS = (
+    "traceback (most recent call last)",
+    "no such table",
+    "sqlalchemy",
+    "sqlite3",
+    "fts5",
+    "operationalerror",
+    "syntaxerror",
+    "module not found",
+    ".env",
+    "api_key",
+)
+
+
+def _mensagem_de_uso(texto: str, contexto: str) -> str:
+    """Mensagem que pode ir para a página/balão, em linguagem de uso (ADR-013 P0-2).
+
+    Páginas GET e o Professor mostram o que o CLI devolve — erro cru (SQL,
+    traceback, jargão de configuração) não é o que a pessoa precisa ler.
+    Se o texto parecer técnico, troca por uma frase de uso e manda o
+    original para o log do processo; texto já amigável passa intacto.
+    """
+    if any(marcador in texto.lower() for marcador in _MARCADORES_TECNICOS):
+        logger.error("Saída técnica do CLI em %s: %s", contexto, texto[:500])
+        return (
+            "Alguns dados não puderam ser lidos agora. O detalhe técnico "
+            "foi registrado no log do processo — tente novamente."
+        )
+    return texto
+
+
 def cmd_result(result: dict[str, Any]) -> HTMLResponse:
     """Fragmento HTML (para o HTMX injetar no alvo).
 
-    Em falha: o detalhe técnico (exit code + stderr completo, inclusive
-    traceback) é registrado no log do processo e a tela recebe mensagem
-    amigável — stderr cru de exceção nunca é exibido ao usuário (R2, C1).
+    Em falha: a mensagem principal é amigável (linguagem de uso) e o
+    detalhe técnico (exit code + stderr completo, inclusive traceback)
+    vai para um `<details>` "ver detalhes" — acessível, mas fora do
+    caminho de leitura (R2 + ADR-013 P0-2, A3-CONHECIMENTO-02). Tudo é
+    registrado no log do processo; stderr cru nunca aparece na mensagem
+    principal.
     """
     body = _escape_html(_texto(result))
     ok = result["success"]
+    detalhes = ""
     if not ok:
         stderr = (result.get("stderr") or "").strip()
         logger.error(
@@ -342,18 +379,33 @@ def cmd_result(result: dict[str, Any]) -> HTMLResponse:
             result.get("exit_code"),
             stderr or result.get("stdout") or "(sem saída)",
         )
-        if "Traceback (most recent call last)" in stderr:
+        if "Traceback (most recent call last)" in stderr or any(
+            marcador in body.lower() for marcador in _MARCADORES_TECNICOS
+        ):
+            logger.error("Mensagem exibida continha saída técnica: %s", body[:300])
             body = _escape_html(
                 "Ocorreu um erro inesperado ao executar a operação. "
                 "O detalhe técnico foi registrado no log do processo — "
                 "tente novamente."
             )
+        # Detalhe técnico acessível: quem precisar abre; ninguém é
+        # obrigado a ler traceback para entender o que aconteceu.
+        tecnico = _escape_html(
+            f"exit={result.get('exit_code')}\n{stderr or '(sem detalhe)'}"
+        )
+        detalhes = (
+            '<details class="detalhes-tecnicos">'
+            '<summary>ver detalhes</summary>'
+            f'<pre class="saida">{tecnico}</pre>'
+            "</details>"
+        )
     # Sem "(exit N)": código de saída é jargão de desenvolvedor, não informação
     # de uso — o motivo em caso de falha está no corpo abaixo (validação 13/12).
     html = (
         f'<div class="saida-status {"ok" if ok else "erro"}">'
         f'{"concluído" if ok else "falhou"}</div>'
         f'<pre class="saida">{body}</pre>'
+        f"{detalhes}"
     )
     return HTMLResponse(content=html)
 
@@ -370,11 +422,16 @@ def _lista_cli(args: list[str]) -> tuple[list[dict[str, Any]], str | None]:
     result = run_cli(args)
     saida = result["stdout"].strip()
     if not saida:
-        return [], None if result["success"] else _texto(result)
+        # falha sem saída: stderr cru (traceback/SQL) nunca vira texto de tela
+        return [], None if result["success"] else _mensagem_de_uso(
+            _texto(result), " ".join(args[:3])
+        )
     try:
         dados = json.loads(saida)
     except json.JSONDecodeError:
-        return [], f"saída ilegível do CLI: {saida[:200]}"
+        # pode ser mensagem de uso do CLI (ex.: validação) — mantém; saída
+        # técnica (traceback/SQL) é trocada por frase de uso + log
+        return [], _mensagem_de_uso(saida[:300], " ".join(args[:3]))
     return (dados if isinstance(dados, list) else []), None
 
 
@@ -383,10 +440,15 @@ def _resumo() -> dict[str, Any]:
     result = run_cli(["resumo"])
     if result["stdout"].strip():
         try:
-            return json.loads(result["stdout"])
+            payload = json.loads(result["stdout"])
+            if isinstance(payload, dict) and isinstance(payload.get("erros"), list):
+                payload["erros"] = [
+                    _mensagem_de_uso(str(e), "resumo") for e in payload["erros"]
+                ]
+            return payload
         except json.JSONDecodeError:
             pass
-    return {"erros": [_texto(result)]}
+    return {"erros": [_mensagem_de_uso(_texto(result), "resumo")]}
 
 
 def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, Any] | None:
@@ -451,13 +513,83 @@ def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, A
 
 # ===== Dashboard =====
 
+
+def _tour_primeiro_acesso(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict | None:
+    """Tour "comece aqui" para quem abre a app pela primeira vez (ADR-013 P0-3).
+
+    Três passos com destino real e estado derivado só do que existe no
+    banco — nenhum dado inventado. Devolve ``None`` quando todos os
+    passos já foram cumpridos (o tour some sozinho; não repete para
+    usuário existente). O usuário também pode fechar pelo botão — o
+    app.js guarda a decisão em localStorage.
+    """
+    conc = resumo.get("concurso")
+    trilhas = (resumo.get("trilhas") or {}).get("total") or 0
+    plano = resumo.get("plano")
+    desempenho = resumo.get("desempenho") or {}
+    tentativas = desempenho.get("tentativas") or 0
+    docs = (resumo.get("conhecimento") or {}).get("documentos") or 0
+
+    sessao = ciclo.get("sessao_em_andamento") if isinstance(ciclo, dict) else None
+    proximo = ciclo.get("proximo") if isinstance(ciclo, dict) else None
+
+    passos = [
+        {
+            "id": "objetivo",
+            "titulo": "Diga seu objetivo",
+            "detalhe": (
+                "Importe o edital do concurso (ou crie uma trilha de estudo livre). "
+                "É daí que sai sua sequência de estudos."
+            ),
+            "href": "/editais",
+            "acao": "Importar edital",
+            "concluido": conc is not None or trilhas > 0,
+        },
+        {
+            "id": "materiais",
+            "titulo": "Leve seus materiais",
+            "detalhe": (
+                "PDFs de aula e de questões viram a base que o Professor cita "
+                "e as buscas usam. Sem material, o sistema organiza mas não ensina."
+            ),
+            "href": "/conhecimento",
+            "acao": "Adicionar materiais",
+            "concluido": docs > 0,
+        },
+        {
+            "id": "primeiro-bloco",
+            "titulo": "Comece o primeiro bloco",
+            "detalhe": (
+                "Com edital e material, o plano monta sua sequência. "
+                "Abra o ciclo e faça o primeiro bloco de verdade."
+            ),
+            "href": "/estudar" if (sessao or proximo) else "/plano",
+            "acao": "Estudar agora" if (sessao or proximo) else "Ver o plano",
+            "concluido": tentativas > 0,
+        },
+    ]
+
+    if all(p["concluido"] for p in passos):
+        return None
+    # Usuário existente não vê: quem já estudou de verdade (tem tentativa
+    # avaliada) não precisa mais do tour — as pendências dele são outras.
+    if tentativas > 0:
+        return None
+    return {"passos": passos, "concluidos": sum(1 for p in passos if p["concluido"])}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     resumo = _resumo()
+    ciclo = _ciclo_status()
     return templates.TemplateResponse(
         request,
         "dashboard.html",
-        {"r": resumo, "passo": _proximo_passo(resumo, _ciclo_status())},
+        {
+            "r": resumo,
+            "passo": _proximo_passo(resumo, ciclo),
+            "tour": _tour_primeiro_acesso(resumo, ciclo),
+        },
     )
 
 
@@ -520,13 +652,37 @@ def _id_opcional(bruto: object) -> int | None:
     return valor if valor > 0 else None
 
 
-def _inteiro_positivo(bruto: object, *, padrao: int) -> int:
-    """Inteiro de formulário com padrão: vazio/lixo cai no padrão (R3)."""
+def _inteiro_valido(bruto: object, *, padrao: int, nome: str) -> tuple[int, str | None]:
+    """Inteiro de formulário com validação explícita (ADR-013 P0-2).
+
+    Devolve ``(valor, None)`` quando o campo está vazio (usa o padrão) ou
+    é um inteiro válido. Devolve ``(padrao, mensagem)`` quando o usuário
+    digitou algo impossível (não numérico ou ≤ 0) — a mensagem é para a
+    tela, em linguagem de uso, não jargão. Antes o valor inválido caía no
+    padrão silenciosamente e a busca devolvia "0 resultados" sem explicação
+    (A3-CONHECIMENTO-03).
+    """
+    bruto_str = "" if bruto is None else str(bruto).strip()
+    if not bruto_str:
+        return padrao, None
     try:
-        valor = int(str(bruto).strip())
-    except (TypeError, ValueError):
-        return padrao
-    return valor if valor > 0 else padrao
+        valor = int(bruto_str)
+    except ValueError:
+        return padrao, (
+            f"{nome} precisa ser um número inteiro (você digitou "
+            f"“{bruto_str}”). Corrija o valor e tente de novo."
+        )
+    if valor < 1:
+        return padrao, (
+            f"{nome} precisa ser pelo menos 1 (você digitou {valor}). "
+            f"Corrija o valor e tente de novo."
+        )
+    if valor > 100:
+        return padrao, (
+            f"{nome} aceita no máximo 100 (você digitou {valor}). "
+            f"Corrija o valor e tente de novo."
+        )
+    return valor, None
 
 
 def _parse_historico(bruto: str) -> list[dict[str, str]]:
@@ -973,7 +1129,7 @@ async def professor_conversar(
         # O CLI avisa falha por exit != 0; sem JSON utilizável mostramos o motivo.
         dados = {
             "pergunta": texto,
-            "resposta": _texto(result),
+            "resposta": _mensagem_de_uso(_texto(result), "professor conversar"),
             "status": "erro" if not result["success"] else "sem_documentos",
             "fontes": [],
             "consultou_documentos": False,
@@ -983,6 +1139,14 @@ async def professor_conversar(
             "latencia_ms": 0,
             "detalhe": None,
         }
+
+    if dados.get("status") == "erro":
+        # Resposta de erro do CLI: se vier técnica (SQL, jargão de
+        # configuração), o balão mostra frase de uso e o original vai ao log
+        # (ADR-013 P0-2 — o Professor fala com quem está aprendendo).
+        dados["resposta"] = _mensagem_de_uso(
+            str(dados.get("resposta") or ""), "professor conversar"
+        )
 
     mensagens = historico_limpo + [
         {"papel": "aluno", "texto": texto},
@@ -1119,7 +1283,7 @@ async def diagnostico_iniciar(
 ):
     import json
     disc_list = json.loads(disciplinas) if disciplinas else []
-    args = ["diagnostico", edital_chave, "--iniciar", "--qtd", str(qtd)]
+    args = ["diagnostico", edital_chave, "--iniciar", "--qtd", str(qtd), "--criar-itens", "--json"]
     if disc_list:
         args += ["--disciplinas"] + disc_list
     return cmd_result(run_cli(args))
@@ -1142,6 +1306,32 @@ async def diagnostico_item(request: Request, sessao_id: int, item_id: int):
     return templates.TemplateResponse(request, "_diagnostico_item.html", {"item": item})
 
 
+@app.post("/diagnostico/responder")
+async def diagnostico_responder(
+    sessao_id: int = Form(...),
+    item_id: int = Form(...),
+    resposta: str = Form(...),
+    tempo_segundos: int = Form(None),
+    confianca: int = Form(None),
+):
+    """Registra resposta de um item do diagnóstico."""
+    args = [
+        "diagnostico",
+        "--responder",
+        str(item_id),
+        "--sessao",
+        str(sessao_id),
+        "--resposta",
+        resposta,
+    ]
+    if tempo_segundos is not None:
+        args += ["--tempo", str(tempo_segundos)]
+    if confianca is not None:
+        args += ["--confianca", str(confianca)]
+    args += ["--json"]
+    return cmd_result(run_cli(args))
+
+
 # ===== Questões =====
 
 @app.get("/questoes", response_class=HTMLResponse)
@@ -1160,19 +1350,35 @@ async def questoes_page(request: Request, disciplina: str = "", assunto: str = "
     if assunto:
         args_listar += ["--assunto", assunto]
 
+    # Leitura: questões sem gabarito (importadas de PDF) — apenas para
+    # consulta, não aparecem em "Responder Questão" nem em métricas.
+    args_leitura = ["questoes", "listar", "--json", "--todas", "--limite", "200"]
+    if disciplina:
+        args_leitura += ["--disciplina", disciplina]
+    if assunto:
+        args_leitura += ["--assunto", assunto]
+
     desempenho = run_cli(["questoes", "desempenho"])
     questoes, erro_q = _lista_cli(args_listar)
+    leitura, erro_l = _lista_cli(args_leitura)
     tentativas, erro_t = _lista_cli(
         ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"]
     )
+    # Filtrar apenas questões importadas de PDF (sem gabarito, com fonte_arquivo)
+    # para a seção "leitura" — não inclui questões JSON sem gabarito.
+    leitura_sem_gabarito = [
+        q for q in leitura
+        if q.get("gabarito") is None and q.get("fonte_arquivo")
+    ] if leitura else []
     contexto: dict[str, Any] = {
         "desempenho": {"raw": _texto(desempenho) if desempenho["success"] else ""},
         "questoes": questoes,
+        "leitura": leitura_sem_gabarito,
         "tentativas": tentativas,
     }
     if disciplina or assunto:
         contexto["filtro"] = {"disciplina": disciplina, "assunto": assunto}
-    aviso = erro_q or erro_t
+    aviso = erro_q or erro_t or erro_l
     if aviso:
         contexto["aviso"] = aviso
     return templates.TemplateResponse(request, "questoes.html", contexto)
@@ -1190,7 +1396,7 @@ async def questoes_alternativas(request: Request, questao_id: int):
         return templates.TemplateResponse(
             request,
             "_questao_alternativas.html",
-            {"erro": _texto(resultado)},
+            {"erro": _mensagem_de_uso(_texto(resultado), "questoes mostrar")},
             status_code=404,
         )
 
@@ -1204,24 +1410,85 @@ async def questoes_desempenho():
     return cmd_result(run_cli(["questoes", "desempenho"]))
 
 
+@app.get("/questoes/template")
+def questoes_template():
+    """Download do JSON de exemplo (ADR-013, P0-1)."""
+    from fastapi.responses import Response
+
+    from athenai.questions.importador import obter_template_questoes
+
+    conteudo = obter_template_questoes()
+    return Response(
+        content=conteudo,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="questoes_exemplo.json"'
+        },
+    )
+
+
 @app.post("/questoes/importar")
 async def questoes_importar(
-    arquivo: str = Form(...),
+    arquivo: UploadFile = File(...),
     banca: str | None = Form(None),
     ano: int | None = Form(None),
     orgao: str | None = Form(None),
     cargo: str | None = Form(None),
+    disciplina: str = Form("Não especificada"),
+    assunto: str = Form("Não especificado"),
 ):
-    args = ["questoes", "importar", arquivo]
-    if banca:
-        args += ["--banca-default", banca]
-    if ano is not None:
-        args += ["--ano-default", str(ano)]
-    if orgao:
-        args += ["--orgao-default", orgao]
-    if cargo:
-        args += ["--cargo-default", cargo]
-    return cmd_result(run_cli(args))
+    """Importa questões de JSON ou PDF (upload de arquivo, ADR-013 P0-1).
+
+    Detecta o tipo pelo nome do arquivo: .pdf → extração de PDF;
+    .json → importação JSON. Salva em temporário e despacha para o CLI.
+    """
+    from pathlib import Path as _Path
+    import tempfile
+
+    nome = (arquivo.filename or "").lower()
+    if not nome.endswith((".json", ".pdf")):
+        return cmd_result(
+            {
+                "exit_code": 1,
+                "stdout": "",
+                "stderr": "Formato não suportado. Envie um arquivo .json ou .pdf.",
+                "success": False,
+            }
+        )
+
+    # Salva upload em arquivo temporário
+    conteudo = await arquivo.read()
+    suffix = ".pdf" if nome.endswith(".pdf") else ".json"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(conteudo)
+        caminho_tmp = tmp.name
+
+    try:
+        if suffix == ".pdf":
+            args = [
+                "questoes", "importar-pdf", caminho_tmp,
+                "--disciplina", disciplina,
+                "--assunto", assunto,
+            ]
+        else:
+            args = ["questoes", "importar", caminho_tmp]
+
+        if banca:
+            args += ["--banca-default", banca]
+        if ano is not None:
+            args += ["--ano-default", str(ano)]
+        if orgao:
+            args += ["--orgao-default", orgao]
+        if cargo:
+            args += ["--cargo-default", cargo]
+
+        return cmd_result(run_cli(args))
+    finally:
+        # Limpa temporário
+        try:
+            _Path(caminho_tmp).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _opcoes_tentativas_erro_oob() -> str:
@@ -1339,10 +1606,11 @@ async def questoes_professor(
 
 
 @app.post("/questoes/deletar")
-async def questoes_deletar(questao_id: int = Form(...), forcar: bool = Form(False)):
-    args = ["questoes", "deletar", str(questao_id)]
-    if forcar:
-        args.append("--forcar")
+async def questoes_deletar(questao_id: int = Form(...)):
+    # A confirmação real acontece no navegador (hx-confirm nomeando a questão,
+    # ADR-013 P0-2); aqui o `--forcar` só informa ao CLI que a pergunta
+    # interativa já foi respondida — a GUI não é interativa.
+    args = ["questoes", "deletar", str(questao_id), "--forcar"]
     return cmd_result(run_cli(args))
 
 
@@ -1355,13 +1623,17 @@ async def plano_page(request: Request):
 
 @app.post("/plano/gerar")
 async def plano_gerar(
-    edital_chave: str = Form(...),
+    edital_chave: str = Form(""),
     versao: str | None = Form(None),
     com_conhecimento: bool = Form(False),
 ):
+    # Validação no lado da GUI: edital_chave é obrigatório — devolve
+    # mensagem amigável com campo focado (ADR-013 P0-2) antes de chamar o CLI.
+    if not edital_chave or not edital_chave.strip():
+        return _aviso_erro("Falta preencher: Edital (chave) — selecione ou digite a chave do edital.")
     # `plano` não tem --horas no CLI; horas vêm do perfil/entrevista.
     # Versão vazia = deixar o resolvedor escolher a melhor utilizável.
-    args = ["plano", edital_chave]
+    args = ["plano", edital_chave.strip()]
     if versao and versao.strip():
         args += ["--versao", versao.strip()]
     if com_conhecimento:
@@ -1837,7 +2109,9 @@ async def conhecimento_buscar(
     top_k: str | None = Form(None),
     oportunidade: str | None = Form(None),
 ):
-    limite = _inteiro_positivo(top_k, padrao=10)
+    limite, erro = _inteiro_valido(top_k, padrao=10, nome="Top-K")
+    if erro:
+        return _aviso_erro(erro)
     oportunidade_id = _id_opcional(oportunidade)
     args = ["conhecimento", "buscar", query, "--limite", str(limite)]
     if oportunidade_id is not None:
@@ -1851,7 +2125,9 @@ async def conhecimento_perguntar(
     top_k: str | None = Form(None),
     oportunidade: str | None = Form(None),
 ):
-    top = _inteiro_positivo(top_k, padrao=5)
+    top, erro = _inteiro_valido(top_k, padrao=5, nome="Top-K")
+    if erro:
+        return _aviso_erro(erro)
     oportunidade_id = _id_opcional(oportunidade)
     args = ["conhecimento", "perguntar", query, "--top-k", str(top)]
     if oportunidade_id is not None:
@@ -2954,15 +3230,18 @@ def _coordenador_acao(request: Request, args: list[str]) -> HTMLResponse:
         }
     return templates.TemplateResponse(request, "coordenador.html", contexto)
 
+
 @app.get("/coordenador", response_class=HTMLResponse)
 async def coordenador_page(request: Request):
     return templates.TemplateResponse(
         request, "coordenador.html", {"dados": _coordenador_dados()}
     )
 
+
 @app.post("/coordenador/rodar")
 async def coordenador_rodar(request: Request):
     return _coordenador_acao(request, ["coordenador", "rodar"])
+
 
 @app.post("/coordenador/rodar/dry-run")
 async def coordenador_rodar_dry_run(request: Request):

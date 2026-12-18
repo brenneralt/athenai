@@ -1920,6 +1920,19 @@ def main(argv: list[str] | None = None) -> int:
     imp_q.add_argument("--orgao-default", default=None)
     imp_q.add_argument("--cargo-default", default=None)
 
+    # P0-1 (ADR-013): importação direta de PDF de enunciados
+    imp_pdf = sub_quest.add_parser(
+        "importar-pdf",
+        help="importar questões de PDF de enunciados (sem gabarito, ADR-013 P0-1)",
+    )
+    imp_pdf.add_argument("arquivo", type=Path, help="caminho do PDF")
+    imp_pdf.add_argument("--disciplina", default="Não especificada", help="disciplina de todas as questões")
+    imp_pdf.add_argument("--assunto", default="Não especificado", help="assunto de todas as questões")
+    imp_pdf.add_argument("--banca-default", default=None)
+    imp_pdf.add_argument("--ano-default", type=int, default=None)
+    imp_pdf.add_argument("--orgao-default", default=None)
+    imp_pdf.add_argument("--cargo-default", default=None)
+
     lst_q = sub_quest.add_parser("listar", help="listar questões do banco (a GUI consome --json)")
     lst_q.add_argument("--limite", type=int, default=50)
     lst_q.add_argument("--disciplina", default=None)
@@ -2260,6 +2273,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "questoes":
         if args.subcomando == "importar":
             return cmd_questoes_importar(args)
+        if args.subcomando == "importar-pdf":
+            return cmd_questoes_importar_pdf(args)
         if args.subcomando == "listar":
             return cmd_questoes_listar(args)
         if args.subcomando == "mostrar":
@@ -2365,9 +2380,16 @@ def cmd_questoes_listar(
                 # alternativas para a GUI montar o formulário de resposta.
                 # NUNCA gabarito aqui: o usuário responderia olhando a resposta.
                 "alternativas": q.alternativas,
+                # ADR-013 Fase 2: somente com --todas, para a seção "leitura"
+                # (não aparece em Responder/ métricas).
             }
             for q in questoes
         ]
+        if getattr(args, "todas", False):
+            for linha in linhas:
+                q_obj = next(q for q in questoes if q.id == linha["id"])
+                linha["gabarito"] = q_obj.gabarito
+                linha["fonte_arquivo"] = q_obj.fonte_arquivo
 
     if args.json:
         escrever(json.dumps(linhas, ensure_ascii=False))
@@ -2541,6 +2563,57 @@ def cmd_questoes_importar(
             f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas), "
             f"{resultado.get('atualizadas', 0)} atualizada(s) (anulada sincronizada)."
         )
+        if resultado["erros"]:
+            escrever("Erros:")
+            for err in resultado["erros"]:
+                escrever(f"  - {err}")
+    return 0
+
+
+def cmd_questoes_importar_pdf(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Importa questões de PDF de enunciados (ADR-013, P0-1).
+
+    Extrai questões numeradas com alternativas A–E do PDF; gabarito é
+    sempre None (documento de enunciados não tem resposta).
+    """
+    from pathlib import Path
+
+    from athenai.questions.importador import (
+        importar_questoes_pdf,
+        ErroImportacao,
+    )
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            resultado = importar_questoes_pdf(
+                db,
+                Path(args.arquivo),
+                disciplina=args.disciplina,
+                assunto=args.assunto,
+                banca=args.banca_default,
+                ano=args.ano_default,
+                orgao=args.orgao_default,
+                cargo=args.cargo_default,
+            )
+            db.commit()
+        except ErroImportacao as e:
+            escrever(f"Erro: {e}")
+            return 2
+        except OSError as e:
+            escrever(f"Erro: não foi possível ler o arquivo: {e}")
+            return 2
+
+        escrever(
+            f"Importação de PDF concluída: {resultado['importadas']} importada(s), "
+            f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas)."
+        )
+        # As questões de PDF vêm sem gabarito (enunciados apenas) — não entram
+        # no seletor "Responder Questão" nem nas métricas. Para consultá-las,
+        # use `questoes listar --todas` (seção "No acervo, sem gabarito (leitura)"
+        # na página /questoes). Praticar sem correção será avaliado pós-freeze (ADR-013 §7.2).
         if resultado["erros"]:
             escrever("Erros:")
             for err in resultado["erros"]:
@@ -3165,7 +3238,7 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
 
     from sqlalchemy import func
 
-    from athenai.contests.models import NoticeVersion, Position
+    from athenai.contests.models import CargoTrack, NoticeVersion, Position
     from athenai.knowledge.models import Document, DocumentChunk
     from athenai.profile.models import Goal
     from athenai.questions.models import (
@@ -3351,6 +3424,10 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
                 ],
             }
 
+        def _trilhas():
+            total = db.query(func.count(CargoTrack.id)).filter(CargoTrack.arquivada.is_(False)).scalar() or 0
+            return {"total": total}
+
         def _evolucao():
             """Acerto por dia — só dias com tentativa avaliada registrada."""
             from sqlalchemy import Integer
@@ -3400,6 +3477,7 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
             "conhecimento": _leitura(_conhecimento, None, erros, "conhecimento"),
             "plano": _leitura(_plano, None, erros, "plano"),
             "metas": _leitura(_metas, None, erros, "metas"),
+            "trilhas": _leitura(_trilhas, None, erros, "trilhas"),
             "evolucao": _leitura(_evolucao, [], erros, "evolução"),
             "sistema": _leitura(_sistema, None, erros, "sistema"),
             "erros": erros,
@@ -3828,11 +3906,24 @@ def cmd_diagnostico(
             else:
                 disciplinas = args.disciplinas
 
-            sessao = iniciar_diagnostico(db, args.chave, disciplinas, args.qtd)
-            db.commit()
-            escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
+            # Se --criar-itens ou --json (GUI), criar itens automaticamente sem loop interativo
+            modo_nao_interativo = args.criar_itens or args.json
 
-            # Buscar questões
+            sessao = iniciar_diagnostico(
+                db, args.chave, disciplinas, args.qtd, versao=args.versao, criar_itens=modo_nao_interativo
+            )
+            db.commit()
+
+            if args.json:
+                import json
+                escrever(json.dumps({"sessao_id": sessao.id, "edital_chave": sessao.edital_chave, "disciplinas": disciplinas}, ensure_ascii=False))
+            else:
+                escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
+
+            if modo_nao_interativo:
+                return 0
+
+            # Modo interativo: buscar questões e loop de resposta
             questoes, avisos = buscar_questoes_para_diagnostico(db, disciplinas, args.qtd)
             for aviso in avisos:
                 escrever(f"Aviso: {aviso}")
@@ -3966,6 +4057,81 @@ def cmd_diagnostico(
                             escrever(f"Tempo: {item.tempo_segundos}s")
                         if item.confianca_declarada is not None:
                             escrever(f"Confiança: {item.confianca_declarada}%")
+            return 0
+
+        if args.responder is not None:
+            # Responder um item específico do diagnóstico
+            if args.sessao is None:
+                escrever("Erro: --responder requer --sessao ID")
+                return 2
+            if args.resposta is None:
+                escrever("Erro: --responder requer --resposta (A/B/C/D/E/PULEI)")
+                return 2
+
+            from athenai.questions.models import DiagnosticSession, Question
+            # registrar_item_diagnostico já vem do import de módulo (topo);
+            # importá-lo aqui o tornava local à função inteira (F823 +
+            # UnboundLocalError no loop interativo). Saneamento prompt 01.
+            from athenai.questions.tentativas import obter_item_diagnostico
+
+            sessao = db.get(DiagnosticSession, args.sessao)
+            if not sessao:
+                escrever(f"Sessão {args.sessao} não encontrada")
+                return 2
+            if sessao.estado != "em_andamento":
+                escrever(f"Sessão #{args.sessao} está em '{sessao.estado}', não pode responder")
+                return 2
+
+            # args.responder pode ser a ordem (1-based) ou o ID do banco
+            # Tentar primeiro como ID do banco
+            from athenai.questions.models import DiagnosticItem
+            item = db.get(DiagnosticItem, args.responder)
+            if not item or item.sessao_id != sessao.id:
+                # Se não encontrou por ID, tentar como ordem (1-based)
+                item = obter_item_diagnostico(db, sessao.id, args.responder)
+            if not item:
+                escrever(f"Item {args.responder} não encontrado na sessão {sessao.id}")
+                return 2
+
+            if item.resposta:
+                escrever(f"Item #{item.id} já respondido ({item.resposta})")
+                return 2
+
+            # Validar resposta
+            resposta_norm = args.resposta.upper().strip()
+            validos = {"A", "B", "C", "D", "E", "PULEI"}
+            if resposta_norm not in validos:
+                escrever(f"Resposta inválida: {resposta_norm}. Use A/B/C/D/E/PULEI")
+                return 2
+
+            registrar_item_diagnostico(
+                db,
+                sessao.id,
+                item.question_id,
+                resposta_norm,
+                tempo_segundos=args.tempo,
+                confianca_declarada=args.confianca,
+            )
+            db.commit()
+
+            if args.json:
+                import json
+                questao = db.get(Question, item.question_id)
+                acerto = None
+                if resposta_norm != "PULEI":
+                    acerto = (resposta_norm == questao.gabarito.upper().strip())
+                acerto_str = "pendente" if acerto is None else ("acerto" if acerto else "erro")
+                escrever(json.dumps({
+                    "sessao_id": sessao.id,
+                    "item_id": item.id,
+                    "disciplina": item.disciplina,
+                    "resposta": resposta_norm,
+                    "acerto": acerto_str,
+                    "tempo_segundos": args.tempo,
+                    "confianca_declarada": args.confianca,
+                }, ensure_ascii=False))
+            else:
+                escrever(f"Item #{item.id} registrado: {resposta_norm}")
             return 0
 
         escrever("Use --iniciar para nova sessão, --listar para ver, --relatorio ID para resultado")

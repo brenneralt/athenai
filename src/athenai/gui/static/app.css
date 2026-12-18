@@ -740,6 +740,21 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
 .saida-status.ok { background: var(--c-ok-soft); color: var(--c-ok); }
 .saida-status.erro { background: var(--c-danger-soft); color: var(--c-danger); }
 
+/* Detalhe técnico acessível, não na frente do usuário (ADR-013 P0-2):
+   a mensagem principal é de uso; o traceback/exit fica em "ver detalhes". */
+.detalhes-tecnicos {
+  margin-top: var(--s-2);
+  font-family: var(--fonte);
+  font-size: var(--t-xs);
+}
+.detalhes-tecnicos > summary {
+  cursor: pointer;
+  color: var(--c-fg-muted, #8b98ad);
+  user-select: none;
+}
+.detalhes-tecnicos > summary:hover { color: var(--c-fg, #e6edf7); }
+.detalhes-tecnicos .saida { margin-top: var(--s-2); font-size: var(--t-xs); }
+
 /* Aviso global de falha de requisição (R1, auditoria C1): 422/5xx/conexão
    viram mensagem visível no topo do conteúdo — nunca erro silencioso.
    Populado e ocultado por app.js (htmx:responseError / htmx:sendError). */
