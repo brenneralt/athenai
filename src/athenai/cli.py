@@ -2610,6 +2610,11 @@ def cmd_questoes_importar_pdf(
             f"Importação de PDF concluída: {resultado['importadas']} importada(s), "
             f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas)."
         )
+        escrever(
+            "Nota: as questões importadas vêm sem gabarito (enunciados apenas) "
+            "— fora do 'Responder'; para consulta, veja a seção "
+            "'No acervo, sem gabarito (leitura)' na página /questoes."
+        )
         # As questões de PDF vêm sem gabarito (enunciados apenas) — não entram
         # no seletor "Responder Questão" nem nas métricas. Para consultá-las,
         # use `questoes listar --todas` (seção "No acervo, sem gabarito (leitura)"
