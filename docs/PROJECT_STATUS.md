@@ -663,7 +663,6 @@ Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decis
 **Pendências (não bloqueiam):** hunks paralelos de diagnóstico/coordenador no working tree (`cli.py`, `gui/main.py`, `questions/tentativas.py`) preservados sem commit (staging seletivo em todos os lotes); resíduo de foco em `/etc/hosts`+policies (comando `athenai foco desativar` com banco da sessão GUI, ainda sem retorno do usuário); destino do perfil 2 duplicado; ADR-011 Etapa 5 (§9) aguardando decisão.
 
 **Próxima tarefa recomendada:** semana de uso real do `/estudar` (congelar funcionalidades em 20/12/2026): abrir pelo card do dashboard, estudar com o bloco real, e registrar qualquer atrito de uso antes de novas features.
-
 ## Melhorias P0 de uso — ADR-013 Fase 2 (18/12/2026)
 
 **Contexto:** após a rodada A1-004 (iniciante, ambiente íntegro, laboratório), 3 itens ficaram PARCIAL:
@@ -681,7 +680,7 @@ Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decis
 | Item | Mudança | Arquivos |
 |---|---|---|
 | **F2-a** Tour/trilha | `cmd_resumo` ganha `trilhas.total` via `listar_trilhas`; passo 1 do tour concluído se `concurso OR trilhas>0` | `cli.py` (cmd_resumo + import), `gui/main.py` (`_tour_primeiro_acesso`), `contests/trilhas.py` |
-| **F2-b** PDF leitura | Sucesso do `importar-pdf` avisa "sem gabarito → leitura, fora do Responder"; `/questoes` ganha seção "No acervo, sem gabarito (leitura)" alimentada por `listar --todas` filtrando `gabarito=None` + `fonte_arquivo`. Não toca seletores/`registrar_tentativa`/métricas | `cli.py` (`cmd_questoes_importar_pdf`), `gui/main.py` (`questoes_page`), `templates/questoes.html` |
+| **F2-b** PDF leitura | Sucesso do `importar-pdf` avisa "sem gabarito → leitura, fora do Responder"; `/questões` ganha seção "No acervo, sem gabarito (leitura)" alimentada por `listar --todas` filtrando `gabarito=None` + `fonte_arquivo`. Não toca seletores/`registrar_tentativa`/métricas | `cli.py` (`cmd_questoes_importar_pdf`), `gui/main.py` (`questoes_page`), `templates/questoes.html` |
 | **F2-c** Planejamento 422 | GUI valida `edital_chave` vazio antes do CLI → `_aviso_erro("Falta preencher: Edital (chave)…")`; app.js `mensagemDeFalha` parseia 422 `detail` (FastAPI `loc=["body","campo"]`) → foca input, `aria-invalid`, mostra rótulo legível; remove "(404)" do jargão | `gui/main.py` (`plano_gerar`), `static/app.js` (`mensagemDeFalha`), `templates/plano.html` |
 
 **Verificação (18/12/2026):**
@@ -696,3 +695,19 @@ Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decis
 
 **Próxima tarefa recomendada:** A1-005 focado (itens a/b/c), passo 0 = limpar site data via UI do navegador (não console), validação do operador na GUI antes do agente.
 
+## Próxima tarefa recomendada: A1-005 (focado em itens a/b/c)
+
+**Status:** validação executada (18/12/2026) com GUI em `http://127.0.0.1:8020`, banco temporário `/tmp/opencode/athenai-p0/athenai.db` recriado com migrations e dados (template JSON + PDF + trilha). Resultados em `docs/decisions/ADR-013-melhorias-p0-uso.md` §7.3 e em `docs/decisions/A1-005-prompt-fase2.md` (seção "Resultados da validação").
+
+1. **(a) Tour + trilha livre — PASS:** trilha livre marca passo 1 como concluído; tour "1 de 3".
+2. **(b) PDF: seção leitura — PASS:** seção "No acervo, sem gabarito (leitura)" aparece com as questões do PDF; não aparecem no seletor de resposta.
+3. **(c) Planejamento 422 — PARCIAL:** mensagem "Falta preencher: Edital (chave) — selecione ou digite a chave do edital." aparece; porém o campo não recebeu `aria-invalid` nem foco.
+
+**Ocorrências pendentes:**
+- **(c') RESOLVIDO** — a rota `/plano/gerar` agora retorna 422 JSON (formato FastAPI); o `mensagemDeFalha` do `app.js` processa: mensagem 'Falta preencher: Edital (chave)', marca `aria-invalid='true'`, foca o input `#plano-edital` e remove a marcação na interação do usuário.
+
+**Corrigido durante a validação:** (b') — a mensagem de sucesso de `questoes importar-pdf` agora inclui a nota "Nota: as questões importadas vêm sem gabarito (enunciados apenas) — fora do 'Responder'; para consulta, veja a seção 'No acervo, sem gabarito (leitura)' na página /questoes." (também corrigido typo `ignoradas_duplicatas` → `ignoradas_duplicadas`).
+
+**Limitação do passo 0:** limpeza via chrome:// não executável (navegação a chrome:// bloqueada); estado de site data já estava limpo (navegador não havia visitado a GUI antes).
+
+**Próxima tarefa recomendada:** corrigir as ocorrências pendentes (b') e (c') se autorizado; depois semana de uso real do `/estudar` (congelar funcionalidades em 20/12/2026): abrir pelo card do dashboard, estudar com o bloco real, e registrar qualquer atrito de uso antes de novas features.

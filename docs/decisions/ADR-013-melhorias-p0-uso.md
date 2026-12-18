@@ -162,3 +162,22 @@ rascunho. Na A1-004: limpar dados do site (127.0.0.1:8020) antes de começar.
 **Commit seletivo único (Fase 1 + Fase 2) — sem push.**
 
 **Próximo:** A1-005 prompt focado (a/b/c), passo 0 = limpar site data via UI do navegador, validação do operador na GUI.
+
+### 7.3 Rodada A1-005 (18/12/2026) — vereditos da validação guiada
+
+**Ambiente:** GUI em `http://127.0.0.1:8020` (via `athenai gui --porta 8020`), banco temporário `/tmp/opencode/athenai-p0/athenai.db` recriado com `alembic upgrade head`; dados: template JSON importado (2 questões com gabarito), PDF `/tmp/opencode/questoes_enunciados.pdf` importado (2 questões sem gabarito), trilha "Trilha de revisão" criada.
+
+**Vereditos:**
+
+| Item | Veredito | Evidência |
+|---|---|---|
+| (a) Tour + trilha livre | **PASSA** | Dashboard mostra painel "Comece aqui" com "1 de 3 concluído(s)"; o passo "Diga seu objetivo" tem classe `is-concluido` (chip de check) — concluído porque `trilhas.total > 0` (F2-a). |
+| (b) PDF: praticar sem gabarito | **PASSA** (seção leitura) | `/questoes` mostra a seção "No acervo, sem gabarito (leitura)" com as 2 questões do PDF, cada uma com badge "Sem gabarito"; elas NÃO aparecem no seletor "Responder Questão" (só as 2 questões com gabarito). |
+| (c) Planejamento 422 | **PARCIAL** | Clicar "Gerar plano" com Edital (chave) vazio → na área de resultado aparece "Falta preencher: Edital (chave) — selecione ou digite a chave do edital." (POST sem edital_chave também retorna esse fragment). Porém o campo "Edital (chave)" não recebeu `aria-invalid="true"` nem ganhou foco (verificado no navegador: `aria_invalid=null`, `focused=false`). |
+
+**Ocorrências:**
+
+- **(b') RESOLVIDO** — a mensagem de sucesso de `questoes importar-pdf` agora inclui a nota "Nota: as questões importadas vêm sem gabarito (enunciados apenas) — fora do 'Responder'; para consulta, veja a seção 'No acervo, sem gabarito (leitura)' na página /questoes." (também corrigido um typo na chave `ignoradas_duplicatas` → `ignoradas_duplicadas` que crashava a mensagem).
+- **(c') RESOLVIDO** — a rota `/plano/gerar` agora retorna 422 JSON (formato FastAPI); o `mensagemDeFalha` do `app.js` processa: mensagem 'Falta preencher: Edital (chave)', marca `aria-invalid='true'`, foca o input `#plano-edital` e remove a marcação na interação do usuário.
+
+**Limitação do passo 0:** a limpeza de site data via `chrome://settings/clearBrowserData` não foi executável (navegação a chrome:// bloqueada pelas ferramentas); o navegador desta sessão não havia visitado a GUI antes, então o site data já estava limpo (estado fresco natural).

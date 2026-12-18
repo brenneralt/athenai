@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -1627,10 +1627,21 @@ async def plano_gerar(
     versao: str | None = Form(None),
     com_conhecimento: bool = Form(False),
 ):
-    # Validação no lado da GUI: edital_chave é obrigatório — devolve
-    # mensagem amigável com campo focado (ADR-013 P0-2) antes de chamar o CLI.
+    # edital_chave vazio → 422 no formato FastAPI; o app.js (mensagemDeFalha)
+    # extrai o nome do campo, marca o input com aria-invalid e foca.
     if not edital_chave or not edital_chave.strip():
-        return _aviso_erro("Falta preencher: Edital (chave) — selecione ou digite a chave do edital.")
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {
+                        "type": "value_error",
+                        "loc": ["body", "edital_chave"],
+                        "msg": "selecione ou digite a chave do edital.",
+                    }
+                ]
+            },
+        )
     # `plano` não tem --horas no CLI; horas vêm do perfil/entrevista.
     # Versão vazia = deixar o resolvedor escolher a melhor utilizável.
     args = ["plano", edital_chave.strip()]
