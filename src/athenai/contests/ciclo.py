@@ -466,17 +466,58 @@ def encerrar_bloco(
             "uma sessão aberta"
         )
 
+    fim = _como_utc(agora or _utcnow()) if sessao is not None else None
+    minutos = (
+        max(0, int(round((fim - _como_utc(sessao.inicio)).total_seconds() / 60)))
+        if sessao is not None
+        else None
+    )
+
+    if resultado == "concluido":
+        # R8 (pós-freeze 20/12/2026): concluir AVANÇA a sequência, então
+        # exige prova de estudo — sessão aberta no bloco E pelo menos uma
+        # evidência nela (tentativa vinculada, dificuldade ou tempo).
+        # Recusa ANTES de qualquer escrita (nada é gravado, nada avança).
+        if sessao is None:
+            raise ErroCiclo(
+                "não há sessão aberta neste bloco — concluir exige ter "
+                "estudado aqui: inicie a sessão antes de encerrar; sem "
+                "sessão, interrompa ou pule o bloco."
+            )
+        tentativas = len(
+            list(
+                db.execute(
+                    select(Attempt).where(Attempt.study_session_id == sessao.id)
+                ).scalars()
+            )
+        )
+        dificuldades = len(
+            list(
+                db.execute(
+                    select(StudyDifficulty).where(
+                        StudyDifficulty.session_id == sessao.id
+                    )
+                ).scalars()
+            )
+        )
+        if tentativas == 0 and dificuldades == 0 and (minutos or 0) < 1:
+            raise ErroCiclo(
+                "bloco sem evidência de estudo: esta sessão tem "
+                f"{tentativas} tentativa(s) vinculada(s), {dificuldades} "
+                f"dificuldade(s) e {minutos} min. Concluir só avanca com "
+                "prova de estudo — resolva questões do assunto (passo 2) ou "
+                "registre uma dificuldade (passo 3); para sair sem avançar, "
+                "interrompa."
+            )
+
     if sessao is not None:
-        fim = _como_utc(agora or _utcnow())
         sessao.fim = fim
         sessao.estado = "encerrada"
         sessao.resultado = resultado
         if motivo:
             sessao.motivo = motivo
-        sessao.minutos = max(
-            0, int(round((fim - _como_utc(sessao.inicio)).total_seconds() / 60))
-        )
-        bloco.duracao_realizada_min += sessao.minutos
+        sessao.minutos = minutos
+        bloco.duracao_realizada_min += minutos
 
     bloco.estado = resultado
     if motivo:

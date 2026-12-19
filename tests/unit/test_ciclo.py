@@ -93,6 +93,11 @@ def db(caminho_banco):
     engine.dispose()
 
 
+def _em_2min():
+    """Agora + 2 min — evidência de tempo para o gate de conclusão (R8)."""
+    return datetime.now(timezone.utc) + timedelta(minutes=2)
+
+
 def _semear(db, disciplinas=None, *, chave="ibge-teste-2027") -> Position:
     """Cria edital conferido + cargo + disciplinas com tópicos."""
     edital = NoticeVersion(
@@ -237,7 +242,7 @@ class TestCenario2AvancarParaProximoBloco:
         assert sessao.estado == "em_andamento"
         assert primeiro.estado == "em_andamento"
 
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
         db.commit()
 
         # sessão registrada como concluída
@@ -265,11 +270,11 @@ class TestCenario2AvancarParaProximoBloco:
             ciclo.iniciar_bloco(db, primeiro.id)
         assert _contar(db, StudySession) == 1
 
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
         db.flush()
         # concluir duas vezes: recusado (bloco já finalizado)
         with pytest.raises(ciclo.ErroCiclo):
-            ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+            ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
         assert plano3.bloco_atual_id == segundo.id
         assert _contar(db, StudySession) == 1
         assert _contar(db, StudyBlock) == 3
@@ -323,8 +328,12 @@ class TestCenario3RetomarAposInterrupcao:
             ciclo.encerrar_bloco(retorno, primeiro.id, resultado="interrompido",
                                  motivo="retomou e parou")
             retorno.flush()
-            # …ou encerrar a atividade de forma explícita
-            ciclo.encerrar_bloco(retorno, primeiro.id, resultado="concluido")
+            # …ou encerrar a atividade de forma explícita (o gate R8 exige
+            # sessão aberta e evidência — iniciar e concluir com tempo)
+            ciclo.iniciar_bloco(retorno, primeiro.id)
+            retorno.flush()
+            ciclo.encerrar_bloco(retorno, primeiro.id, resultado="concluido",
+                                 agora=_em_2min())
             retorno.flush()
             assert retorno.get(PreparationPlan, plano.id).bloco_atual_id != primeiro.id
         finally:
@@ -346,7 +355,7 @@ class TestCenario4PersistenciaAposReinicio:
         for bloco in (primeiro, segundo):
             ciclo.iniciar_bloco(db, bloco.id)
             db.flush()
-            ciclo.encerrar_bloco(db, bloco.id, resultado="concluido")
+            ciclo.encerrar_bloco(db, bloco.id, resultado="concluido", agora=_em_2min())
             db.flush()
         db.commit()
         db.close()
@@ -657,7 +666,7 @@ class TestCenario7DificuldadeNaSessao:
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="fórmula confusa")
         db.commit()
 
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
         db.refresh(sessao)
 
         resumo = ciclo.resumir_sessao(db, sessao)
@@ -708,7 +717,7 @@ class TestCenario7DificuldadeNaSessao:
         assert topico.estado_pedagogico == "em_desenvolvimento"
 
         # concluir o bloco também não promove a consolidado
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
         db.refresh(topico)
         assert topico.estado_pedagogico == "em_desenvolvimento"
 
@@ -748,7 +757,7 @@ class TestCenario7DificuldadeNaSessao:
         plano = ciclo.criar_ciclo(db, pos.id)
         primeiro = plano.sequencia[0]
         ciclo.iniciar_bloco(db, primeiro.id)
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
 
         with pytest.raises(ciclo.ErroCiclo):
             ciclo.registrar_dificuldade(db, primeiro.id, motivo="tarde demais")
@@ -767,7 +776,7 @@ class TestCenario8RecomendacaoDeRetomada:
         primeiro = plano.sequencia[0]
         ciclo.iniciar_bloco(db, primeiro.id)
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="desconheço a fórmula")
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
 
         reforco = [
             b for b in plano.sequencia
@@ -787,7 +796,7 @@ class TestCenario8RecomendacaoDeRetomada:
         primeiro, segundo = plano.sequencia[0], plano.sequencia[1]
         ciclo.iniciar_bloco(db, primeiro.id)
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="erro de conceito")
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
 
         proximo = ciclo.proximo_bloco(db, plano)
         assert proximo is not None
@@ -801,7 +810,7 @@ class TestCenario8RecomendacaoDeRetomada:
         ciclo.iniciar_bloco(db, primeiro.id)
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="a")
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="b")
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
 
         reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
         assert len(reforcos) == 1
@@ -813,7 +822,7 @@ class TestCenario8RecomendacaoDeRetomada:
         primeiro = plano.sequencia[0]
         ciclo.iniciar_bloco(db, primeiro.id)
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="refazer")
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
 
         # conclui todos os blocos originais restantes
         while True:
@@ -821,7 +830,7 @@ class TestCenario8RecomendacaoDeRetomada:
             if proximo is None or proximo.tipo == "reforco":
                 break
             ciclo.iniciar_bloco(db, proximo.id)
-            ciclo.encerrar_bloco(db, proximo.id, resultado="concluido")
+            ciclo.encerrar_bloco(db, proximo.id, resultado="concluido", agora=_em_2min())
 
         # o reforço é o próximo — e o ciclo ainda não pode encerrar
         assert ciclo.proximo_bloco(db, plano).tipo == "reforco"
@@ -830,7 +839,7 @@ class TestCenario8RecomendacaoDeRetomada:
 
         reforco = ciclo.proximo_bloco(db, plano)
         ciclo.iniciar_bloco(db, reforco.id)
-        ciclo.encerrar_bloco(db, reforco.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, reforco.id, resultado="concluido", agora=_em_2min())
         plano = ciclo.concluir_ciclo(db)
         assert plano.estado == "concluido"
 
@@ -925,7 +934,7 @@ class TestCenario9RevisoesIntegradas:
 
         criados = ciclo.sincronizar_revisoes(db)
         ciclo.iniciar_bloco(db, criados[0].id)
-        ciclo.encerrar_bloco(db, criados[0].id, resultado="concluido")
+        ciclo.encerrar_bloco(db, criados[0].id, resultado="concluido", agora=_em_2min())
 
         assert ciclo.sincronizar_revisoes(db) == []
         revisoes = [b for b in plano.sequencia if b.tipo == "revisao"]
@@ -940,7 +949,7 @@ class TestCenario9RevisoesIntegradas:
 
         primeira = ciclo.sincronizar_revisoes(db)
         ciclo.iniciar_bloco(db, primeira[0].id)
-        ciclo.encerrar_bloco(db, primeira[0].id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeira[0].id, resultado="concluido", agora=_em_2min())
 
         # a atividade anterior foi criada ontem; o cartão vence de novo hoje
         # (proxima_revisao posterior à criação do bloco → nova vigência)
@@ -961,7 +970,7 @@ class TestCenario9RevisoesIntegradas:
         plano = ciclo.criar_ciclo(db, pos.id)
         for bloco in list(plano.sequencia):
             ciclo.iniciar_bloco(db, bloco.id)
-            ciclo.encerrar_bloco(db, bloco.id, resultado="concluido")
+            ciclo.encerrar_bloco(db, bloco.id, resultado="concluido", agora=_em_2min())
         assert ciclo.proximo_bloco(db, plano) is None
 
         _cartao_vencido(db, chave="assunto:Matemática:Porcentagem", dias_atras=1)
@@ -1153,7 +1162,7 @@ class TestMigration0014EstadoNaoAvaliado:
         assert topico.estado_pedagogico == "nao_avaliado"
 
         ciclo.iniciar_bloco(db, primeiro.id)
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
         db.refresh(topico)
 
         assert topico.estado_pedagogico == "em_desenvolvimento"
@@ -1190,7 +1199,7 @@ class TestMigration0014EstadoNaoAvaliado:
             db.refresh(topico)
 
             ciclo.iniciar_bloco(db, primeiro.id)
-            ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+            ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
             db.refresh(topico)
 
             assert topico.estado_pedagogico == "em_desenvolvimento"
@@ -1214,7 +1223,7 @@ class TestMigration0014EstadoNaoAvaliado:
 
         ciclo.iniciar_bloco(db, primeiro.id)
         ciclo.registrar_dificuldade(db, primeiro.id, motivo="dificil")
-        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
 
         # Verifica histórico preservado
         from sqlalchemy import select
@@ -1935,7 +1944,9 @@ class TestEtapa3ProximoBlocoEvidencia:
         bloco_a = db.execute(
             select(StudyBlock).where(StudyBlock.plano_id == plano_id, StudyBlock.ordem == 0)
         ).scalar_one()
-        ciclo.encerrar_bloco(db, bloco_a.id, resultado="concluido")
+        ciclo.iniciar_bloco(db, bloco_a.id)
+        db.flush()
+        ciclo.encerrar_bloco(db, bloco_a.id, resultado="concluido", agora=_em_2min())
         db.commit()
 
         topico_b = db.get(Topic, topico_b_id)

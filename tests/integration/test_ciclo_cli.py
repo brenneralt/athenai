@@ -170,13 +170,40 @@ class TestCenario2FluxoPelaCli:
         assert main(["ciclo", "bloco-iniciar"]) == 0
         assert "Sessão iniciada" in capsys.readouterr().out
 
+        # Registrar uma tentativa vinculada à sessão (R8: concluir exige evidência)
+        from athenai.questions.models import Attempt, Question, StudySession
+        from datetime import datetime, timezone
+        engine = make_engine(banco)
+        factory = make_session_factory(engine)
+        with factory() as db:
+            sessao = db.execute(select(StudySession)).scalar_one()
+            # Adicionar uma questão para a tentativa (disciplina Matemática)
+            questao = Question(
+                banca="Cebraspe", ano=2027, orgao="IBGE", cargo="Analista",
+                disciplina="Matemática", assunto="Porcentagem",
+                enunciado="Questão de teste para R8", gabarito="A", origem="oficial",
+                questao_numero=1,
+            )
+            db.add(questao)
+            db.flush()
+            db.add(Attempt(
+                study_session_id=sessao.id,
+                question_id=questao.id,
+                resposta="A", acerto=True,
+                nivel_assistencia="independente", tipo_sessao="estudo",
+                data=datetime.now(timezone.utc),
+            ))
+            db.commit()
+        engine.dispose()
+
         assert main(["ciclo", "bloco-encerrar", "--resultado", "concluido"]) == 0
         saida = capsys.readouterr().out
         assert "Bloco concluído" in saida
         assert "Próximo: Matemática — Porcentagem" in saida
         # lote 7: o encerramento imprime o resumo factual da sessão
         assert "Resumo da sessão:" in saida
-        assert "nenhuma tentativa vinculada" in saida
+        # R8: evidência registrada - há tentativa vinculada (texto pode ser "1 tentativa(s) vinculada(s)" ou "1 tentativa(s) vinculadas")
+        assert "1 tentativa(s) vinculada" in saida
 
         assert main(["ciclo", "status", "--json"]) == 0
         dados = json.loads(capsys.readouterr().out)
