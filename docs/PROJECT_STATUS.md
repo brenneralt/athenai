@@ -711,3 +711,23 @@ Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decis
 **Limitação do passo 0:** limpeza via chrome:// não executável (navegação a chrome:// bloqueada); estado de site data já estava limpo (navegador não havia visitado a GUI antes).
 
 **Próxima tarefa recomendada:** corrigir as ocorrências pendentes (b') e (c') se autorizado; depois semana de uso real do `/estudar` (congelar funcionalidades em 20/12/2026): abrir pelo card do dashboard, estudar com o bloco real, e registrar qualquer atrito de uso antes de novas features.
+
+## Revalidação A1-005 (c) + uso real do `/estudar` (19/12/2026)
+
+**Push:** os 4 commits locais (ADR-012 `3447394`, ADR-013 `78d0001`/`1b4be02`/`7cb1243`) foram publicados na branch `feat/consolidacao-sistema-estudos` (`e51caf8..7cb1243`); working tree não foi incluída — o batch do importador segue estacionado, sem commit.
+
+**Item (c) do A1-005 — PASS completo (revalidado por este chat):**
+- Contrato HTTP em banco temporário: `/plano/gerar` com `edital_chave` vazio (e também só espaços) → 422 JSON FastAPI com `loc=["body","edital_chave"]` e `msg` nomeando o campo; `/plano` renderiza `#plano-edital[name=edital_chave]`.
+- Navegador real (GUI em banco temporário, porta 8000): mensagem exibida "Falta preencher: Edital (chave) — selecione ou digite a chave do edital.", `aria-invalid="true"` + classe `is-invalid`, foco em `#plano-edital` (após o delay de 50 ms do `mensagemDeFalha`), marcação removida ao digitar no campo. Evidência: screenshot da validação. **Sem limite a declarar — o comportamento visual foi confirmado em navegador real.**
+
+**Uso real do `/estudar` — roteiro completo executado** em GUI sobre **cópia consistente do banco real** (`sqlite3.backup`; o banco real não foi modificado): dashboard → `/estudar` (Situação C) → iniciar sessão → Professor com contexto (resposta real do gateway: `freellmapi/auto · 2198 tokens · 6717 ms`, com aviso honesto de que nenhum documento do acervo foi consultado) → questões do assunto com filtro → dificuldade registrada → erros recentes/revisões vencidas → interromper (resumo, mesmo bloco, sem avanço) → retomar → concluir (resumo, avançou para o bloco seguinte).
+
+**Atritos observados (sem feature nova antes do congelamento 20/12):**
+1. **Entrada do dashboard não leva ao espaço único quando há revisões vencidas.** A prioridade do `_proximo_passo` manda revisões vencidas para `/questoes`; com o dado real (revisões vencidas desde 16/12) o card "Estudar agora" do dashboard **nunca** aponta para `/estudar`, e o menu não tem item para o espaço único — a única entrada visível fica no painel do `/ciclo` (ou URL direta).
+2. **Passo 2 (Praticar) sem saída quando o assunto do bloco não tem questões.** No bloco real "Significação das palavras: sinônimos, antônimos e homônimos": "0 questão(ões) praticável(is)" e o seletor exibe "Nenhuma questão no banco" — redação enganosa (o banco tem 14 questões, nenhuma para este assunto). Sem chamada à ação (importar questões do assunto, registrar dificuldade ou marcar revisão) e **impossível registrar tentativa vinculada** neste bloco com o acervo atual.
+3. **Conclusão sem prática passa em silêncio.** Sessão de <1 min sem nenhuma tentativa/dificuldade conclui o bloco e avança a sequência; o resumo é honesto ("Nenhuma tentativa foi vinculada"), mas nada na tela sinaliza que o bloco foi concluído sem prática (regra do ADR-010 de não inventar cumprida; faltaria só um sinal visual).
+4. Micro: sessões muito curtas aparecem como "0 min" no resumo.
+
+**Pontos positivos confirmados:** os 5 passos aparecem/sumem corretamente por situação; links dos passos 1–3 carregam disciplina+assunto; chip de contexto com "limpar contexto"; dificuldade vira "recomendação de reforço adicionada ao fim da sequência"; interromper preserva o bloco ("Retomar: a última sessão foi interrompido neste bloco"); resumo factual em ambos os encerramentos.
+
+**Verificação:** suíte completa e ruff executados após esta validação (ver commit de documentação). Banco real permanece em `0027`, intacto.
