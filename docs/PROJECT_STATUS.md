@@ -731,3 +731,20 @@ Especificação: [INTEGRACAO_CONCURSANDO.md](INTEGRACAO_CONCURSANDO.md). A decis
 **Pontos positivos confirmados:** os 5 passos aparecem/sumem corretamente por situação; links dos passos 1–3 carregam disciplina+assunto; chip de contexto com "limpar contexto"; dificuldade vira "recomendação de reforço adicionada ao fim da sequência"; interromper preserva o bloco ("Retomar: a última sessão foi interrompido neste bloco"); resumo factual em ambos os encerramentos.
 
 **Verificação:** suíte completa e ruff executados após esta validação (ver commit de documentação). Banco real permanece em `0027`, intacto.
+
+## Backlog pós-freeze (C1, 19/12/2026)
+
+Análise consolidada do C1 (leitura de código, ADRs e rodadas A1-003/004/005) — fatos confirmados por evidência, prioridades decididas pelo dono do projeto. **Congelamento de funcionalidades: 20/12/2026**; esta seção é docs-only e não altera código. Os 4 atritos do uso real do `/estudar` (seção anterior, commit `321926a`) são a evidência mais recente do item R8 e não são duplicados aqui.
+
+| # | Item | Critério de pronto / pré-condição |
+|---|---|---|
+| **P0** | **R8 — Ciclo adaptativo de verdade** (`contests/ciclo.py`, "concluir bloco") | Concluir bloco exige evidência (sessão/tempo/tentativas) em vez de avançar silencioso; ordem por desempenho+diagnóstico+pré-requisitos, não só peso/id do edital; reforço não cai no fim da fila. Consenso B2/B3/C1: maior lacuna pedagógica. Evidência: atrito "conclusão sem prática passa em silêncio" do uso real de 19/12 |
+| **P0** | **R7 — Campos inventados no edital** (`questions/analisador.py`) | Conferir `trecho_original` contra o PDF; "Corrigir" só marca corrigido após edição real |
+| **P0** | **R6 — Recuperação parcial do Professor** (`professor/chat.py`) | Trecho existente no índice entra no contexto ou a resposta não o declara "fora dos documentos" |
+| **P1** | **R11 — Ponte PCI Concursos → importadores** (decisão do dono) | Ponte CLI que gera JSON com gabarito + PDF para os importadores existentes (recomendado) **vs.** cliente MCP interno (exige PoC prévia da ADR-001). **Falta o link/config do MCP — não encontrado no histórico nem no disco.** Pré-condição do R10; ressalvas: termos de uso/ritmo de download do site de terceiros |
+| **P1** | **R10 — Incidência 80/20 por tema** (banca+cargo) | Relatório "% do total de questões por tópico" + aplicação como peso (ou multiplicador) na ordenação do ciclo/plano. **Só com acervo mínimo de provas oficiais da banca** — hoje 14 questões/1–2 por tema = ruído. Decidir: peso escrito no edital ou só ordenação |
+| **P2** | Praticar sem gabarito (deferido no ADR-013) · **R9** moldura não-concurso (material universitário sem fluxo guiado) · **Flashcards SM-2** em uso real (estrutura existe, passo 4 do `/estudar` já sincroniza; proposta C1 seq. 242, pré-condição do upload resolvida) · **Chefinho etapa 5** (ADR-011) + **README público** desatualizado · **ADR-009** memória de aprendizagem (proposta, não implementada) · **B2-002** re-execução do laboratório multi-matéria (GUI na 8020 + verificação inversa do Dashboard) · **Comparação controlada de rotas do Gateway** (modelo efetivo do agente indisponível nas sessões) | Cada um com ADR/decisão própria antes de código |
+
+**Ordem sugerida pós-freeze:** R8 → R11 → R10, com R7/R6 como correções de confiabilidade em paralelo.
+
+**Resumo em uma linha (C1):** a base de entrada (P0s da ADR-012/013) está saudável e validada ao vivo; o elo fraco migrou para o miolo pedagógico (checagem de domínio, diagnóstico, ordem por desempenho) e para a confiabilidade do conteúdo (trechos recuperados, campos de edital).
