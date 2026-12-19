@@ -24,7 +24,13 @@ from athenai.questions.models import (
     ESTADOS_SESSAO,
     RESULTADOS_SESSAO,
 )
-from athenai.questions.importador import importar_questoes_json, ErroImportacao
+from athenai.questions.importador import (
+    importar_questoes_json,
+    importar_questoes_pdf,
+    extrair_questoes_pdf,
+    obter_template_questoes,
+    ErroImportacao,
+)
 from athenai.questions.tentativas import (
     registrar_tentativa,
     registrar_causa_erro,
@@ -88,6 +94,9 @@ __all__ = [
     "ESTADO_ETAPA",
     "ESTADO_PLANO",
     "importar_questoes_json",
+    "importar_questoes_pdf",
+    "extrair_questoes_pdf",
+    "obter_template_questoes",
     "ErroImportacao",
     "registrar_tentativa",
     "registrar_causa_erro",

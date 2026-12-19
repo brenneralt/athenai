@@ -264,6 +264,55 @@ def test_perguntar_gui_topk_vazio_usa_padrao(gui, monkeypatch):
     ]
 
 
+def test_buscar_gui_topk_negativo_erro_claro(gui, monkeypatch):
+    """Top-K −5 não passa em silêncio: mensagem de uso, CLI não é chamado
+    (A3-CONHECIMENTO-03, ADR-013 P0-2)."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/buscar",
+        data={"query": "porcentagem", "top_k": "-5", "oportunidade": ""},
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == []
+    assert "Top-K" in resposta.text
+    assert "-5" in resposta.text
+    assert "erro" in resposta.text  # status "falhou"/"erro" visível
+
+
+def test_buscar_gui_topk_nao_numerico_erro_claro(gui, monkeypatch):
+    """Top-K com texto (ex.: 'abc') também recebe erro de uso, sem jargão."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/buscar",
+        data={"query": "porcentagem", "top_k": "abc", "oportunidade": ""},
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == []
+    assert "Top-K" in resposta.text
+    assert "número" in resposta.text
+
+
+def test_perguntar_gui_topk_negativo_erro_claro(gui, monkeypatch):
+    """Mesma validação na rota perguntar."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/perguntar", data={"query": "o que é?", "top_k": "0"}
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == []
+    assert "Top-K" in resposta.text
+    assert "pelo menos 1" in resposta.text
+
+
 def test_formulario_conhecimento_sem_value_fixo():
     """O template não fixa mais `value="1"` nos IDs (importava no registro 1)."""
     from athenai.gui import main as m

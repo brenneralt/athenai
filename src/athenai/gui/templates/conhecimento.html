@@ -40,10 +40,10 @@
         <div class="card h-100">
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-search"></i> Buscar (FTS5)</h5></div>
             <div class="card-body">
-                <div class="mb-2"><input type="text" class="form-control" name="query" id="c-query" placeholder="Termos de busca" required></div>
+                <div class="mb-2"><input type="text" class="form-control" name="query" id="c-query" placeholder="Termos de busca" required data-rascunho="conhecimento-busca"></div>
                 <div class="row g-2">
-                    <div class="col-6"><input type="number" class="form-control" name="top_k" id="c-topk-busca" value="10" placeholder="Top-K"></div>
-                    <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade-busca" placeholder="Oportunidade (opcional)"></div>
+                    <div class="col-6"><input type="number" class="form-control" name="top_k" id="c-topk-busca" value="10" min="1" max="100" placeholder="Top-K" title="Número de resultados (mínimo 1)" data-rascunho="conhecimento-busca-topk" data-rascunho-forcar></div>
+                    <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade-busca" min="1" placeholder="Oportunidade (opcional)"></div>
                 </div>
                 <button class="btn btn-outline-primary mt-2 w-100" hx-post="/conhecimento/buscar" hx-include="#c-query,#c-topk-busca,#c-oportunidade-busca" hx-target="#c-result">
                     <i class="bi bi-search"></i> Buscar
@@ -57,8 +57,8 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-chat-dots"></i> Perguntar (Q&A com citações)</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-md-8"><input type="text" class="form-control" name="query" id="c-pergunta" placeholder="Sua pergunta" required></div>
-                    <div class="col-md-2"><input type="number" class="form-control" name="top_k" id="c-topk-pergunta" value="5" placeholder="Top-K"></div>
+                    <div class="col-md-8"><input type="text" class="form-control" name="query" id="c-pergunta" placeholder="Sua pergunta" required data-rascunho="conhecimento-pergunta"></div>
+                    <div class="col-md-2"><input type="number" class="form-control" name="top_k" id="c-topk-pergunta" value="5" min="1" max="100" placeholder="Top-K" title="Trechos considerados (mínimo 1)" data-rascunho="conhecimento-pergunta-topk" data-rascunho-forcar></div>
                     <div class="col-md-2 d-flex align-items-end">
                         <button class="btn btn-info w-100" hx-post="/conhecimento/perguntar" hx-include="#c-pergunta,#c-topk-pergunta" hx-target="#c-result">Perguntar</button>
                     </div>

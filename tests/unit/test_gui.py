@@ -226,6 +226,102 @@ def test_dashboard_passo_revisoes_vencidas(gui, monkeypatch):
     assert 'href="/questoes"' in html
 
 
+# ===== Tour "comece aqui" (ADR-013 P0-3) =====
+
+
+def test_tour_aparece_para_usuario_novo(gui, monkeypatch):
+    """Banco vazio (sem edital, sem material, sem tentativa): o tour está
+    na primeira abertura, com os 3 passos e destinos reais."""
+    modulo, cliente = gui
+    monkeypatch.setattr(modulo, "_resumo", lambda: {
+        "erros": [],
+        "concurso": None,
+        "plano": None,
+        "conhecimento": {"documentos": 0, "trechos": 0},
+        "desempenho": {"tentativas": 0, "por_disciplina": []},
+    })
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+
+    html = cliente.get("/").text
+
+    assert 'id="tourComeceAqui"' in html
+    assert "Comece aqui" in html
+    assert "Diga seu objetivo" in html
+    assert "Leve seus materiais" in html
+    assert "Comece o primeiro bloco" in html
+    assert 'href="/editais"' in html
+    assert 'href="/conhecimento"' in html
+
+
+def test_tour_some_quando_usuario_ja_estudou(gui, monkeypatch):
+    """Usuário existente (tem tentativa) não vê o tour — mesmo sem material."""
+    modulo, cliente = gui
+    monkeypatch.setattr(modulo, "_resumo", lambda: {
+        "erros": [],
+        "concurso": None,
+        "plano": None,
+        "conhecimento": {"documentos": 0, "trechos": 0},
+        "desempenho": {"tentativas": 12, "por_disciplina": []},
+    })
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+
+    html = cliente.get("/").text
+
+    assert 'id="tourComeceAqui"' not in html
+
+
+def test_tour_permanece_ate_primeiro_bloco(gui, monkeypatch):
+    """Edital + material cumpridos, mas sem tentativa: o tour continua
+    mostrando o passo em aberto (o some quando o 1º bloco for feito)."""
+    modulo, cliente = gui
+    monkeypatch.setattr(modulo, "_resumo", lambda: {
+        "erros": [],
+        "concurso": {"chave": "IBGE-2026", "cargo": "Recenseador"},
+        "plano": {"estado": "ativo"},
+        "conhecimento": {"documentos": 3, "trechos": 40},
+        "desempenho": {"tentativas": 0, "por_disciplina": []},
+    })
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+
+    html = cliente.get("/").text
+
+    assert 'id="tourComeceAqui"' in html
+    assert "2 de 3" in html
+
+
+def test_tour_passo_concluido_marcado(gui, monkeypatch):
+    """Passo já cumprido aparece marcado (chip ok + check), não como pendente."""
+    modulo, cliente = gui
+    monkeypatch.setattr(modulo, "_resumo", lambda: {
+        "erros": [],
+        "concurso": {"chave": "IBGE-2026"},
+        "plano": None,
+        "conhecimento": {"documentos": 0, "trechos": 0},
+        "desempenho": {"tentativas": 0, "por_disciplina": []},
+    })
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+
+    html = cliente.get("/").text
+
+    assert 'id="tourComeceAqui"' in html
+    assert "1 de 3" in html
+    assert "is-concluido" in html
+    assert "bi-check-lg" in html
+
+
+def test_tour_fechar_e_js_oculta(gui):
+    """O botão Ocultar existe e o app.js guarda/consulta a decisão."""
+    _, cliente = gui
+    html = cliente.get("/").text
+    if 'id="tourComeceAqui"' in html:
+        assert 'id="tourFechar"' in html
+    js = Path(
+        __import__("athenai.gui.main", fromlist=["main"]).__file__
+    ).parent.joinpath("static", "app.js").read_text(encoding="utf-8")
+    assert "athenai:tour:oculto" in js
+    assert 'closest("#tourFechar")' in js
+
+
 def test_proximo_passo_prioridades():
     """Ordem determinística do passo: bloco do ciclo → disciplina fraca → nada."""
     from athenai.gui.main import _proximo_passo
@@ -525,11 +621,14 @@ def test_cmd_result_escapa_html_do_cli():
         }
     )
     corpo = resposta.body.decode() if isinstance(resposta.body, bytes) else resposta.body
+    principal, _, _detalhes = corpo.partition("<details")
+    assert "<script>" not in principal
+    assert "&lt;script&gt;" in principal
+    assert "falhou" in principal
+    # sem jargão de desenvolvedor na mensagem principal (validação 13/12/2026)
+    assert "exit" not in principal
+    # o detalhe técnico (em <details>) também é escapado — injeção impossível
     assert "<script>" not in corpo
-    assert "&lt;script&gt;" in corpo
-    assert "falhou" in corpo
-    # sem jargão de desenvolvedor no status (validação 13/12/2026)
-    assert "exit" not in corpo
 
 
 def test_cmd_result_sucesso_sem_codigo_de_saida():
@@ -1224,3 +1323,117 @@ def test_foco_mensagem_desativacao_variants():
     )
     assert "hosts ✗" in falha
     assert "bloqueio permanece" in falha
+
+
+# ===== ADR-013 P0-2: saída técnica do CLI nunca vira texto de tela =====
+
+
+def _falso_cli_falha(monkeypatch, m, stderr: str, stdout: str = ""):
+    """CLI falhando: stderr técnico (ou mensagem de uso em stdout)."""
+
+    def fake(args):
+        return {
+            "exit_code": 1,
+            "stdout": stdout,
+            "stderr": stderr,
+            "success": False,
+        }
+
+    monkeypatch.setattr(m, "run_cli", fake)
+
+
+def test_questoes_erro_tecnico_vira_aviso_amigavel(gui, monkeypatch):
+    """Abertura de Questões com falha técnica: aviso de uso, sem traceback."""
+    m, cliente = gui
+    _falso_cli_falha(
+        monkeypatch,
+        m,
+        "Traceback (most recent call last):\n"
+        "sqlalchemy.exc.OperationalError: no such table: attempt",
+    )
+    html = cliente.get("/questoes").text
+    assert "Traceback" not in html
+    assert "no such table" not in html
+    assert "log do processo" in html
+
+
+def test_questoes_mensagem_de_uso_do_cli_passa_intacta(gui, monkeypatch):
+    """Falha de validação dita pelo CLI (linguagem de uso) continua aparecendo."""
+    m, cliente = gui
+    _falso_cli_falha(
+        monkeypatch,
+        m,
+        stderr="Top-K precisa ser pelo menos 1 (você digitou -5). Corrija o valor e tente de novo.",
+    )
+    html = cliente.get("/questoes").text
+    assert "Top-K precisa ser pelo menos 1" in html
+
+
+def test_dashboard_erros_do_resumo_sao_saneados(gui, monkeypatch):
+    """O painel 'Alguns dados não puderam ser lidos' não despeja SQL cru."""
+    m, cliente = gui
+    payload = {
+        "data": "2026-12-18",
+        "concurso": None,
+        "desempenho": None,
+        "revisoes": None,
+        "erros": ["concurso: no such table: preparation_plan"],
+    }
+    _falso_cli(monkeypatch, m, payload)
+    html = cliente.get("/").text
+    assert "no such table" not in html
+    assert "Alguns dados não puderam ser lidos" in html
+    assert "log do processo" in html
+
+
+def test_professor_erro_tecnico_nao_vai_para_o_balao(gui, monkeypatch):
+    """Falha técnica do CLI no chat: balão com frase de uso, original no log."""
+    m, cliente = gui
+    _falso_cli_falha(
+        monkeypatch,
+        m,
+        stderr="OperationalError: no such table: document (fts5: ...)",
+    )
+    resposta = cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "O que é concordância verbal?"},
+    )
+    assert resposta.status_code == 200
+    assert "no such table" not in resposta.text
+    assert "log do processo" in resposta.text
+
+
+def test_professor_erro_com_sql_no_json_e_saneado(gui, monkeypatch):
+    """JSON de erro com jargão dentro (status=erro) também é saneado no balão."""
+    m, cliente = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        _payload_ok(
+            resposta="SELECT failed: no such table: question",
+            status="erro",
+        ),
+    )
+    resposta = cliente.post(
+        "/professor/conversar",
+        headers={"HX-Request": "true"},
+        data={"pergunta": "Me ajuda"},
+    )
+    assert resposta.status_code == 200
+    assert "no such table" not in resposta.text
+
+
+# ===== ADR-013 P0-2: rascunho em Conhecimento e Professor =====
+
+
+def test_rascunho_em_conhecimento_e_professor(gui):
+    """Campos de busca/pergunta do Conhecimento e do Professor guardam rascunho."""
+    _, cliente = gui
+    html_c = cliente.get("/conhecimento").text
+    assert 'data-rascunho="conhecimento-busca"' in html_c
+    assert 'data-rascunho="conhecimento-pergunta"' in html_c
+    assert 'data-rascunho="conhecimento-busca-topk"' in html_c
+    assert 'data-rascunho-forcar' in html_c  # Top-K tem default: restaura por cima
+    html_p = cliente.get("/professor").text
+    assert 'data-rascunho="professor-pergunta"' in html_p

@@ -28,6 +28,8 @@ em ``atualizadas``. Sem `id_externo`, dedup continua insert-only
 from __future__ import annotations
 
 import json
+import logging
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -39,6 +41,36 @@ from athenai.questions.models import (
     ORIGEM_QUESTAO,
     OrigemQuestao,
 )
+
+logger = logging.getLogger(__name__)
+
+# Exceção de banco carrega SQL/constraint cru — não é o que a pessoa
+# precisa ler para corrigir o arquivo (ADR-013 P0-2).
+_MARCADORES_TECNICOS = (
+    "traceback",
+    "no such table",
+    "sqlalchemy",
+    "sqlite",
+    "constraint",
+    "operationalerror",
+    "fts5",
+)
+
+
+def _texto_erro_questao(exc: Exception) -> str:
+    """Texto de erro por questão em linguagem de uso.
+
+    Mensagem de validação do próprio arquivo passa intacta (é a instrução
+    de correção); erro técnico (SQL, constraint) vira frase de uso e o
+    original vai para o log do processo.
+    """
+    texto = str(exc)
+    if any(marcador in texto.lower() for marcador in _MARCADORES_TECNICOS):
+        logger.warning(
+            "Erro técnico ao importar questão: %s", texto[:300]
+        )
+        return "não foi possível salvar os dados desta questão (detalhe no log)"
+    return texto
 
 class ErroImportacao(Exception):
     pass
@@ -269,7 +301,7 @@ def importar_questoes_json(
             importadas += 1
 
         except Exception as e:
-            erros.append(f"Questão #{i}: {e}")
+            erros.append(f"Questão #{i}: {_texto_erro_questao(e)}")
 
     if importadas > 0 or atualizadas > 0:
         db.flush()
@@ -280,3 +312,283 @@ def importar_questoes_json(
         "atualizadas": atualizadas,
         "erros": erros,
     }
+
+
+# ---------------------------------------------------------------------------
+# Extração de questões de PDF (ADR-013, P0-1)
+# ---------------------------------------------------------------------------
+# Formatos comuns em provas de concurso:
+#   "1. Enunciado..." / "1) Enunciado..." / "1 - Enunciado..."
+#   Alternativas: "A) texto" / "A. texto" / "A - texto" / "A texto"
+# O gabarito NÃO é extraído do PDF do enunciado (fica em documento separado);
+# questão sem gabarito grava None (contrato do módulo).
+
+# Padrão de início de questão: número seguido de . ) - ou espaço
+_RE_QUESTAO = re.compile(
+    r"^(\d{1,3})\s*[.\)\-–—]\s*(.+)", re.MULTILINE
+)
+# Padrão de alternativa: letra A-E seguida de ) . - ou espaço
+_RE_ALTERNATIVA = re.compile(
+    r"^([A-Ea-e])\s*[.\)\-–—]\s*(.+)", re.MULTILINE
+)
+
+
+def extrair_questoes_pdf(
+    caminho: Path,
+    *,
+    disciplina: str = "Não especificada",
+    assunto: str = "Não especificado",
+    banca: str | None = None,
+    ano: int | None = None,
+    orgao: str | None = None,
+    cargo: str | None = None,
+) -> list[dict]:
+    """Extrai questões de um PDF de enunciados (sem gabarito).
+
+    Lê o texto do PDF, identifica questões numeradas e alternativas A–E,
+    e retorna lista de dicts no formato aceito por ``importar_questoes_json``.
+    Gabarito é sempre ``None`` (documento de enunciados não tem resposta).
+
+    Campos ``disciplina``/``assunto`` são obrigatórios no modelo — use os
+    parâmetros para definir a classificação de todas as questões extraídas.
+
+    Retorna: lista de dicts com chaves ``enunciado``, ``disciplina``,
+    ``assunto``, ``banca``, ``ano``, ``orgao``, ``cargo``, ``alternativas``,
+    ``gabarito`` (None), ``questao_numero``, ``pagina_fonte``.
+    """
+    try:
+        import pymupdf
+    except ImportError:
+        raise ErroImportacao(
+            "Biblioteca pymupdf não disponível para leitura de PDF. "
+            "Instale com: uv add pymupdf"
+        )
+
+    try:
+        doc = pymupdf.open(str(caminho))
+    except Exception as e:
+        raise ErroImportacao(f"Não foi possível abrir o PDF: {e}")
+
+    questoes: list[dict] = []
+    pagina_atual = 0
+
+    for pagina in doc:
+        pagina_atual += 1
+        texto = pagina.get_text("text")
+        if not texto.strip():
+            continue
+
+        # Divide o texto da página em blocos por questão
+        matches = list(_RE_QUESTAO.finditer(texto))
+        if not matches:
+            continue
+
+        for idx, match in enumerate(matches):
+            numero = int(match.group(1))
+            # O enunciado começa em start(2) — match.end() já o consumiu
+            inicio = match.start(2)
+
+            # Fim do bloco: início da próxima questão ou fim do texto
+            if idx + 1 < len(matches):
+                fim = matches[idx + 1].start()
+            else:
+                fim = len(texto)
+
+            bloco = texto[inicio:fim].strip()
+
+            # Separa enunciado das alternativas
+            alt_matches = list(_RE_ALTERNATIVA.finditer(bloco))
+            if alt_matches:
+                enunciado = bloco[: alt_matches[0].start()].strip()
+                alternativas: dict[str, str] = {}
+                for a_idx, a_match in enumerate(alt_matches):
+                    letra = a_match.group(1).upper()
+                    # Corta do início do texto até a próxima alternativa
+                    # (ou fim do bloco) — cobre alternativas multilinha
+                    if a_idx + 1 < len(alt_matches):
+                        fim_alt = alt_matches[a_idx + 1].start()
+                    else:
+                        fim_alt = len(bloco)
+                    texto_alt = bloco[a_match.start(2) : fim_alt].strip()
+                    alternativas[letra] = texto_alt
+            else:
+                enunciado = bloco
+                alternativas = None  # type: ignore[assignment]
+
+            if not enunciado:
+                continue
+
+            questao = {
+                "enunciado": enunciado,
+                "disciplina": disciplina,
+                "assunto": assunto,
+                "banca": banca,
+                "ano": ano,
+                "orgao": orgao,
+                "cargo": cargo,
+                "alternativas": alternativas,
+                "gabarito": None,  # PDF de enunciados não tem gabarito
+                "questao_numero": numero,
+                "pagina_fonte": pagina_atual,
+                "fonte_arquivo": str(caminho),
+            }
+            questoes.append(questao)
+
+    doc.close()
+
+    if not questoes:
+        raise ErroImportacao(
+            "Nenhuma questão identificada no PDF. Verifique se o arquivo "
+            "contém questões numeradas (ex.: '1. Enunciado...') com "
+            "alternativas 'A) ...' ou 'A. ...'."
+        )
+
+    return questoes
+
+
+def importar_questoes_pdf(
+    db: Session,
+    caminho: Path,
+    *,
+    disciplina: str = "Não especificada",
+    assunto: str = "Não especificado",
+    banca: str | None = None,
+    ano: int | None = None,
+    orgao: str | None = None,
+    cargo: str | None = None,
+) -> dict:
+    """Extrai questões de PDF e importa no banco (ADR-013, P0-1).
+
+    Fluxo: ``extrair_questoes_pdf`` → lista de dicts → grava direto
+    (sem passar por JSON em disco). Retorna mesmo contrato de
+    ``importar_questoes_json``.
+    """
+    questoes = extrair_questoes_pdf(
+        caminho,
+        disciplina=disciplina,
+        assunto=assunto,
+        banca=banca,
+        ano=ano,
+        orgao=orgao,
+        cargo=cargo,
+    )
+
+    origem_validada = validar_origem("importado")
+    importadas = 0
+    ignoradas = 0
+    erros: list[str] = []
+    ids_nesta_importacao: set[str] = set()
+
+    for i, item in enumerate(questoes):
+        try:
+            enunciado = item["enunciado"]
+            disciplina_q = item["disciplina"]
+            assunto_q = item["assunto"]
+            banca_q = item.get("banca") or "Não especificada"
+            ano_q = item.get("ano") or 0
+            orgao_q = item.get("orgao") or "Não especificado"
+            cargo_q = item.get("cargo") or "Não especificado"
+            alternativas = item.get("alternativas")
+            gabarito = item.get("gabarito")  # sempre None para PDF
+            questao_numero = item.get("questao_numero")
+            pagina_fonte = item.get("pagina_fonte")
+            fonte_arquivo = item.get("fonte_arquivo")
+
+            # Dedup por constraint uq_questao_prova (sem id_externo no PDF)
+            existente = db.execute(
+                select(Question).where(
+                    Question.banca == banca_q,
+                    Question.ano == ano_q,
+                    Question.orgao == orgao_q,
+                    Question.cargo == cargo_q,
+                    Question.disciplina == disciplina_q,
+                    Question.assunto == assunto_q,
+                    Question.enunciado == enunciado,
+                )
+            ).scalar_one_or_none()
+
+            if existente:
+                ignoradas += 1
+                continue
+
+            q = Question(
+                banca=banca_q,
+                ano=ano_q,
+                orgao=orgao_q,
+                cargo=cargo_q,
+                disciplina=disciplina_q,
+                assunto=assunto_q,
+                enunciado=enunciado,
+                gabarito=gabarito,
+                anulada=False,
+                alternativas=alternativas,
+                texto_apoio=None,
+                origem=origem_validada,
+                fonte_arquivo=fonte_arquivo,
+                pagina_fonte=pagina_fonte,
+                questao_numero=questao_numero,
+                id_externo=None,
+            )
+            db.add(q)
+            importadas += 1
+
+        except Exception as e:
+            erros.append(f"Questão #{i}: {_texto_erro_questao(e)}")
+
+    if importadas > 0:
+        db.flush()
+
+    return {
+        "importadas": importadas,
+        "ignoradas_duplicadas": ignoradas,
+        "atualizadas": 0,
+        "erros": erros,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Template JSON de exemplo (ADR-013, P0-1)
+# ---------------------------------------------------------------------------
+
+TEMPLATE_QUESTOES_JSON = """{
+  "banca": "Cebraspe",
+  "ano": 2026,
+  "orgao": "IBGE",
+  "cargo": "Recenseador",
+  "questoes": [
+    {
+      "enunciado": "Assinale a alternativa correta de acordo com o texto.",
+      "disciplina": "Língua Portuguesa",
+      "assunto": "Compreensão de texto",
+      "alternativas": {
+        "A": "Primeira alternativa",
+        "B": "Segunda alternativa",
+        "C": "Terceira alternativa",
+        "D": "Quarta alternativa",
+        "E": "Quinta alternativa"
+      },
+      "gabarito": "A",
+      "id_externo": "exemplo-001"
+    },
+    {
+      "enunciado": "Qual é o resultado de 2 + 2?",
+      "disciplina": "Raciocínio Lógico-Matemático",
+      "assunto": "Aritmética",
+      "alternativas": {
+        "A": "3",
+        "B": "4",
+        "C": "5",
+        "D": "6",
+        "E": "7"
+      },
+      "gabarito": "B",
+      "id_externo": "exemplo-002"
+    }
+  ]
+}
+"""
+
+
+def obter_template_questoes() -> str:
+    """Retorna JSON de exemplo para download/edição (ADR-013, P0-1)."""
+    return TEMPLATE_QUESTOES_JSON

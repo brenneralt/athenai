@@ -234,11 +234,17 @@ def test_cmd_result_traceback_vira_mensagem_amigavel(caplog):
         )
 
     corpo = resposta.body.decode() if isinstance(resposta.body, bytes) else resposta.body
-    assert "Traceback" not in corpo
-    assert "erro inesperado" in corpo
-    assert "falhou" in corpo
-    assert "exit" not in corpo  # sem jargão de desenvolvedor (validação 13/12)
-    # o detalhe técnico ficou no log
+    principal, _, detalhes = corpo.partition("<details")
+    # mensagem principal: amigável, sem jargão de desenvolvedor
+    assert "Traceback" not in principal
+    assert "erro inesperado" in principal
+    assert "falhou" in principal
+    assert "exit" not in principal  # sem jargão (validação 13/12)
+    # P0-2 (ADR-013): detalhe técnico acessível em "ver detalhes"
+    assert detalhes  # o <details> existe na falha
+    assert "ver detalhes" in detalhes
+    assert "Traceback" in detalhes
+    # o detalhe técnico também ficou no log
     assert any("UnicodeDecodeError" in r.getMessage() for r in caplog.records)
 
 

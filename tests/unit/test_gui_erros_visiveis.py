@@ -108,13 +108,52 @@ def test_app_js_nao_mantem_estado_de_digitando_apos_falha():
     assert 'classList.remove("ativo")' in bloco
 
 
+# ===== 2b. Rascunho de formulário (ADR-013 P0-2, A3-RECUPERACAO-01) =====
+
+
+def test_app_js_preserva_rascunho():
+    """O app.js grava/restaura `data-rascunho` em localStorage e só apaga
+    após envio bem-sucedido (erro do servidor mantém o texto)."""
+    js = _arquivo_static("app.js")
+    assert "data-rascunho" in js
+    assert "localStorage.setItem" in js
+    assert "localStorage.getItem" in js
+    # apaga só quando o envio volta sem erro
+    assert "resolverRascunhoPendente" in js
+    assert "houveErro" in js
+
+
+def test_editais_identificacao_tem_rascunho():
+    """O campo 'identificação' do edital é restaurado após recarregar."""
+    html = _arquivo_template("editais.html")
+    tag = re.search(r"<input[^>]*id=\"identificacao\"[^>]*>", html, re.S)
+    assert tag, "input#identificacao não encontrado"
+    assert "data-rascunho" in tag.group(0)
+
+
+# ===== 2c. Números impossíveis bloqueados no cliente (A3-CONHECIMENTO-03) =====
+
+
+def test_conhecimento_topk_tem_min_max():
+    """Os campos Top-K exigem 1–100 no próprio input (o navegador avisa
+    antes de enviar; no servidor, `_inteiro_valido` devolve mensagem de uso)."""
+    html = _arquivo_template("conhecimento.html")
+    for campo in ('id="c-topk-busca"', 'id="c-topk-pergunta"'):
+        tag = re.search(rf"<input[^>]*{re.escape(campo)}[^>]*>", html, re.S)
+        assert tag, f"input {campo} não encontrado"
+        assert 'min="1"' in tag.group(0), f"{campo} sem min=1"
+        assert 'max="100"' in tag.group(0), f"{campo} sem max=100"
+
+
 # ===== 3. required nos campos obrigatórios =====
 
 
 def test_questoes_importar_arquivo_e_obrigatorio():
     html = _arquivo_template("questoes.html")
-    linha = next(l for l in html.splitlines() if 'id="q-arquivo"' in l)
-    assert "required" in linha
+    # O input pode ocupar várias linhas — busca a tag inteira do q-arquivo
+    tag = re.search(r"<input[^>]*id=\"q-arquivo\"[^>]*>", html, re.S)
+    assert tag, "input#q-arquivo não encontrado"
+    assert "required" in tag.group(0)
 
 
 def test_conhecimento_campos_obrigatorios_e_ids_opcionais():

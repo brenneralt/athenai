@@ -39,6 +39,47 @@
     </div>
 </div>
 
+{% if tour %}
+{# Tour "comece aqui" (ADR-013 P0-3): some sozinho quando todos os
+   passos cumprem e quando o usuário já estudou; botão "fechar" guarda
+   a decisão em localStorage (app.js). #}
+<section class="panel revelar" id="tourComeceAqui" aria-labelledby="tour-titulo" style="margin-bottom:var(--s-4)">
+    <div class="page-head" style="margin-bottom:var(--s-3)">
+        <div>
+            <h2 class="panel-titulo" id="tour-titulo"><i class="bi bi-signpost-split"></i> Comece aqui</h2>
+            <p class="subtitulo" style="margin:0">
+                Três passos até a primeira sessão de estudo — {{ tour.concluidos }} de 3 concluído(s).
+            </p>
+        </div>
+        <button type="button" class="btn btn-secundaria btn-sm" id="tourFechar"
+                aria-label="Ocultar o guia Comece aqui">
+            <i class="bi bi-x-lg"></i> Ocultar
+        </button>
+    </div>
+    <ol class="tour-passos" style="list-style:none;padding:0;margin:0;display:grid;gap:var(--s-3)">
+        {% for p in tour.passos %}
+        <li class="tour-passo{% if p.concluido %} is-concluido{% endif %}"
+            style="display:flex;gap:var(--s-3);align-items:flex-start;
+                   padding:var(--s-3);border:1px solid var(--c-linha, #2a3a52);
+                   border-radius:var(--r-md)">
+            <span class="chip {% if p.concluido %}chip-ok{% else %}chip-acc{% endif %}"
+                  style="flex-shrink:0" aria-hidden="true">
+                <i class="bi {{ 'bi-check-lg' if p.concluido else 'bi-3-circle' }}"></i>
+                {{ loop.index }}
+            </span>
+            <div style="flex:1">
+                <strong>{{ p.titulo }}</strong>
+                <p class="panel-sub" style="margin:0.25rem 0 0.75rem">{{ p.detalhe }}</p>
+                <a class="btn btn-primary btn-sm" href="{{ p.href }}">
+                    {{ p.acao }} <i class="bi bi-arrow-right"></i>
+                </a>
+            </div>
+        </li>
+        {% endfor %}
+    </ol>
+</section>
+{% endif %}
+
 {% if r.erros %}
 <div class="panel revelar" style="border-color:#f0dcb8;background:var(--c-warn-soft)">
     <h2 class="panel-titulo"><i class="bi bi-exclamation-triangle"></i> Alguns dados não puderam ser lidos</h2>

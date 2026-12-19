@@ -9,6 +9,7 @@ Sem subprocesso real e sem rede: o CLI é substituído.
 import importlib
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -52,6 +53,12 @@ def gui(tmp_path, monkeypatch):
     importlib.reload(m)
 
 
+def _arquivo_template(nome: str) -> str:
+    from athenai.gui import main as m
+
+    return (Path(m.__file__).parent / "templates" / nome).read_text(encoding="utf-8")
+
+
 def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None, mostrar=None,
                         desempenho="", importar="", revisao="", grafo="", professor="",
                         deletar="", exit_code=0, stderr=""):
@@ -72,6 +79,8 @@ def _falso_cli_questoes(monkeypatch, m, *, questoes=None, tentativas=None, mostr
             corpo = desempenho
         elif args[:2] == ["questoes", "importar"]:
             corpo = importar
+        elif args[:2] == ["questoes", "importar-pdf"]:
+            corpo = importar  # mesmo retorno para JSON e PDF
         elif args[:2] == ["questoes", "revisao"]:
             corpo = revisao
         elif args[:2] == ["questoes", "grafo"]:
@@ -461,7 +470,7 @@ def test_questoes_importar_sem_arquivo_retorna_422(gui, monkeypatch):
 
 
 def test_questoes_importar_com_arquivo_chama_cli(gui, monkeypatch):
-    """Com arquivo válido, o CLI recebe o comando correto."""
+    """Com arquivo válido, o CLI recebe o comando correto (upload, P0-1)."""
     m, cliente, _ = gui
     chamadas = _falso_cli_questoes(
         monkeypatch, m,
@@ -472,12 +481,13 @@ def test_questoes_importar_com_arquivo_chama_cli(gui, monkeypatch):
 
     resposta = cliente.post(
         "/questoes/importar",
-        data={"arquivo": "/tmp/questoes.json", "banca": "FGV", "ano": "2023", "orgao": "TCU", "cargo": "Analista"},
+        files={"arquivo": ("questoes.json", b'{"questoes": []}', "application/json")},
+        data={"banca": "FGV", "ano": "2023", "orgao": "TCU", "cargo": "Analista"},
     )
 
     assert resposta.status_code == 200
     chamada = [c for c in chamadas if c[:2] == ["questoes", "importar"]][0]
-    assert chamada[:3] == ["questoes", "importar", "/tmp/questoes.json"]
+    assert chamada[:2] == ["questoes", "importar"]
     assert "--banca-default" in chamada
     assert "FGV" in chamada
     assert "--ano-default" in chamada
@@ -486,17 +496,56 @@ def test_questoes_importar_com_arquivo_chama_cli(gui, monkeypatch):
 
 
 def test_questoes_importar_cli_falha_mostra_erro(gui, monkeypatch):
-    """Erro do CLI ao importar aparece na resposta."""
+    """Erro do CLI ao importar aparece na resposta (upload, P0-1)."""
     m, cliente, _ = gui
     _falso_cli_questoes(monkeypatch, m, exit_code=1, stderr="Arquivo não encontrado")
 
     resposta = cliente.post(
         "/questoes/importar",
-        data={"arquivo": "/tmp/inexistente.json"},
+        files={"arquivo": ("inexistente.json", b"{}", "application/json")},
     )
 
     assert resposta.status_code == 200
     assert "Arquivo não encontrado" in resposta.text
+
+
+def test_questoes_importar_pdf_chama_cli_pdf(gui, monkeypatch):
+    """Upload de .pdf despacha para o subcomando importar-pdf (P0-1)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_questoes(
+        monkeypatch, m,
+        exit_code=0,
+        stderr="",
+        importar='{"importadas": 3, "ignoradas_duplicadas": 0}',
+    )
+
+    resposta = cliente.post(
+        "/questoes/importar",
+        files={"arquivo": ("prova.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        data={"disciplina": "Português", "assunto": "Sintaxe"},
+    )
+
+    assert resposta.status_code == 200
+    chamada = [c for c in chamadas if c[:2] == ["questoes", "importar-pdf"]][0]
+    assert "--disciplina" in chamada
+    assert "Português" in chamada
+    assert "--assunto" in chamada
+
+
+def test_questoes_importar_formato_invalido_erro(gui, monkeypatch):
+    """Arquivo que não é .json nem .pdf devolve erro amigável (P0-1)."""
+    m, cliente, _ = gui
+    chamadas: list = []
+    monkeypatch.setattr(m, "run_cli", lambda args: chamadas.append(list(args)) or {"exit_code": 0, "stdout": "", "stderr": "", "success": True})
+
+    resposta = cliente.post(
+        "/questoes/importar",
+        files={"arquivo": ("foto.png", b"\x89PNG", "image/png")},
+    )
+
+    assert resposta.status_code == 200
+    assert "Formato não suportado" in resposta.text
+    assert chamadas == []  # CLI não foi chamado
 
 
 # ===== POST /questoes/revisao =====
@@ -690,24 +739,8 @@ def test_questoes_deletar_sem_id_retorna_422(gui, monkeypatch):
 
 
 def test_questoes_deletar_com_id_chama_cli(gui, monkeypatch):
-    """Com questao_id válido, o CLI recebe o comando correto."""
-    m, cliente, _ = gui
-    chamadas = _falso_cli_questoes(
-        monkeypatch, m,
-        deletar='{"status": "ok", "mensagem": "Questão 7 removida com sucesso."}',
-    )
-
-    resposta = cliente.post("/questoes/deletar", data={"questao_id": "7", "forcar": "true"})
-
-    assert resposta.status_code == 200
-    chamada = [c for c in chamadas if c[:2] == ["questoes", "deletar"]][0]
-    assert chamada[:3] == ["questoes", "deletar", "7"]
-    assert "--forcar" in chamada
-    assert "removida com sucesso" in resposta.text
-
-
-def test_questoes_deletar_sem_forcar_chama_cli_sem_forcar(gui, monkeypatch):
-    """Sem --forcar, o CLI é chamado sem a flag (modo interativo)."""
+    """Com questao_id válido, o CLI recebe o comando com --forcar
+    (a confirmação real acontece no navegador via hx-confirm, P0-2)."""
     m, cliente, _ = gui
     chamadas = _falso_cli_questoes(
         monkeypatch, m,
@@ -718,7 +751,21 @@ def test_questoes_deletar_sem_forcar_chama_cli_sem_forcar(gui, monkeypatch):
 
     assert resposta.status_code == 200
     chamada = [c for c in chamadas if c[:2] == ["questoes", "deletar"]][0]
-    assert "--forcar" not in chamada
+    assert chamada[:3] == ["questoes", "deletar", "7"]
+    assert "--forcar" in chamada
+    assert "removida com sucesso" in resposta.text
+
+
+def test_questoes_deletar_template_sem_confirmacao_perigosa():
+    """P0-2: sem checkbox 'Confirmar (não perguntar)'; com hx-confirm real
+    e botão desabilitado até escolher a questão."""
+    html = _arquivo_template("questoes.html")
+    assert "não perguntar" not in html
+    assert 'id="del-forcar"' not in html
+    assert "hx-confirm" in html
+    tag = re.search(r"<button[^>]*id=\"del-botao\"[^>]*>", html, re.S)
+    assert tag, "botão #del-botao não encontrado"
+    assert "disabled" in tag.group(0)
 
 
 def test_questoes_deletar_cli_falha_mostra_erro(gui, monkeypatch):
