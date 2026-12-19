@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -158,21 +159,51 @@ class TestCorrigirComFeedback:
         assert "Incorreto" in resposta.mensagem or "❌" in resposta.mensagem
         assert question_teste.gabarito in resposta.mensagem
     
-    def test_inclui_fontes(
+    def test_sem_acervo_nao_inventa_fonte(
         self,
         contexto_teste: ProfessorContext,
         question_teste: Question,
     ):
-        """Verifica que fontes são incluídas sempre."""
+        """Regressão (GEMINI 4.7): sem fonte recuperada, NUNCA simular
+        documento do Knowledge Engine — lista vazia + nota honesta."""
         resposta = corrigir_com_feedback(
             contexto_teste,
             question_teste,
             resposta_usuario="A",
         )
-        
+
         assert isinstance(resposta.fontes, list)
-        assert len(resposta.fontes) >= 1  # pelo menos uma fonte (banco de questões se não houver Knowledge)
-        assert "documento" in resposta.fontes[0]
+        assert resposta.fontes == []
+        # nota honesta com motivo + ação, no padrão de gerar_aula_estruturada
+        assert "Sem fonte direta no Knowledge Engine" in resposta.mensagem
+        assert "nenhuma fonte foi consultada" in resposta.mensagem
+
+    def test_com_busca_injeta_fontes_reais(
+        self,
+        contexto_teste: ProfessorContext,
+        question_teste: Question,
+    ):
+        """Com `buscar_fn` devolvendo chunk, as fontes vêm do acervo real."""
+        def buscar_fn(edital, disciplina, assunto, limite):
+            return [
+                SimpleNamespace(
+                    documento="edital.pdf",
+                    pagina=3,
+                    trecho="trecho recuperado do acervo",
+                )
+            ][:limite]
+
+        resposta = corrigir_com_feedback(
+            contexto_teste,
+            question_teste,
+            resposta_usuario="A",
+            buscar_fn=buscar_fn,
+        )
+
+        assert len(resposta.fontes) >= 1
+        assert resposta.fontes[0]["documento"] == "edital.pdf"
+        assert resposta.fontes[0]["pagina"] == 3
+        assert "Sem fonte direta" not in resposta.mensagem
 
 
 class TestEstimarDominioHabilidade:

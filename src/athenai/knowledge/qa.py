@@ -218,18 +218,17 @@ def ask_question_with_context(
 
     context, citations = build_context(context_chunks)
 
+    # API antiga (LLMMessage/gateway.chat) não existe mais: o gateway atual
+    # expõe gerar(tarefa, prompt, sistema=...), igual a ask_question.
+    # `model` e `temperature` ficam na assinatura por compatibilidade (não
+    # são usados — igual a ask_question).
     gateway = ModelGateway(provedores=criar_provedores_padrao())
-    messages = [
-        LLMMessage(role="system", content=SYSTEM_PROMPT_QA.format(context=context)),
-        LLMMessage(role="user", content=question),
-    ]
 
     try:
-        response = gateway.chat(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            max_tokens=1024,
+        response = gateway.gerar(
+            tarefa="qa",
+            prompt=question,
+            sistema=SYSTEM_PROMPT_QA.format(context=context),
         )
 
         ref_id = str(uuid.uuid4())[:8]
@@ -245,15 +244,15 @@ def ask_question_with_context(
 
         return QAResponse(
             question=question,
-            answer=response.content,
+            answer=response.texto,
             citations=citations,
             reference_id=ref_id,
             has_sources=True,
-            model_used=response.model,
-            tokens_used=response.usage.total_tokens if response.usage else 0,
+            model_used=response.modelo,
+            tokens_used=(response.tokens_entrada or 0) + (response.tokens_saida or 0),
         )
 
-    except Exception as e:
+    except Exception:
         fallback_answer = "Erro ao consultar o modelo. Trechos disponíveis:\n\n"
         for i, cite in enumerate(citations):
             fallback_answer += f"[{i+1}] {cite.document_filename} (Pág. {cite.page_start}-{cite.page_end}): {cite.text_excerpt[:200]}...\n\n"

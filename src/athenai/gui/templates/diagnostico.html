@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% set pagina = 'diagnostico' %}
+{% block title %}Diagnóstico de Entrada - AthenAI{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Diagnóstico de Entrada</h1>
+        <p class="subtitulo">
+            Avaliação curta e voluntária por disciplina dos editais-alvo.
+            Identifica lacunas antes de montar o plano de estudos.
+        </p>
+    </div>
+</div>
+
+<div class="panel mb-4 revelar">
+    <h2 class="panel-titulo"><i class="bi bi-list-ul"></i> Sessões de diagnóstico</h2>
+    <div class="output-area monospace p-3" id="diagnostico-lista">
+        {% if sessoes.raw %}<pre>{{ sessoes.raw }}</pre>
+        {% else %}<em class="text-muted">Nenhuma sessão de diagnóstico encontrada</em>{% endif %}
+    </div>
+</div>
+
+<div class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-plus-circle"></i> Nova sessão de diagnóstico</h2>
+    <form hx-post="/diagnostico/iniciar" hx-target="#acao-result" hx-swap="outerHTML">
+        <div class="row mb-3">
+            <div class="col-md-6">
+                <label class="form-label">Edital-alvo <span class="text-danger">*</span></label>
+                <select class="form-select" name="edital_chave" required>
+                    <option value="">Selecione...</option>
+                    <option value="ibge-03-2026">IBGE Recenseador 2026</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Questões por disciplina</label>
+                <input type="number" class="form-control" name="qtd" value="5" min="1" max="20">
+            </div>
+        </div>
+        <div class="mb-3">
+            <label class="form-label">Disciplinas (opcional - se vazio, usa todas do edital)</label>
+            <select class="form-select" name="disciplinas" multiple id="diagnostico-disciplinas">
+                <option value="Língua Portuguesa">Língua Portuguesa</option>
+                <option value="Matemática">Matemática</option>
+                <option value="Informática">Informática</option>
+                <option value="Direito Constitucional">Direito Constitucional</option>
+                <option value="Direito Administrativo">Direito Administrativo</option>
+                <option value="Raciocínio Lógico">Raciocínio Lógico</option>
+            </select>
+            <div class="form-text">Segure Ctrl/Cmd para selecionar múltiplas. Se vazio, usa todas do edital.</div>
+        </div>
+        <button type="submit" class="btn btn-primary">
+            <i class="bi bi-play-fill"></i> Iniciar diagnóstico
+        </button>
+    </form>
+    <div id="acao-result" class="mt-3 output-area p-2 monospace"></div>
+</div>
+
+<div class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-123"></i> Navegação Questão-a-Questão</h2>
+    <div class="row mb-3">
+        <div class="col-md-4">
+            <label class="form-label">ID da sessão</label>
+            <input type="number" class="form-control" id="navegar-diagnostico-sessao" placeholder="Digite o ID da sessão">
+        </div>
+        <div class="col-md-4">
+            <label class="form-label">ID do item (1, 2, 3...)</label>
+            <input type="number" class="form-control" id="navegar-diagnostico-item" value="1" min="1">
+        </div>
+    </div>
+    <button class="btn btn-primary"
+            hx-get="/diagnostico/{{ navegar_sid or 0 }}/item/{{ navegar_item or 1 }}"
+            hx-include="#navegar-diagnostico-sessao,#navegar-diagnostico-item"
+            hx-target="#diagnostico-item-container"
+            hx-push-url="true"
+            hx-vals='js:{navegar_sid: document.getElementById("navegar-diagnostico-sessao").value, navegar_item: document.getElementById("navegar-diagnostico-item").value}'>
+        <i class="bi bi-play-fill"></i> Ver questão
+    </button>
+    <div id="diagnostico-item-container" class="mt-3"></div>
+</div>
+{% endblock %}

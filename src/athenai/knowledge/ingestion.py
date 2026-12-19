@@ -9,6 +9,7 @@ Funcionalidades:
 """
 
 import hashlib
+import logging
 import os
 import re
 from datetime import datetime
@@ -22,11 +23,18 @@ from sqlalchemy.orm import Session
 from athenai.core.config import Settings
 from athenai.knowledge.models import Document, DocumentChunk, DocumentStatus, DocumentType
 
+logger = logging.getLogger(__name__)
 
 # Configurações de chunking
 DEFAULT_CHUNK_SIZE = 1000      # caracteres por chunk
 DEFAULT_CHUNK_OVERLAP = 200    # sobreposição entre chunks
 MIN_CHUNK_SIZE = 100           # tamanho mínimo de chunk
+
+# Página com menos caracteres que isto e com imagem é candidata a OCR
+# (mesmo limiar de "escaneado" do importador de editais — determinístico).
+LIMIAR_OCR_CHARS = 100
+# Resolução do Tesseract: 200 dpi = boa precisão em texto de impresso.
+OCR_DPI = 200
 
 
 def detect_document_type(filepath: str) -> DocumentType:
@@ -78,6 +86,60 @@ def extract_text_from_pdf(filepath: str) -> tuple[str, int]:
     return full_text, total_pages
 
 
+def ocr_paginas_pdf(filepath: str) -> Optional[list[str]]:
+    """OCR local página a página (Tesseract via PyMuPDF) — nunca serviço externo.
+
+    Só é chamado quando o PDF não tem texto extraível (escaneado). Páginas
+    que já têm texto ou não têm imagem são devolvidas como estão; páginas em
+    branco não gastam Tesseract.
+
+    Devolve a lista de textos por página, ou `None` quando o OCR não está
+    disponível (Tesseract ausente/falhou) — o motivo vai para os logs e o
+    chamador trata como estado, nunca como exceção.
+    """
+    try:
+        doc = fitz.open(filepath)
+    except Exception as erro:  # noqa: BLE001 - arquivo ruim: sem OCR
+        logger.warning("OCR não pôde abrir %s: %s", filepath, erro)
+        return None
+    try:
+        if doc.page_count == 0:
+            return None
+        textos: list[str] = []
+        ocr_necessario = False   # alguma página precisou de OCR
+        ocr_ok = False           # ao menos uma página passou no OCR
+        ocr_falhou = False       # falhou uma vez → não tenta de novo (evita ruído)
+        for indice in range(doc.page_count):
+            page = doc[indice]
+            bruto = page.get_text("text") or ""
+            if len(bruto.strip()) >= LIMIAR_OCR_CHARS or not page.get_images():
+                # já tem texto suficiente, ou não há imagem de onde OCR-izar
+                textos.append(bruto)
+                continue
+            ocr_necessario = True
+            if ocr_falhou:
+                textos.append(bruto)
+                continue
+            try:
+                textpage = page.get_textpage_ocr(dpi=OCR_DPI, full=True)
+                textos.append(page.get_text("text", textpage=textpage) or "")
+                ocr_ok = True
+            except Exception as erro:  # noqa: BLE001 - Tesseract ausente/falhou
+                logger.warning(
+                    "OCR indisponível em %s (página %s): %s — motivo nos logs",
+                    filepath, indice + 1, erro,
+                )
+                ocr_falhou = True
+                textos.append(bruto)
+        # `None` só quando o OCR era necessário e nada saiu: o chamador avisa
+        # que o documento fica sem texto (falha honesta, nunca texto inventado).
+        if ocr_necessario and not ocr_ok:
+            return None
+        return textos
+    finally:
+        doc.close()
+
+
 def extract_text_from_txt(filepath: str) -> tuple[str, int]:
     """Extrai texto de arquivo TXT/MD/HTML."""
     with open(filepath, "r", encoding="utf-8", errors="replace") as f:
@@ -87,9 +149,23 @@ def extract_text_from_txt(filepath: str) -> tuple[str, int]:
 
 
 def extract_text(filepath: str, doc_type: DocumentType) -> tuple[str, int]:
-    """Extrai texto baseado no tipo de documento."""
+    """Extrai texto baseado no tipo de documento. Fallback OCR local para PDF escaneado."""
     if doc_type == DocumentType.PDF:
-        return extract_text_from_pdf(filepath)
+        full_text, total_pages = extract_text_from_pdf(filepath)
+        # PDF escaneado (sem camada de texto): OCR local via Tesseract/PyMuPDF.
+        # Nunca serviço externo; se indisponível, devolve o texto (vazio) e o
+        # motivo fica nos logs — o documento é marcado como falha honesta.
+        if len(full_text.strip()) < LIMIAR_OCR_CHARS:
+            logger.info("PDF sem texto extraível — tentando OCR local: %s", filepath)
+            paginas_ocr = ocr_paginas_pdf(filepath)
+            if paginas_ocr:
+                full_text = "\n\n---PAGE_BREAK---\n\n".join(paginas_ocr)
+            else:
+                logger.warning(
+                    "OCR indisponível para %s — documento sem texto extraível (etapa: ocr)",
+                    filepath,
+                )
+        return full_text, total_pages
     else:
         return extract_text_from_txt(filepath)
 

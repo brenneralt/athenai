@@ -48,6 +48,87 @@ def _criar_questao(db, *, disciplina, assunto, gabarito="A", banca="FGV"):
     return q
 
 
+def _criar_topico(db, *, disciplina, texto, edital="ibge-03-2026"):
+    """Cadeia NoticeVersion → Position → Discipline → Topic (reaproveita se já houver)."""
+    from sqlalchemy import select
+
+    from athenai.contests.models import (
+        Discipline,
+        NoticeVersion,
+        Position,
+        Topic,
+    )
+
+    nv = db.scalar(select(NoticeVersion).where(NoticeVersion.chave == edital))
+    if nv is None:
+        nv = NoticeVersion(
+            chave=edital,
+            arquivo="edital.pdf",
+            hash_sha256="a" * 64,
+            versao=1,
+            extracao={},
+            extracao_estado="conferido",
+            texto_por_pagina=[],
+        )
+        db.add(nv)
+        db.flush()
+    pos = db.scalar(
+        select(Position).where(Position.notice_version_id == nv.id)
+    )
+    if pos is None:
+        pos = Position(
+            notice_version_id=nv.id,
+            nome="Recenseador",
+            origem="declarado",
+            estado_revisao="conferido",
+        )
+        db.add(pos)
+        db.flush()
+    disc = db.scalar(
+        select(Discipline).where(
+            Discipline.position_id == pos.id, Discipline.nome == disciplina
+        )
+    )
+    if disc is None:
+        disc = Discipline(position_id=pos.id, nome=disciplina)
+        db.add(disc)
+        db.flush()
+    topico = db.scalar(
+        select(Topic).where(Topic.discipline_id == disc.id, Topic.texto == texto)
+    )
+    if topico is None:
+        topico = Topic(discipline_id=disc.id, texto=texto)
+        db.add(topico)
+        db.flush()
+    return topico
+
+
+def _ligar_pre_requisito(
+    db,
+    topico,
+    base,
+    *,
+    confianca=0.9,
+    estado="confirmado",
+    origem="edital",
+    evidencia="edital, conteúdo programático, seção 3.2",
+):
+    """Registra pré-requisito ESTRUTURADO: `topico` exige `base` antes."""
+    from athenai.contests.models import TopicPreRequisito
+
+    db.add(
+        TopicPreRequisito(
+            topico_id=topico.id,
+            pre_requisito_id=base.id,
+            confianca=confianca,
+            estado=estado,
+            origem=origem,
+            evidencia=evidencia,
+        )
+    )
+    db.flush()
+
+
 class TestKnowledgeGraphEstrutura:
     """Testes das estruturas básicas do grafo em memória."""
 
@@ -242,17 +323,86 @@ class TestConstruirGrafo:
         assert erros[0].atributos["causa"] == "desconhecimento"
         assert erros[0].atributos["ocorrencias"] == 1
 
-    def test_pre_requisito_inferido(self, db_session):
-        # Dois assuntos na mesma disciplina → aresta tem_pre_requisito
+    def test_sem_pre_requisito_quando_nao_ha_evidencia(self, db_session):
+        """Sem registro em `topic_pre_requisito`, NÃO existe aresta.
+
+        Regressão do Lote A: a heurística anterior ligava assuntos por ordem
+        alfabética (confiança 0.4). Ordernar nomes não é evidência de
+        dependência — agora a aresta só nasce de registro estruturado.
+        """
         _criar_questao(db_session, disciplina="Português", assunto="Acentuação")
         _criar_questao(db_session, disciplina="Português", assunto="Concordância")
         db_session.commit()
 
         grafo = construir_grafo(db_session)
         pre = [a for a in grafo.arestas if a.tipo == "tem_pre_requisito"]
+        assert pre == []
+
+    def test_pre_requisito_estruturado_carrega_metadados(self, db_session):
+        """Aresta vem de `topic_pre_requisito` com confiança/estado/origem reais."""
+        base = _criar_topico(db_session, disciplina="Português", texto="Acentuação")
+        topico = _criar_topico(db_session, disciplina="Português", texto="Concordância")
+        _ligar_pre_requisito(
+            db_session,
+            topico,
+            base,
+            confianca=0.95,
+            estado="confirmado",
+            origem="edital",
+            evidencia="edital, conteúdo programático, item 4.1",
+        )
+        db_session.commit()
+
+        grafo = construir_grafo(db_session)
+        pre = [a for a in grafo.arestas if a.tipo == "tem_pre_requisito"]
         assert len(pre) == 1
-        assert pre[0].estado == "inferido"
+        # Concordância depende de Acentuação
+        assert pre[0].origem_id == "assunto:Português:Concordância"
+        assert pre[0].destino_id == "assunto:Português:Acentuação"
+        assert pre[0].confianca == 0.95
+        assert pre[0].estado == "confirmado"
         assert pre[0].origem == "edital"
+        assert "item 4.1" in pre[0].evidencia
+
+    def test_pre_requisito_registrado_pelo_usuario(self, db_session):
+        """Origem `usuario` e estado `hipotese` são preservados como registrados."""
+        base = _criar_topico(db_session, disciplina="Matemática", texto="Regra de três")
+        topico = _criar_topico(db_session, disciplina="Matemática", texto="Porcentagem")
+        _ligar_pre_requisito(
+            db_session,
+            topico,
+            base,
+            confianca=0.6,
+            estado="hipotese",
+            origem="usuario",
+            evidencia="anotação do usuário no cofre",
+        )
+        db_session.commit()
+
+        grafo = construir_grafo(db_session)
+        pre = [a for a in grafo.arestas if a.tipo == "tem_pre_requisito"]
+        assert len(pre) == 1
+        assert pre[0].estado == "hipotese"
+        assert pre[0].origem == "usuario"
+        assert pre[0].confianca == 0.6
+
+    def test_pre_requisito_filtro_por_disciplina(self, db_session):
+        """Filtro de disciplina não vaza pré-requisito de outra disciplina."""
+        _criar_topico(db_session, disciplina="Português", texto="Acentuação")
+        topico_pt = _criar_topico(db_session, disciplina="Português", texto="Crase")
+        base_pt = _criar_topico(db_session, disciplina="Português", texto="Acentuação")
+        _ligar_pre_requisito(db_session, topico_pt, base_pt)
+
+        _criar_topico(db_session, disciplina="Matemática", texto="Fração")
+        topico_mt = _criar_topico(db_session, disciplina="Matemática", texto="Decimal")
+        base_mt = _criar_topico(db_session, disciplina="Matemática", texto="Fração")
+        _ligar_pre_requisito(db_session, topico_mt, base_mt)
+        db_session.commit()
+
+        grafo = construir_grafo(db_session, disciplina="Português")
+        pre = [a for a in grafo.arestas if a.tipo == "tem_pre_requisito"]
+        assert len(pre) == 1
+        assert "Português" in pre[0].origem_id
 
     def test_similaridade_inferida_por_erro_compartilhado(self, db_session):
         # Dois assuntos, mesma causa de erro → similar_a
@@ -285,15 +435,17 @@ class TestConstruirGrafo:
         assert sim[0].origem == "inferido"
 
     def test_assuntos_relacionados(self, db_session):
-        _criar_questao(db_session, disciplina="Português", assunto="Acentuação")
-        _criar_questao(db_session, disciplina="Português", assunto="Concordância")
+        base = _criar_topico(db_session, disciplina="Português", texto="Acentuação")
+        topico = _criar_topico(db_session, disciplina="Português", texto="Concordância")
+        _ligar_pre_requisito(db_session, topico, base)
         db_session.commit()
 
         grafo = construir_grafo(db_session)
-        # A aresta tem_pre_requisito vai do assunto seguinte para o anterior
-        # (Concordância -> Acentuação); logo Concordância tem a aresta de saída.
+        # A aresta tem_pre_requisito vai do assunto que DEPENDO para o que
+        # é pré-requisito (Concordância -> Acentuação).
         rel = grafo.assuntos_relacionados("assunto:Português:Concordância")
         assert any(r["tipo"] == "tem_pre_requisito" for r in rel)
+        assert any(r["assunto"] == "Acentuação" for r in rel)
 
 
 class TestExportacaoObsidian:
@@ -310,12 +462,21 @@ class TestExportacaoObsidian:
         assert "Português" in md
 
     def test_exporta_confianca_em_arestas_inferidas(self, db_session):
-        _criar_questao(db_session, disciplina="Português", assunto="Acentuação")
-        _criar_questao(db_session, disciplina="Português", assunto="Concordância")
+        base = _criar_topico(db_session, disciplina="Português", texto="Acentuação")
+        topico = _criar_topico(db_session, disciplina="Português", texto="Concordância")
+        _ligar_pre_requisito(
+            db_session,
+            topico,
+            base,
+            confianca=0.45,
+            estado="inferido",
+            origem="analise_curricular",
+            evidencia="inferido da ordem das aulas do material",
+        )
         db_session.commit()
 
         grafo = construir_grafo(db_session)
         md = exportar_grafo_para_obsidian(grafo)
-        # Aresta inferida deve exibir estado e confiança
+        # Aresta não-confirmada exibe estado e confiança (não passa por certeza)
         assert "inferido" in md
         assert "conf" in md

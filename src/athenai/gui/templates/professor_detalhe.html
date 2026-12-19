@@ -14,6 +14,9 @@
 {% if not professor %}
 <div class="alert alert-warning">Professor não encontrado.</div>
 {% else %}
+{# Alvo do resultado de vincular/desvincular documento (o #listaProfessores
+   só existe na listagem — apontar para ele deixava o clique sem efeito). #}
+<div id="statusDocs" class="mb-3" aria-live="polite"></div>
 <div class="row mb-4">
     <div class="col-md-8">
         <div class="card">
@@ -90,7 +93,7 @@
                             <strong>{{ doc.filename }}</strong>
                             <br><small class="text-muted">ID: {{ doc.id }} • {{ doc.doc_type }} • {{ doc.total_chunks }} chunks</small>
                         </div>
-                        <button class="btn btn-sm btn-outline-danger" hx-delete="/professores/{{ professor.id }}/desvincular-doc/{{ doc.id }}" hx-target="#listaProfessores" hx-swap="innerHTML" hx-confirm="Desvincular este documento?" title="Desvincular">
+                        <button class="btn btn-sm btn-outline-danger" hx-delete="/professores/{{ professor.id }}/desvincular-doc/{{ doc.id }}" hx-target="#statusDocs" hx-swap="innerHTML" hx-confirm="Desvincular este documento?" title="Desvincular">
                             <i class="bi bi-link-45deg"></i>
                         </button>
                     </li>
@@ -115,7 +118,7 @@
                 {% set doc_ids = professor.documentos_vinculados | default([]) %}
                 {% set docs_disponiveis = documentos | selectattr('id', 'notin', doc_ids) | list %}
                 {% if docs_disponiveis %}
-                <form hx-post="/professores/{{ professor.id }}/vincular-doc" hx-target="#listaProfessores" hx-swap="innerHTML" class="row g-3">
+                <form hx-post="/professores/{{ professor.id }}/vincular-doc" hx-target="#statusDocs" hx-swap="innerHTML" class="row g-3">
                     <div class="col-md-8">
                         <label for="document_id" class="form-label">Documento</label>
                         <select class="form-select" id="document_id" name="document_id" required>

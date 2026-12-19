@@ -12,10 +12,12 @@ Comandos:
 """
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from athenai.core.database import get_session
@@ -35,6 +37,17 @@ from athenai.knowledge.models import (
 from athenai.knowledge.qa import ask_question
 from athenai.knowledge.search import search_chunks, count_search_results
 from athenai.knowledge.telegram_import import importar_telegram_json, imprimir_relatorio
+from athenai.knowledge.evaluation import (
+    evaluate_retrieval,
+    load_ground_truth,
+    save_ground_truth,
+    create_ground_truth_template,
+    print_evaluation_summary,
+    GroundTruthItem,
+    EvaluationResult,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def cmd_importar(args: argparse.Namespace) -> int:
@@ -46,6 +59,24 @@ def cmd_importar(args: argparse.Namespace) -> int:
 
     with get_session() as db:
         try:
+            # R3 — referência validada ANTES de qualquer INSERT: ID inexistente
+            # virava FK quebrada/registro órfão no banco (auditoria C1).
+            from athenai.contests.models import NoticeVersion, Opportunity
+
+            if args.oportunidade is not None and db.get(Opportunity, args.oportunidade) is None:
+                print(
+                    f"Erro: oportunidade {args.oportunidade} não existe — use "
+                    "`athenai oportunidade lista` para ver os IDs válidos.",
+                    file=sys.stderr,
+                )
+                return 1
+            if args.edital is not None and db.get(NoticeVersion, args.edital) is None:
+                print(
+                    f"Erro: edital {args.edital} não existe — use "
+                    "`athenai edital listar` para ver os IDs válidos.",
+                    file=sys.stderr,
+                )
+                return 1
             if path.is_file():
                 doc = ingest_file(
                     db,
@@ -66,7 +97,31 @@ def cmd_importar(args: argparse.Namespace) -> int:
                 for doc in docs:
                     status = "✓" if doc.status == DocumentStatus.READY else "✗"
                     print(f"  {status} {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
+        except UnicodeDecodeError:
+            # Arquivo binário/legível como texto: motivo claro, sem traceback
+            # e sem deixar transação pendente (R2, auditoria C1).
+            db.rollback()
+            print(
+                "Erro: não foi possível ler o arquivo como texto UTF-8 — "
+                "o conteúdo pode não ser o formato esperado (PDF/TXT/MD). "
+                "Verifique o arquivo e tente de novo.",
+                file=sys.stderr,
+            )
+            return 1
+        except IntegrityError:
+            db.rollback()
+            print(
+                "Erro: conflito de integridade ao gravar o documento "
+                "(duplicidade ou referência inválida). Nada foi mantido — "
+                "tente de novo.",
+                file=sys.stderr,
+            )
+            return 1
         except Exception as e:
+            # Detalhe técnico (traceback) vai para o log; a mensagem para o
+            # usuário é o motivo resumido (R2, auditoria C1).
+            db.rollback()
+            logger.exception("falha ao importar %s", path)
             print(f"Erro ao importar: {e}", file=sys.stderr)
             return 1
     return 0
@@ -541,6 +596,57 @@ def cmd_professor_desvincular_doc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_avaliar(args: argparse.Namespace) -> int:
+    """Avalia qualidade de recuperação do Knowledge Engine."""
+    import json
+    
+    gt_path = Path(args.ground_truth)
+    if not gt_path.exists():
+        print(f"Erro: arquivo de ground truth não encontrado: {gt_path}", file=sys.stderr)
+        return 1
+    
+    # Carrega ground truth
+    ground_truth = load_ground_truth(gt_path)
+    if not ground_truth:
+        print("Erro: ground truth vazio ou inválido.", file=sys.stderr)
+        return 1
+    
+    print(f"Carregado {len(ground_truth)} perguntas de ground truth.")
+    print(f"Executando avaliação com k={args.k}...")
+    
+    with get_session() as db:
+        result = evaluate_retrieval(
+            db,
+            ground_truth,
+            k=args.k,
+            opportunity_id=args.oportunidade,
+            notice_version_id=args.edital,
+            document_ids=args.documentos,
+        )
+    
+    # Imprime resumo
+    print_evaluation_summary(result)
+    
+    # Salva resultado se solicitado
+    if args.saida:
+        output_path = Path(args.saida)
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(result.to_json())
+        print(f"\n✓ Resultado salvo em: {output_path}")
+    
+    return 0
+
+
+def cmd_avaliar_template(args: argparse.Namespace) -> int:
+    """Cria template de ground truth para o usuário preencher."""
+    output_path = Path(args.saida)
+    create_ground_truth_template(output_path, args.perguntas)
+    print(f"✓ Template criado em: {output_path}")
+    print(f"  Perguntas: {len(args.perguntas)}")
+    print("  Edite o arquivo e preencha 'relevant_chunk_ids' com os IDs dos chunks relevantes.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="athenai conhecimento",
@@ -608,7 +714,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tg.add_argument(
         "--privados",
         action="store_true",
-        help="Incluir também grupos privados (padrão: só canais e supergrupos públicos)",
+        help="Incluir também grupos e canais privados (padrão: só canais e supergrupos públicos)",
     )
     p_tg.add_argument(
         "--termos",
@@ -682,6 +788,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_desvincular.add_argument("professor_id", type=int, help="ID do professor")
     p_desvincular.add_argument("document_id", type=int, help="ID do documento")
     p_desvincular.set_defaults(func=cmd_professor_desvincular_doc)
+
+    # ===== Avaliação de Recuperação =====
+
+    # avaliar
+    p_avaliar = sub.add_parser("avaliar", help="Avaliar qualidade de recuperação (retrieval evaluation)")
+    p_avaliar.add_argument("ground_truth", help="Arquivo JSON com ground truth (perguntas + chunk_ids relevantes)")
+    p_avaliar.add_argument("--k", type=int, default=10, help="Top-K para avaliação")
+    p_avaliar.add_argument("--oportunidade", type=int, help="Filtrar por oportunidade")
+    p_avaliar.add_argument("--edital", type=int, help="Filtrar por edital")
+    p_avaliar.add_argument("--documentos", type=int, nargs="+", help="IDs dos documentos para escopo")
+    p_avaliar.add_argument("--saida", help="Arquivo para salvar resultado JSON")
+    p_avaliar.set_defaults(func=cmd_avaliar)
+
+    # avaliar-template
+    p_template = sub.add_parser("avaliar-template", help="Criar template de ground truth a partir de perguntas")
+    p_template.add_argument("perguntas", nargs="+", help="Perguntas para criar template")
+    p_template.add_argument("--saida", required=True, help="Arquivo de saída JSON")
+    p_template.set_defaults(func=cmd_avaliar_template)
 
     return parser
 

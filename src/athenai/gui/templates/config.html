@@ -2,14 +2,16 @@
 {% set pagina = 'config' %}
 {% block title %}Configuração - AthenAI{% endblock %}
 {% set sis = r.sistema|default({}) %}
+{% set vault = vault|default({}, true) %}
 
 {% block content %}
 <div class="page-head revelar">
     <div>
         <h1 class="titulo">Configuração</h1>
         <p class="subtitulo">
-            Credenciais vivem no <code>.env</code> (fora do Git). Esta página apenas
-            <strong>testa</strong> — ela não persiste segredo nenhum.
+            Credenciais vivem no <code>.env</code> (fora do Git). Cole a chave e use
+            <strong>Salvar e testar</strong> — a página grava no <code>.env</code> e
+            valida com uma chamada real ao provedor.
         </p>
     </div>
 </div>
@@ -36,19 +38,56 @@
     </p>
 </div>
 
+<div class="panel mb-4 revelar">
+    <h2 class="panel-titulo"><i class="bi bi-journal-richtext"></i> Cofre Obsidian — estado salvo</h2>
+    {% if vault.erro %}
+    <div class="chip chip-warn"><i class="bi bi-exclamation-triangle"></i> {{ vault.erro }}</div>
+    {% else %}
+    <div class="grid" style="gap:var(--s-2);max-width:720px">
+        <div class="chip {% if vault.vault_path %}chip-ok{% else %}chip-warn{% endif %}">
+            <i class="bi bi-folder"></i> cofre:
+            {{ vault.vault_path if vault.vault_path else 'não configurado' }}
+        </div>
+        <div class="chip {% if vault.auto_sync %}chip-ok{% else %}chip-warn{% endif %}">
+            <i class="bi bi-arrow-repeat"></i> sincronização automática:
+            {{ 'ligada' if vault.auto_sync else 'desligada' }}
+        </div>
+        <div class="chip"><i class="bi bi-clock"></i> intervalo:
+            {{ vault.intervalo if vault.intervalo else '—' }}{% if vault.intervalo %} min{% endif %}
+        </div>
+        <div class="chip"><i class="bi bi-calendar-check"></i> última sincronização:
+            {{ vault.ultima_sync|default('nunca', true) }}
+        </div>
+    </div>
+    <p class="panel-sub" style="margin-top:var(--s-3)">
+        Configuração gravada no banco (<code>vault_config</code>). O caminho é só
+        validado aqui — <strong>testar nunca escreve no seu cofre</strong>; a
+        exportação de verdade é <code>athenai vault exportar --vault ...</code>.
+    </p>
+    {% endif %}
+</div>
+
 <div class="card mb-4">
     <div class="card-header">
         <h5 class="mb-0"><i class="bi bi-gear"></i> Integrações</h5>
     </div>
     <div class="card-body">
         <p class="text-muted">
-            Defina as credenciais no arquivo <code>.env</code> do projeto. Esta página apenas
-            <strong>testa</strong> as configurações; não as persiste.
+            Defina as credenciais no arquivo <code>.env</code> do projeto — ou cole a
+            chave abaixo e clique em <strong>Salvar Gemini no .env e testar</strong>:
+            a página grava no <code>.env</code> (fora do Git, preserva as outras
+            linhas) e valida com uma <strong>chamada real</strong> ao Gemini.
+            O caminho do cofre é salvo no <strong>banco</strong>
+            (<code>vault_config</code>) pelo botão
+            <strong>Salvar cofre no banco</strong>. O botão "Testar Configurações"
+            só testa: valida o caminho e exporta num cofre temporário — nunca
+            grava no seu cofre.
         </p>
         <div class="row g-3">
             <div class="col-md-6">
                 <label class="form-label"><i class="bi bi-folder"></i> Caminho do cofre Obsidian</label>
-                <input type="text" class="form-control" name="vault_path" id="cfg-vault" placeholder="/home/user/Vault">
+                <input type="text" class="form-control" name="vault_path" id="cfg-vault"
+                       value="{{ vault.vault_path|default('', true) }}" placeholder="/home/user/Vault">
             </div>
             <div class="col-md-6">
                 <label class="form-label"><i class="bi bi-telegram"></i> Telegram Bot Token</label>
@@ -62,10 +101,35 @@
                 <label class="form-label"><i class="bi bi-stars"></i> Gemini API Key</label>
                 <input type="text" class="form-control" name="gemini_key" id="cfg-gemini" placeholder="AIza...">
             </div>
+            <div class="col-md-6">
+                <label class="form-label"><i class="bi bi-clock-history"></i> Intervalo da sincronização (minutos)</label>
+                <input type="number" min="1" class="form-control" name="sync_interval_minutes" id="cfg-intervalo"
+                       value="{{ vault.intervalo|default(60, true) }}">
+            </div>
+            <div class="col-md-6 d-flex align-items-end">
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="auto_sync" id="cfg-auto-sync"
+                           {% if vault.auto_sync %}checked{% endif %}>
+                    <label class="form-check-label" for="cfg-auto-sync">
+                        <i class="bi bi-arrow-repeat"></i> Sincronização automática (fase A3)
+                    </label>
+                </div>
+            </div>
         </div>
         <button class="btn btn-primary mt-3" hx-post="/config/testar" hx-include="#cfg-vault,#cfg-telegram-token,#cfg-telegram-chat,#cfg-gemini" hx-target="#cfg-result">
             <i class="bi bi-check-circle"></i> Testar Configurações
         </button>
+        <button class="btn btn-success mt-3" hx-post="/config/salvar" hx-include="#cfg-vault,#cfg-auto-sync,#cfg-intervalo" hx-target="#cfg-result">
+            <i class="bi bi-save"></i> Salvar cofre no banco
+        </button>
+        <button class="btn btn-success mt-3" hx-post="/config/salvar" hx-include="#cfg-gemini" hx-target="#cfg-result">
+            <i class="bi bi-key"></i> Salvar Gemini no .env e testar
+        </button>
+        <p class="text-muted mt-2 mb-0" style="font-size:.85rem">
+            "Salvar cofre" grava no banco (não toca no <code>.env</code>). "Testar"
+            valida o caminho e roda a exportação num <strong>cofre temporário</strong>
+            apagado em seguida — nada é gravado no seu cofre.
+        </p>
     </div>
 </div>
 

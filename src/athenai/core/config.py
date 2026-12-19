@@ -49,6 +49,39 @@ def load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
+def salvar_env_var(path: Path, chave: str, valor: str) -> None:
+    """Grava/atualiza `CHAVE=valor` no `.env`, preservando as demais linhas.
+
+    Usado pela GUI para salvar segredo colado pelo usuário (09/12/2026):
+    - cria o arquivo se não existir; mantém comentários, ordem e outras chaves;
+    - atualiza no lugar a linha existente (nunca duplica a chave);
+    - permissões 0600 (segredo legível só pelo dono; `.env` fica fora do Git).
+    """
+    antigas: list[str] = []
+    if path.is_file():
+        antigas = path.read_text(encoding="utf-8").splitlines()
+
+    nova = f"{chave}={valor}"
+    saida: list[str] = []
+    gravou = False
+    for linha in antigas:
+        k, sep, _ = linha.partition("=")
+        if sep and k.strip() == chave:
+            if not gravou:
+                saida.append(nova)
+                gravou = True
+            # linhas duplicadas antigas da mesma chave são descartadas
+        else:
+            saida.append(linha)
+    if not gravou:
+        if saida and saida[-1].strip():
+            saida.append("")
+        saida.append(nova)
+
+    path.write_text("\n".join(saida) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Configuração efetiva da sessão (imutável; sempre relida do ambiente)."""

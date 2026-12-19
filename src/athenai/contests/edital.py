@@ -160,3 +160,95 @@ def buscar_edital(db: Session, chave: str, *, versao: int | None = None) -> Noti
     else:
         consulta = consulta.order_by(NoticeVersion.versao.desc())
     return db.scalars(consulta).first()
+
+
+def _tem_posicoes(db: Session, versao_id: int) -> bool:
+    """True quando a versão tem cargos (`Position`) materializados."""
+    from athenai.contests.models import Position
+
+    primeiro = db.scalars(
+        select(Position.id)
+        .where(Position.notice_version_id == versao_id)
+        .limit(1)
+    ).first()
+    return primeiro is not None
+
+
+def buscar_versao_util(
+    db: Session, chave: str, versao: int | None = None, *, exigir_posicoes: bool = False
+) -> NoticeVersion | None:
+    """Resolve a versão **utilizável** de um edital (não a mero mais recente).
+
+    Ordem de preferência (sempre em ordem decrescente de versão):
+
+    1. versão exata, quando `versao` é informado (respeita a escolha explícita);
+    2. `conferido` **com cargos materializados** — só quando
+       `exigir_posicoes=True`, o caso de plano, simulados e ciclo (uma versão
+       conferida sem `Position` não gera nada);
+    3. `conferido` sem cargos;
+    4. `extraido`;
+    5. a mais recente, com o estado honesto que ela tem (o chamador decide).
+
+    Nunca pula direto para uma versão `pendente` quando existe uma
+    `conferido`/`extraido` utilizável.
+    """
+    if versao is not None:
+        return db.scalars(
+            select(NoticeVersion).where(
+                NoticeVersion.chave == chave, NoticeVersion.versao == versao
+            )
+        ).first()
+
+    candidatas = list(
+        db.scalars(
+            select(NoticeVersion)
+            .where(NoticeVersion.chave == chave)
+            .order_by(NoticeVersion.versao.desc())
+        ).all()
+    )
+    if not candidatas:
+        return None
+
+    estados = ("conferido", "extraido")
+
+    # 1) Com cargos materializados — é o que plano, simulados e ciclo usam.
+    #    Sem este passo, a v18 (conferida, sem `Position`) seria escolhida e a
+    #    v11 (conferida, com os cargos) ficaria de fora.
+    if exigir_posicoes:
+        for estado in estados:
+            for nv in candidatas:
+                if nv.extracao_estado == estado and _tem_posicoes(db, nv.id):
+                    return nv
+
+    # 2) Em estado utilizável, mesmo sem cargos materializados
+    for estado in estados:
+        for nv in candidatas:
+            if nv.extracao_estado == estado:
+                return nv
+
+    # 3) Nada utilizável: a mais recente, com o estado honesto que ela tem —
+    #    quem chama decide (o mais comum é recusar com "deve estar conferido").
+    return candidatas[0]
+
+
+def melhor_versao_util(db: Session, *, exigir_posicoes: bool = True) -> NoticeVersion | None:
+    """Melhor versão de TODO o banco, sem informar a chave.
+
+    Usado pelo `resumo` (e pela página de Plano) como "edital conhecido":
+    prefere uma versão conferida **com cargos materializados** e nunca cai na
+    última importação — que pode ser um duplicado pendente (ex.: `ibge-2026`).
+    """
+    candidatas = list(
+        db.scalars(select(NoticeVersion).order_by(NoticeVersion.versao.desc())).all()
+    )
+    if not candidatas:
+        return None
+
+    if exigir_posicoes:
+        for nv in candidatas:
+            if nv.extracao_estado in ("conferido", "extraido") and _tem_posicoes(db, nv.id):
+                return nv
+    for nv in candidatas:
+        if nv.extracao_estado in ("conferido", "extraido"):
+            return nv
+    return candidatas[0]

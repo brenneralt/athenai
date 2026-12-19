@@ -16,6 +16,7 @@ from athenai.llm.gateway import (
 )
 from athenai.llm.provedores import (
     GeminiProvedor,
+    OpenRouterProvedor,
     Provedor,
     RespostaProvedor,
     criar_provedores_padrao,
@@ -35,6 +36,7 @@ __all__ = [
     "modelo_padrao",
     "rotas_padrao",
     "GeminiProvedor",
+    "OpenRouterProvedor",
     "Provedor",
     "RespostaProvedor",
     "criar_provedores_padrao",

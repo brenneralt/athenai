@@ -246,7 +246,11 @@ class TestChatComProfessorId:
         assert "Cite regras gramaticais" in sistema
 
     def test_professor_inexistente_usa_prompt_padrao(self, sessao, db_com_professores):
-        """Professor_id inexistente → prompt padrão (não falha)."""
+        """Professor_id inexistente → erro explícito sem busca global (lote 5).
+
+        Sem `professor_id` o prompt padrão continua valendo (teste abaixo);
+        com um ID informado e inválido, nada é consultado.
+        """
         provedor = ProvedorOk()
 
         with sessao() as db:
@@ -257,11 +261,9 @@ class TestChatComProfessorId:
                 professor_id=99999,
             )
 
-        # Com professor_id inexistente, busca é global e encontra documento
-        assert r.status == "ok"
-        sistema = provedor.sistemas[0]
-        # Prompt padrão deve estar presente
-        assert "Você é o Professor do AthenAI" in sistema
+        assert r.status == "sem_documentos"
+        assert r.detalhe == "professor_invalido"
+        assert provedor.sistemas == []  # nenhum LLM chamado
 
     def test_sem_professor_id_usa_prompt_padrao(self, sessao, db_com_professores):
         """Sem professor_id → comportamento antigo (prompt padrão)."""
@@ -401,7 +403,7 @@ class TestMultiProfessor:
         assert r.consultou_documentos is False
 
     def test_professor_inativo_nao_e_usado(self, sessao, db_com_professores):
-        """Professor inativo não deve ser usado (retorna prompt padrão)."""
+        """Professor inativo informado → erro explícito, nada consultado (lote 5)."""
         with sessao() as db:
             prof_inativo = Professor(
                 nome="Professor Inativo",
@@ -422,10 +424,9 @@ class TestMultiProfessor:
                 professor_id=prof_id,
             )
 
-        # Professor inativo → prompt padrão (busca global encontra documento)
-        assert r.status == "ok"
-        sistema = provedor.sistemas[0]
-        assert "Você é o Professor do AthenAI" in sistema
+        assert r.status == "sem_documentos"
+        assert r.detalhe == "professor_invalido"
+        assert provedor.sistemas == []  # nenhum LLM chamado
 
 
 class TestHistoricoParticionado:

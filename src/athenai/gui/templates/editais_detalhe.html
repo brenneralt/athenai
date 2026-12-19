@@ -43,6 +43,8 @@
             <span class="chip chip-ok"><i class="bi bi-check2-circle"></i> extração conferida</span>
             {% elif d.extracao_estado == 'extraido' %}
             <span class="chip chip-acc"><i class="bi bi-eye"></i> extraído · revisão pendente</span>
+            {% elif d.extracao_estado == 'falhou' %}
+            <span class="chip chip-danger"><i class="bi bi-exclamation-triangle"></i> extração falhou — tentar de novo</span>
             {% else %}
             <span class="chip chip-warn"><i class="bi bi-hourglass-split"></i> extração pendente</span>
             {% endif %}
@@ -64,6 +66,9 @@
         <p class="panel-sub" style="margin-bottom:var(--s-3)">
             {% if d.extracao_estado == 'pendente' %}
             Sem extração revisada este edital não alimenta elegibilidade, trilhas nem comparações.
+            {% elif d.extracao_estado == 'falhou' %}
+            A última tentativa de extração falhou (motivo na mensagem da ação e na auditoria).
+            O edital continua importado e indexado: tente de novo abaixo — repetir não duplica nada.
             {% elif d.extracao_estado == 'extraido' %}
             Os campos críticos ainda não foram revisados: nada disso alimenta elegibilidade,
             trilhas nem comparações até a conferência humana.
@@ -74,10 +79,15 @@
 
         <div id="detalhe-status"></div>
 
-        {% if d.extracao_estado == 'pendente' and not d.escaneado %}
+        {% if d.extracao_estado in ('pendente', 'falhou') and not d.escaneado %}
         <form hx-post="/editais/{{ d.chave }}/extrair" hx-target="#detalhe-status" hx-swap="innerHTML">
             <button class="btn btn-outline-primary w-100" type="submit">
-                <i class="bi bi-stars"></i> Extrair estrutura agora
+                <i class="bi bi-stars"></i>
+                {% if d.extracao_estado == 'falhou' %}
+                Tentar extração novamente
+                {% else %}
+                Extrair estrutura agora
+                {% endif %}
             </button>
         </form>
         {% elif d.escaneado %}
@@ -122,7 +132,7 @@
                         {% if v.escaneado %}
                         <span class="chip chip-warn"><i class="bi bi-upc-scan"></i> escaneado</span>
                         {% endif %}
-                        <span class="chip {{ 'chip-ok' if v.extracao_estado == 'conferido' else ('chip-acc' if v.extracao_estado == 'extraido' else 'chip-warn') }}">
+                        <span class="chip {{ 'chip-ok' if v.extracao_estado == 'conferido' else ('chip-acc' if v.extracao_estado == 'extraido' else ('chip-danger' if v.extracao_estado == 'falhou' else 'chip-warn')) }}">
                             {{ v.extracao_estado }}
                         </span>
                     </div>

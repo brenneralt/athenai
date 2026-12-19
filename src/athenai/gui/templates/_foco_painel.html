@@ -1,0 +1,205 @@
+{# Partial do foco: estado + perfis + configuração.
+   Toda ação HTMX devolve este fragmento com hx-target="#foco-painel".
+
+   Regra de autonomia (GEMINI 12.2, nível 3): ativar bloqueio mexe em
+   /etc/hosts e em políticas de navegador do sistema — os botões pedem
+   confirmação no navegador (hx-confirm). Remover perfil é destrutivo. #}
+<div id="foco-painel">
+
+{% if mensagem %}
+<div class="chip chip-ok mb-3" role="status"><i class="bi bi-check-circle"></i> {{ mensagem }}</div>
+{% endif %}
+{% if erro %}
+<div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
+{% endif %}
+{% if foco.erro %}
+<div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ foco.erro }}</div>
+{% endif %}
+
+{# ---------- Sessão ativa ---------- #}
+{% set s = foco.status.get('sessao_ativa') if foco.status else None %}
+<section class="panel mb-4">
+    <h2 class="panel-titulo"><i class="bi bi-shield-lock"></i> Modo foco</h2>
+    {% if s %}
+    <div class="foco-item mb-3">
+        <span class="foco-marca"><i class="bi bi-shield-check"></i></span>
+        <span class="foco-corpo">
+            <strong>Foco ATIVO — {{ s.perfil or '?' }} (sessão #{{ s.id }})</strong>
+            <span>
+                Iniciada em {{ s.iniciada_em[:19].replace('T', ' ') }}
+                {% if s.prevista_terminar_em %} · termina prevista às {{ s.prevista_terminar_em[11:16] }}{% endif %}
+                {% if s.study_block_id %} · vinculada ao bloco #{{ s.study_block_id }} do ciclo{% endif %}
+            </span>
+        </span>
+    </div>
+    {% for nome, res in (s.aplicacao or {}).items() %}
+        {% if res is mapping %}
+        <span class="chip {% if res.get('ok') %}chip-ok{% else %}chip-warn{% endif %} me-2">
+            <i class="bi {% if res.get('ok') %}bi-check2{% else %}bi-x{% endif %}"></i>
+            {{ nome }}{% if not res.get('ok') %}: {{ (res.get('erro') or res.get('msg') or 'falhou')[:80] }}{% endif %}
+        </span>
+        {% endif %}
+    {% endfor %}
+    <div class="d-flex flex-wrap gap-2 mt-3">
+        <button class="btn btn-outline-danger" hx-post="/foco/desativar" hx-target="#foco-painel" hx-swap="outerHTML"
+                hx-confirm="Desativar o foco agora? Os domínios e navegadores bloqueados voltam ao normal.">
+            <i class="bi bi-shield-x"></i> Desativar foco
+        </button>
+    </div>
+    {% else %}
+    <p class="panel-sub">
+        Nenhuma sessão ativa. O foco bloqueia sites e processos de distração
+        enquanto você estuda — pelo ciclo (quando ligado abaixo) ou sob demanda aqui.
+    </p>
+    {% if foco.perfis %}
+    <form class="d-flex flex-wrap gap-2 align-items-end" hx-post="/foco/ativar" hx-target="#foco-painel" hx-swap="outerHTML"
+          hx-confirm="Ativar o bloqueio de distrações? Isso mexe em /etc/hosts, encerra processos e aplica políticas nos navegadores (pede senha de root, se necessário).">
+        <div>
+            <label class="form-label" for="foco-perfil">Perfil</label>
+            <select class="form-select" name="perfil" id="foco-perfil">
+                {% set padrao_id = foco.status.get('config', {}).get('perfil_padrao_id') if foco.status else None %}
+                {% for p in foco.perfis %}
+                <option value="{{ p.id }}"{% if padrao_id == p.id %} selected{% endif %}>{{ p.nome }}{% if padrao_id == p.id %} (padrão){% endif %}{% if p.dominios_lista %} — {{ p.dominios_lista | join(', ') }}{% endif %}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label class="form-label" for="foco-duracao">Duração (min, vazio = sem limite)</label>
+            <input type="number" class="form-control" name="duracao" id="foco-duracao" min="5" step="5" style="max-width:12rem">
+        </div>
+        <div>
+            <button class="btn btn-primary" type="submit">
+                <i class="bi bi-shield-lock"></i> Ativar foco
+            </button>
+        </div>
+    </form>
+    {% else %}
+    <p class="form-text">Crie um perfil abaixo para poder ativar o foco.</p>
+    {% endif %}
+    {% endif %}
+</section>
+
+{# ---------- Integração com o ciclo ---------- #}
+<section class="panel mb-4">
+    <h2 class="panel-titulo"><i class="bi bi-arrow-repeat"></i> Integração com o ciclo</h2>
+    <p class="panel-sub">
+        Quando ligado, o foco é ativado automaticamente a cada <strong>Iniciar sessão</strong>
+        do ciclo e desativado ao concluir, interromper, adiar ou pular o bloco.
+    </p>
+    {% set cfg = foco.status.get('config', {}) if foco.status else {} %}
+    {% if cfg.get('foco_automatico_no_ciclo') %}
+    <span class="chip chip-ok me-2"><i class="bi bi-check2"></i> ligado</span>
+    <button class="btn btn-outline" hx-post="/foco/config/ciclo" hx-vals='{"estado": "desligar"}'
+            hx-target="#foco-painel" hx-swap="outerHTML">
+        <i class="bi bi-toggle-off"></i> Desligar
+    </button>
+    {% else %}
+    <span class="chip me-2"><i class="bi bi-x"></i> desligado</span>
+    <button class="btn btn-outline" hx-post="/foco/config/ciclo" hx-vals='{"estado": "ligar"}'
+            hx-target="#foco-painel" hx-swap="outerHTML"
+            hx-confirm="Ligar foco automático no ciclo? Todo bloco iniciado pelo ciclo ativa o bloqueio.">
+        <i class="bi bi-toggle-on"></i> Ligar
+    </button>
+    {% endif %}
+</section>
+
+{# ---------- Perfis ---------- #}
+<section class="panel mb-4">
+    <h2 class="panel-titulo"><i class="bi bi-collection"></i> Perfis de bloqueio</h2>
+    {% if foco.perfis %}
+    <ul class="list-group mb-3">
+        {% for p in foco.perfis %}
+        <li class="list-group-item d-flex justify-content-between align-items-center flex-wrap">
+            <span>
+                <strong>{{ p.nome }}</strong>
+                {% if foco.status and foco.status.get('config', {}).get('perfil_padrao_id') == p.id %}
+                <span class="chip chip-ok ms-1">padrão</span>
+                {% endif %}
+                {% if p.descricao %}<span class="form-text"> — {{ p.descricao }}</span>{% endif %}
+                <br>
+                <span class="form-text">
+                    {{ p.dominios }} domínio(s) · {{ p.processos }} processo(s) ·
+                    Chrome {{ 'sim' if p.chrome else 'não' }} · Firefox {{ 'sim' if p.firefox else 'não' }}
+                </span>
+            </span>
+            <span class="d-flex gap-2 align-items-center">
+                {% if foco.status and foco.status.get('config', {}).get('perfil_padrao_id') != p.id %}
+                <button class="btn btn-outline btn-sm" hx-post="/foco/config/definir-padrao" hx-vals='{"id": {{ p.id }}}'
+                        hx-target="#foco-painel" hx-swap="outerHTML">
+                    <i class="bi bi-star"></i> Definir padrão
+                </button>
+                {% endif %}
+                <button class="btn btn-outline-danger btn-sm" hx-post="/foco/perfil/remover" hx-vals='{"id": {{ p.id }}}'
+                        hx-target="#foco-painel" hx-swap="outerHTML"
+                        hx-confirm="Remover o perfil '{{ p.nome }}'? Isso não pode ser desfeito.">
+                    <i class="bi bi-trash"></i> Remover
+                </button>
+            </span>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p class="form-text">Nenhum perfil ainda — crie o primeiro abaixo.</p>
+    {% endif %}
+
+    <form class="grid grid-3" hx-post="/foco/perfil/criar" hx-target="#foco-painel" hx-swap="outerHTML">
+        <div>
+            <label class="form-label" for="perfil-nome">Nome</label>
+            <input type="text" class="form-control" name="nome" id="perfil-nome" required placeholder="ex.: Estudo profundo">
+        </div>
+        <div>
+            <label class="form-label" for="perfil-dominios">Domínios (separados por vírgula)</label>
+            <input type="text" class="form-control" name="dominios" id="perfil-dominios" placeholder="ex.: youtube.com, instagram.com">
+        </div>
+        <div>
+            <label class="form-label" for="perfil-processos">Processos (separados por vírgula)</label>
+            <input type="text" class="form-control" name="processos" id="perfil-processos" placeholder="ex.: steam, discord">
+        </div>
+        <div>
+            <label class="form-label" for="perfil-descricao">Descrição (opcional)</label>
+            <input type="text" class="form-control" name="descricao" id="perfil-descricao">
+        </div>
+        <div class="d-flex align-items-end gap-3">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="bloquear_chrome" id="perfil-chrome" value="1" checked>
+                <label class="form-check-label" for="perfil-chrome">Chrome</label>
+            </div>
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="bloquear_firefox" id="perfil-firefox" value="1" checked>
+                <label class="form-check-label" for="perfil-firefox">Firefox</label>
+            </div>
+        </div>
+        <div class="d-flex align-items-end">
+            <button class="btn btn-primary" type="submit">
+                <i class="bi bi-plus-lg"></i> Criar perfil
+            </button>
+        </div>
+    </form>
+</section>
+
+{# ---------- Whitelist ---------- #}
+<section class="panel mb-4">
+    <h2 class="panel-titulo"><i class="bi bi-unlock"></i> Whitelist (nunca bloquear)</h2>
+    <p class="panel-sub">
+        Domínios que o foco nunca bloqueia — por exemplo, a plataforma da banca.
+    </p>
+    {% set whitelist = cfg.get('whitelist_dominios') or [] %}
+    {% if whitelist %}
+    <p class="mb-2">
+        {% for d in whitelist %}<span class="chip me-1">{{ d }}</span>{% endfor %}
+    </p>
+    {% else %}
+    <p class="form-text">Nenhum domínio na whitelist.</p>
+    {% endif %}
+    <form class="d-flex gap-2 align-items-end" hx-post="/foco/config/whitelist" hx-target="#foco-painel" hx-swap="outerHTML">
+        <div>
+            <label class="form-label" for="whitelist-dominios">Adicionar domínios (separados por vírgula)</label>
+            <input type="text" class="form-control" name="dominios" id="whitelist-dominios" required placeholder="ex.: cesgranrio.org.br" style="min-width:20rem">
+        </div>
+        <div>
+            <button class="btn btn-outline" type="submit"><i class="bi bi-plus"></i> Adicionar</button>
+        </div>
+    </form>
+</section>
+
+</div>

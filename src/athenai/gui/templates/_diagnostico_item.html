@@ -1,0 +1,139 @@
+{# Partial: questão do diagnóstico para navegação questão-a-questão #}
+{% if erro %}
+<div class="saida-status erro">
+    <i class="bi bi-exclamation-triangle"></i> {{ erro }}
+</div>
+{% else %}
+<div class="diagnostico-item" data-sessao-id="{{ item.sessao_id }}" data-item-id="{{ item.item_id }}">
+    <div class="diagnostico-item-header mb-3">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <h5 class="mb-0">
+                Sessão Diagnóstico
+                <span class="badge bg-secondary ms-2">#{{ item.sessao_id }}</span>
+                <span class="badge bg-info ms-1">{{ item.edital_chave }}</span>
+            </h5>
+            <div class="btn-group" role="group">
+                {% if item.item_id > 1 %}
+                <a class="btn btn-outline-primary btn-sm"
+                   hx-get="/diagnostico/{{ item.sessao_id }}/item/{{ item.item_id - 1 }}"
+                   hx-target="#diagnostico-item-container"
+                   hx-push-url="true"
+                   title="Questão anterior">
+                    <i class="bi bi-chevron-left"></i> Anterior
+                </a>
+                {% else %}
+                <button class="btn btn-outline-primary btn-sm" disabled title="Primeira questão">
+                    <i class="bi bi-chevron-left"></i> Anterior
+                </button>
+                {% endif %}
+
+                <span class="btn btn-outline-secondary btn-sm disabled px-3">
+                    Item {{ item.item_id }}
+                </span>
+
+                <a class="btn btn-outline-primary btn-sm"
+                   hx-get="/diagnostico/{{ item.sessao_id }}/item/{{ item.item_id + 1 }}"
+                   hx-target="#diagnostico-item-container"
+                   hx-push-url="true"
+                   title="Próxima questão">
+                    Próxima <i class="bi bi-chevron-right"></i>
+                </a>
+            </div>
+        </div>
+        <div class="text-muted small mt-1">
+            <i class="bi bi-tag"></i> {{ item.disciplina }}
+        </div>
+    </div>
+
+    <div class="diagnostico-item-enunciado p-3 mb-3 bg-light rounded">
+        {{ item.enunciado | safe }}
+    </div>
+
+    {% if item.resposta_usuario %}
+    <div class="diagnostico-item-resposta mb-3 p-3 rounded
+        {% if item.acerto == 'acerto' %}bg-success bg-opacity-10 border border-success
+        {% elif item.acerto == 'erro' %}bg-danger bg-opacity-10 border border-danger
+        {% elif item.acerto == 'pulou' %}bg-warning bg-opacity-10 border border-warning
+        {% else %}bg-secondary bg-opacity-10 border border-secondary{% endif %}">
+        <h6 class="mb-2">Sua resposta: <strong>{{ item.resposta_usuario }}</strong></h6>
+        {% if item.acerto != 'pulou' %}
+        <p class="mb-1">Gabarito: <strong>{{ item.gabarito }}</strong></p>
+        {% endif %}
+        {% if item.tempo_segundos %}
+        <p class="mb-1"><i class="bi bi-stopwatch"></i> Tempo: {{ item.tempo_segundos }}s</p>
+        {% endif %}
+        {% if item.confianca_declarada is not none %}
+        <p class="mb-0"><i class="bi bi-target"></i> Confiança: {{ item.confianca_declarada }}%</p>
+        {% endif %}
+        <div class="mt-2">
+            <span class="badge
+                {% if item.acerto == 'acerto' %}bg-success
+                {% elif item.acerto == 'erro' %}bg-danger
+                {% elif item.acerto == 'pulou' %}bg-warning text-dark
+                {% else %}bg-secondary{% endif %}">
+                {% if item.acerto == 'acerto' %}✅ Acertou
+                {% elif item.acerto == 'erro' %}❌ Errou
+                {% elif item.acerto == 'pulou' %}⏭️ Pulou
+                {% else %}⏳ Pendente{% endif %}
+            </span>
+        </div>
+    </div>
+
+    <div class="text-center">
+        <a class="btn btn-primary"
+           hx-get="/diagnostico/{{ item.sessao_id }}/item/{{ item.item_id + 1 }}"
+           hx-target="#diagnostico-item-container"
+           hx-push-url="true">
+            Próxima questão <i class="bi bi-chevron-right"></i>
+        </a>
+        <a class="btn btn-outline-secondary ms-2"
+           href="/diagnostico">
+            <i class="bi bi-list-ul"></i> Voltar à lista
+        </a>
+    </div>
+
+    {% else %}
+    <div class="diagnostico-item-responder">
+        <div class="alert alert-info">
+            <i class="bi bi-info-circle"></i> Esta questão ainda não foi respondida.
+        </div>
+
+        <form hx-post="/diagnostico/responder"
+              hx-target="#diagnostico-item-container"
+              hx-swap="outerHTML"
+              hx-push-url="true">
+            <input type="hidden" name="sessao_id" value="{{ item.sessao_id }}">
+            <input type="hidden" name="item_id" value="{{ item.item_id }}">
+
+            <div class="mb-3">
+                <label class="form-label">Sua resposta</label>
+                <select class="form-select" name="resposta" required>
+                    <option value="">Selecione...</option>
+                    <option value="A">A</option>
+                    <option value="B">B</option>
+                    <option value="C">C</option>
+                    <option value="D">D</option>
+                    <option value="E">E</option>
+                    <option value="PULEI">PULEI</option>
+                </select>
+            </div>
+
+            <div class="row mb-3">
+                <div class="col-md-6">
+                    <label class="form-label">Tempo (segundos, opcional)</label>
+                    <input type="number" class="form-control" name="tempo_segundos" min="0" placeholder="60">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">Confiança 0-100 (opcional)</label>
+                    <input type="number" class="form-control" name="confianca" min="0" max="100" placeholder="80">
+                </div>
+            </div>
+
+            <button type="submit" class="btn btn-primary w-100">
+                <i class="bi bi-send"></i> Enviar resposta
+            </button>
+        </form>
+    </div>
+    {% endif %}
+</div>
+{% endif %}

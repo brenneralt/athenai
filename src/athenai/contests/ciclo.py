@@ -23,6 +23,7 @@ Regras em código, não em prompts (GEMINI 4.3); sem LLM em nenhum ponto.
 """
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timezone
 
 from sqlalchemy import select
@@ -36,8 +37,13 @@ from athenai.contests.planejamento import (
 )
 from athenai.questions.models import (
     RESULTADOS_SESSAO,
+    Attempt,
+    ErrorAnalysis,
     PreparationPlan,
+    Question,
+    SpacedRepetitionCard,
     StudyBlock,
+    StudyDifficulty,
     StudySession,
 )
 
@@ -55,6 +61,9 @@ _PRIORIDADE_BLOCO: dict[str, int] = {
 
 _ESTADOS_FINALIZADOS = ("concluido", "pulado")
 
+# Duração padrão de um bloco de REVISÃO incluído no ciclo (Etapa 2)
+DURACAO_REVISAO_MIN = 30
+
 
 class ErroCiclo(Exception):
     """Ação recusada pelo ciclo, com motivo claro para o usuário."""
@@ -69,6 +78,20 @@ def _como_utc(momento: datetime) -> datetime:
     if momento.tzinfo is None:
         return momento.replace(tzinfo=timezone.utc)
     return momento.astimezone(timezone.utc)
+
+
+def _inicio_legivel(momento: datetime | date | None) -> str | None:
+    """`dd/mm HH:MM` no fuso local da máquina.
+
+    O ISO cru com microssegundos (`2026-12-13T15:25:21.222429`) aparecia
+    na GUI e no CLI como "desde ..." (validação de uso real 13/12/2026).
+    Aceita `date` puro (caminhos de teste/legacy) devolvendo só `dd/mm`.
+    """
+    if momento is None:
+        return None
+    if isinstance(momento, datetime):
+        return _como_utc(momento).astimezone().strftime("%d/%m %H:%M")
+    return momento.strftime("%d/%m")
 
 
 # ---------- Consultas ----------
@@ -99,26 +122,67 @@ def sessao_aberta(db: Session, plano: PreparationPlan) -> StudySession | None:
 def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
     """Próximo bloco recomendado — regra determinística e explicável.
 
-    Ordem: sessão em andamento / interrompido → pendente → adiado; desempate
-    pela posição original na sequência (`ordem`).
+    Ordem de escolha (invariantes das Etapas 1–2 preservadas):
+    1. bloco da sessão aberta — é de lá que o estudante continua;
+    2. interrompido mais antigo (`ordem`) — interromper nunca avança a
+       sequência, nem para outro bloco interrompido;
+    3. pendentes, depois adiados — dentro de cada estado desempata a
+       prioridade por evidência persistida (`prioridade_evidencia`,
+       Etapa 3: maior lacuna medida primeiro; sem medição, por último) e
+       então a posição original (`ordem`).
+
+    A evidência NUNCA desempata dentro dos grupos 1–2 (auditoria QA do
+    prompt 01: com os dois no mesmo grupo, um interrompido de maior
+    lacuna vencia a sessão aberta e o ponteiro divergia da sessão).
+    Sem nenhuma evidência persistida, o resultado é exatamente a regra
+    de ordem das Etapas 1–2.
+
+    Fonte única da escolha: `estado_ciclo`, `_atualizar_ponteiro` e
+    `_bloco_alvo` passam todos por aqui (prompt 01, lote 4 — antes a
+    prioridade por evidência existia isolada em
+    `recomendar_proximo_bloco_evidencia` e o fluxo principal a ignorava).
     """
     candidatos = [
         b for b in plano.sequencia if b.estado in _PRIORIDADE_BLOCO
     ]
-    candidatos.sort(key=lambda b: (_PRIORIDADE_BLOCO[b.estado], b.ordem))
-    return candidatos[0] if candidatos else None
+    if not candidatos:
+        return None
+
+    sessao = sessao_aberta(db, plano)
+    if sessao is not None:
+        for bloco in candidatos:
+            if bloco.id == sessao.block_id:
+                return bloco
+
+    interrompidos = [b for b in candidatos if b.estado == "interrompido"]
+    if interrompidos:
+        return min(interrompidos, key=lambda b: b.ordem)
+
+    def chave(bloco: StudyBlock) -> tuple[int, float, int]:
+        pri_ev = bloco.topico.prioridade_evidencia if bloco.topico else None
+        return (
+            _PRIORIDADE_BLOCO[bloco.estado],
+            -(pri_ev if pri_ev is not None else -1.0),
+            bloco.ordem,
+        )
+
+    candidatos.sort(key=chave)
+    return candidatos[0]
 
 
 def posicoes_do_edital(
     db: Session, chave: str, versao: int | None = None
 ) -> list[Position]:
-    """Cargos do edital (versão informada ou mais recente)."""
-    query = db.query(NoticeVersion).filter_by(chave=chave)
-    if versao is not None:
-        query = query.filter_by(versao=versao)
-    else:
-        query = query.order_by(NoticeVersion.versao.desc())
-    nv = query.first()
+    """Cargos do edital — versão utilizável, não a mero mais recente.
+
+    Sem isto, a versão mais recente (`pendente`, sem `Position`) era escolhida
+    e o ciclo informava "cargo não encontrado" mesmo com o edital conferido.
+    """
+    from athenai.contests.edital import buscar_versao_util
+
+    nv = buscar_versao_util(
+        db, chave, versao=versao, exigir_posicoes=versao is None
+    )
     if nv is None:
         return []
     return list(db.query(Position).filter_by(notice_version_id=nv.id).order_by(Position.id))
@@ -402,21 +466,78 @@ def encerrar_bloco(
             "uma sessão aberta"
         )
 
+    fim = _como_utc(agora or _utcnow()) if sessao is not None else None
+    minutos = (
+        max(0, int(round((fim - _como_utc(sessao.inicio)).total_seconds() / 60)))
+        if sessao is not None
+        else None
+    )
+
+    if resultado == "concluido":
+        # R8 (pós-freeze 20/12/2026): concluir AVANÇA a sequência, então
+        # exige prova de estudo — sessão aberta no bloco E pelo menos uma
+        # evidência nela (tentativa vinculada, dificuldade ou tempo).
+        # Recusa ANTES de qualquer escrita (nada é gravado, nada avança).
+        if sessao is None:
+            raise ErroCiclo(
+                "não há sessão aberta neste bloco — concluir exige ter "
+                "estudado aqui: inicie a sessão antes de encerrar; sem "
+                "sessão, interrompa ou pule o bloco."
+            )
+        tentativas = len(
+            list(
+                db.execute(
+                    select(Attempt).where(Attempt.study_session_id == sessao.id)
+                ).scalars()
+            )
+        )
+        dificuldades = len(
+            list(
+                db.execute(
+                    select(StudyDifficulty).where(
+                        StudyDifficulty.session_id == sessao.id
+                    )
+                ).scalars()
+            )
+        )
+        if tentativas == 0 and dificuldades == 0 and (minutos or 0) < 1:
+            raise ErroCiclo(
+                "bloco sem evidência de estudo: esta sessão tem "
+                f"{tentativas} tentativa(s) vinculada(s), {dificuldades} "
+                f"dificuldade(s) e {minutos} min. Concluir só avanca com "
+                "prova de estudo — resolva questões do assunto (passo 2) ou "
+                "registre uma dificuldade (passo 3); para sair sem avançar, "
+                "interrompa."
+            )
+
     if sessao is not None:
-        fim = _como_utc(agora or _utcnow())
         sessao.fim = fim
         sessao.estado = "encerrada"
         sessao.resultado = resultado
         if motivo:
             sessao.motivo = motivo
-        sessao.minutos = max(
-            0, int(round((fim - _como_utc(sessao.inicio)).total_seconds() / 60))
-        )
-        bloco.duracao_realizada_min += sessao.minutos
+        sessao.minutos = minutos
+        bloco.duracao_realizada_min += minutos
 
     bloco.estado = resultado
     if motivo:
         bloco.justificativa = motivo
+
+    if resultado == "concluido":
+        # Etapa 2: estudar move o tópico de `novo` para `em_desenvolvimento`
+        # — nunca para `consolidado` (aprender não é ter estudado).
+        _avancar_estado_topico(db, bloco)
+        # Dificuldade registrada aqui vira recomendação de retomada/reforço
+        # no fim da sequência (cenário 8), sem travar o ciclo no assunto.
+        _recomendar_reforco(db, plano, bloco)
+
+    # Etapa 3 integrada: ao encerrar, o domínio medido pelas tentativas
+    # feitas durante a sessão é recalculado e as prioridades por evidência
+    # são refeitas ANTES do ponteiro — o próximo bloco já nasce da regra
+    # única (estado → evidência → ordem). Sem tentativas novas, os valores
+    # persistem e `proximo_bloco` cai na ordem original.
+    atualizar_dominio_todos_topicos(db, plano)
+    recalcular_prioridades_evidencia(db, plano)
 
     # Aqui está a regra que impede avanço silencioso: o ponteiro é sempre
     # recalculado a partir do estado real. Interrompido → o próprio bloco
@@ -424,6 +545,68 @@ def encerrar_bloco(
     _atualizar_ponteiro(db, plano)
     db.flush()
     return bloco
+
+
+def resumir_sessao(db: Session, sessao: StudySession) -> dict:
+    """Resumo factual de UMA sessão encerrada (prompt 02, lote 7).
+
+    Só conta o que está gravado: tentativas VINCULADAS a esta sessão
+    (contexto de execução do ADR-010 §7 — tentativas independentes do
+    mesmo assunto não entram), causas dos erros com análise e as
+    dificuldades registradas nela. Tempo vem de `sessao.minutos`
+    (relógio do encerramento), nunca de presença inferida. Sem LLM.
+    """
+    bloco = db.get(StudyBlock, sessao.block_id)
+    tentativas = list(
+        db.execute(
+            select(Attempt)
+            .where(Attempt.study_session_id == sessao.id)
+            .order_by(Attempt.id)
+        ).scalars()
+    )
+    causas: dict[str, int] = {}
+    for t in tentativas:
+        if t.acerto is False and t.erro is not None and t.erro.causa:
+            causas[t.erro.causa] = causas.get(t.erro.causa, 0) + 1
+
+    dificuldades = [
+        d.motivo
+        for d in _dificuldades_do_bloco(db, bloco)
+        if bloco is not None and d.session_id == sessao.id
+    ] if bloco is not None else []
+
+    return {
+        "rotulo": _rotulo(bloco),
+        "resultado": sessao.resultado,
+        "minutos": sessao.minutos or 0,
+        "tentativas_total": len(tentativas),
+        "acertos": sum(1 for t in tentativas if t.acerto is True),
+        "erros": sum(1 for t in tentativas if t.acerto is False),
+        "pulos": sum(1 for t in tentativas if t.acerto is None),
+        "causas": causas,
+        "dificuldades": dificuldades,
+    }
+
+
+def resumo_sessao_texto(resumo: dict) -> str:
+    """Linha legível do resumo da sessão (terminal e mensagens)."""
+    partes = [f"Resumo da sessão: {resumo['minutos']} min"]
+    if resumo["tentativas_total"]:
+        partes.append(
+            f"{resumo['tentativas_total']} tentativa(s) vinculadas "
+            f"({resumo['acertos']} acerto(s), {resumo['erros']} erro(s), "
+            f"{resumo['pulos']} pulo(s))"
+        )
+    else:
+        partes.append("nenhuma tentativa vinculada")
+    if resumo["causas"]:
+        causas = ", ".join(
+            f"{c} ×{n}" for c, n in sorted(resumo["causas"].items())
+        )
+        partes.append(f"causas dos erros: {causas}")
+    if resumo["dificuldades"]:
+        partes.append(f"{len(resumo['dificuldades'])} dificuldade(s) registrada(s)")
+    return " · ".join(partes) + "."
 
 
 def adiar_bloco(
@@ -475,6 +658,228 @@ def pular_bloco(
     return bloco
 
 
+# ---------- Estados pedagógicos, dificuldades e revisões (Etapa 2) ----------
+
+
+def _avancar_estado_topico(db: Session, bloco: StudyBlock) -> None:
+    """`novo` ou `nao_avaliado` → `em_desenvolvimento` quando o tópico é estudado.
+
+    `consolidado` **nunca** é definido aqui: estudar não é ter aprendido
+    (cenário 7) — promover depende de evidência de domínio (Etapa 3).
+
+    Ambos `novo` (tópico nunca iniciado no AthenAI) e `nao_avaliado` (tópico
+    legado sem evidências no sistema) progridem para `em_desenvolvimento`
+    ao registrar estudo ou dificuldade.
+    """
+    if bloco.topico_id is None:
+        return
+    topico = db.get(Topic, bloco.topico_id)
+    if topico is None:
+        return
+    if topico.estado_pedagogico in ("novo", "nao_avaliado"):
+        topico.estado_pedagogico = "em_desenvolvimento"
+
+
+def registrar_dificuldade(
+    db: Session,
+    block_id: int | None = None,
+    *,
+    motivo: str,
+) -> StudyDifficulty:
+    """Registra dificuldade na sessão aberta do bloco (cenário 7).
+
+    A dificuldade fica ligada ao bloco, à sessão e ao tópico; é histórico
+    preservado (retomadas não apagam registros anteriores) e move o tópico
+    de `novo` ou `nao_avaliado` para `em_desenvolvimento` — nunca para
+    `consolidado`.
+    """
+    if not motivo or not motivo.strip():
+        raise ErroCiclo("registrar dificuldade exige um motivo")
+
+    plano = plano_ativo(db)
+    if plano is None:
+        raise ErroCiclo("nenhum ciclo ativo")
+    bloco = _bloco_alvo(db, plano, block_id)
+    if bloco.estado in _ESTADOS_FINALIZADOS:
+        raise ErroCiclo(f"bloco já finalizado com estado '{bloco.estado}'")
+    sessao = _sessao_aberta_do_bloco(db, bloco)
+    if sessao is None:
+        raise ErroCiclo(
+            "inicie uma sessão antes de registrar dificuldade neste bloco"
+        )
+
+    dificuldade = StudyDifficulty(
+        block_id=bloco.id,
+        session_id=sessao.id,
+        topico_id=bloco.topico_id,
+        disciplina_nome=bloco.disciplina_nome,
+        topico_texto=bloco.topico_texto,
+        motivo=motivo.strip(),
+    )
+    db.add(dificuldade)
+    _avancar_estado_topico(db, bloco)
+    db.flush()
+    return dificuldade
+
+
+def _dificuldades_do_bloco(db: Session, bloco: StudyBlock) -> list[StudyDifficulty]:
+    stmt = (
+        select(StudyDifficulty)
+        .where(StudyDifficulty.block_id == bloco.id)
+        .order_by(StudyDifficulty.id)
+    )
+    return list(db.execute(stmt).scalars())
+
+
+def _recomendar_reforco(
+    db: Session, plano: PreparationPlan, bloco: StudyBlock
+) -> StudyBlock | None:
+    """Com dificuldade registrada, acrescenta `reforco` no fim da sequência.
+
+    É a "recomendação de retomada ou reforço" do cenário 8: o assunto difícil
+    continua pendente (com um bloco próprio), mas o ciclo avança — o
+    estudante não é obrigado a permanecer no mesmo assunto.
+    """
+    if not _dificuldades_do_bloco(db, bloco):
+        return None
+    # um reforço em aberto para o mesmo tópico já é a recomendação — não duplica
+    for b in plano.sequencia:
+        if (
+            b.tipo == "reforco"
+            and b.estado not in _ESTADOS_FINALIZADOS
+            and b.topico_texto == bloco.topico_texto
+            and b.disciplina_nome == bloco.disciplina_nome
+        ):
+            return None
+
+    recomendado = StudyBlock(
+        plano=plano,
+        ordem=max((b.ordem for b in plano.sequencia), default=0) + 1,
+        tipo="reforco",
+        disciplina_nome=bloco.disciplina_nome,
+        topico_texto=bloco.topico_texto,
+        discipline_id=bloco.discipline_id,
+        topico_id=bloco.topico_id,
+        duracao_planejada_min=DURACAO_PADRAO_MIN,
+        estado="pendente",
+        justificativa=(
+            "Retomada recomendada: dificuldade registrada em "
+            f"{date.today().isoformat()} em «{bloco.disciplina_nome}»"
+            + (f" — {bloco.topico_texto}" if bloco.topico_texto else "")
+        ),
+    )
+    db.add(recomendado)
+    db.flush()
+    return recomendado
+
+
+def _normalizar(texto: str) -> str:
+    """Minúsculas e sem acento — casa 'Porcentagem' com 'porcentagem'."""
+    sem_acento = "".join(
+        c for c in unicodedata.normalize("NFD", texto)
+        if unicodedata.category(c) != "Mn"
+    )
+    return " ".join(sem_acento.casefold().split())
+
+
+def _interpretar_cartao(card) -> tuple[str | None, str | None]:
+    """`(disciplina, assunto)` de um cartão SM-2 (`assunto:Disciplina:Assunto`)."""
+    if card.escopo_tipo != "assunto":
+        return None, None
+    partes = (card.escopo_chave or "").split(":", 2)
+    if len(partes) != 3:
+        return None, None
+    _, disciplina, assunto = partes
+    disciplina, assunto = disciplina.strip(), assunto.strip()
+    if not disciplina or not assunto:
+        return None, None
+    return disciplina, assunto
+
+
+def _topic_para_assunto(
+    db: Session, disciplina: str, topico: str
+) -> Topic | None:
+    """Casa o assunto do cartão com um `Topic` real (normalizado)."""
+    alvo_disciplina = _normalizar(disciplina)
+    alvo_topico = _normalizar(topico)
+    for t in db.scalars(select(Topic)):
+        if _normalizar(t.texto) != alvo_topico:
+            continue
+        if t.disciplina is not None and _normalizar(t.disciplina.nome) == alvo_disciplina:
+            return t
+    return None
+
+
+def _revisao_coberta(db: Session, plano: PreparationPlan, card) -> bool:
+    """Idempotência da sincronização: este cartão já tem atividade?
+
+    - bloco em aberto (pendente/em andamento/interrompido/adiado) → coberto;
+    - bloco concluído criado **na vigência atual** da revisão (mesma data
+      de vencimento) → coberto (não refaz a cada chamada);
+    - revisão vencida de novo mais tarde → não coberto → nova atividade,
+      preservando a anterior no histórico.
+    """
+    for b in plano.sequencia:
+        if b.card_id != card.id or b.estado == "pulado":
+            continue
+        if b.estado not in _ESTADOS_FINALIZADOS:
+            return True
+        if b.criado_em is not None:
+            if _como_utc(b.criado_em).date() >= card.proxima_revisao:
+                return True
+    return False
+
+
+def sincronizar_revisoes(db: Session) -> list[StudyBlock]:
+    """Inclui revisões SM-2 vencidas como atividades próprias (cenário 9).
+
+    Reaproveita `obter_revisoes_pendentes` (mecanismo de revisão já
+    existente) — não cria um segundo. Idempotente; só acrescenta o que
+    ainda não está na sequência e nunca mexe no cartão nem no histórico.
+    """
+    from athenai.questions.tentativas import obter_revisoes_pendentes
+
+    plano = plano_ativo(db)
+    if plano is None:
+        raise ErroCiclo("nenhum ciclo ativo")
+
+    criados: list[StudyBlock] = []
+    proxima_ordem = max((b.ordem for b in plano.sequencia), default=0) + 1
+
+    for card in obter_revisoes_pendentes(db):
+        if _revisao_coberta(db, plano, card):
+            continue
+        disciplina, assunto = _interpretar_cartao(card)
+        if disciplina is None:
+            continue  # cartão sem chave interpretável: sem atividade a criar
+        topico = _topic_para_assunto(db, disciplina, assunto)
+        bloco = StudyBlock(
+            plano=plano,
+            ordem=proxima_ordem,
+            tipo="revisao",
+            disciplina_nome=disciplina,
+            topico_texto=assunto,
+            discipline_id=topico.discipline_id if topico is not None else None,
+            topico_id=topico.id if topico is not None else None,
+            card_id=card.id,
+            duracao_planejada_min=DURACAO_REVISAO_MIN,
+            estado="pendente",
+            justificativa=(
+                f"Revisão espaçada vencida em "
+                f"{card.proxima_revisao.isoformat()} (SM-2 — mecanismo existente)"
+            ),
+        )
+        db.add(bloco)
+        criados.append(bloco)
+        proxima_ordem += 1
+
+    db.flush()
+    # sem blocos em aberto, a revisão passa a ser o próximo
+    _atualizar_ponteiro(db, plano)
+    db.flush()
+    return criados
+
+
 def concluir_ciclo(db: Session) -> PreparationPlan:
     """Encerra o ciclo — só com todos os blocos resolvidos."""
     plano = plano_ativo(db)
@@ -492,6 +897,381 @@ def concluir_ciclo(db: Session) -> PreparationPlan:
     plano.bloco_atual_id = None
     db.flush()
     return plano
+
+
+# ---------- Etapa 3: Domínio, Retenção, Transferência e Priorização (ADR-010) ----------
+#
+# Cenários:
+#  10. Domínio exige acertos independentes + retenção (reaplicação) + transferência (variações)
+#  11. Priorização por lacuna medida × peso × tempo restante (não por "dificuldade declarada")
+#  12. Retenção medida por reaplicação após intervalo
+#  13. Transferência medida por acerto em variação de questão
+#  14. Ajuste de plano recalcula horas/dias com base em desempenho real
+#
+# Regras:
+# - Ausência de evidência = None (nunca domínio presumido).
+# - Domínio = combinação ponderada: independentes (50%) + retenção (30%) + transferência (20%)
+# - Retenção = acerto em reaplicação após intervalo mínimo (ex.: 3 dias)
+# - Transferência = acerto em questões diferentes do mesmo assunto (variações)
+# - Prioridade = (1 - dominio) * peso * urgencia; urgencia = dias_restantes / horizonte
+# - Ajuste de plano = recalcula horas restantes com ritmo real e domínio medido
+
+
+# Limiares de evidência (configuráveis, mas em código — não em prompt)
+_MIN_TENTATIVAS_INDEPENDENTES = 3      # mínimo para considerar domínio por acertos
+_MIN_TENTATIVAS_RETENCAO = 2           # mínimo de pares (antes/depois) para retenção
+_MIN_TENTATIVAS_TRANSFERENCIA = 2      # mínimo de questões diferentes para transferência
+_INTERVALO_MINIMO_RETENCAO_DIAS = 3    # intervalo mínimo entre tentativas para contar como retenção
+
+# Pesos na composição do domínio
+_PESO_INDEPENDENTES = 0.5
+_PESO_RETENCAO = 0.3
+_PESO_TRANSFERENCIA = 0.2
+
+
+def _tentativas_independentes_topico(db: Session, topico_id: int) -> list[Attempt]:
+    """Tentativas independentes/avaliação ligadas ao tópico (via questão.assunto)."""
+    # Buscar tópico para obter o assunto
+    topico = db.get(Topic, topico_id)
+    if topico is None:
+        return []
+    
+    # O Topic tem `texto` que corresponde ao assunto da questão
+    assunto = topico.texto
+    disciplina = topico.disciplina.nome if topico.disciplina else None
+    
+    stmt = (
+        select(Attempt)
+        .join(Question)
+        .where(Attempt.acerto.is_not(None))
+        .where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+        .where(Question.assunto == assunto)
+    )
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+    
+    return list(db.execute(stmt.order_by(Attempt.data)).scalars())
+
+
+def _calcular_dominio_independentes(tentativas: list[Attempt]) -> float | None:
+    """Taxa de acerto em tentativas independentes (cenário 10 - parte 1).
+    
+    Retorna None se amostra < _MIN_TENTATIVAS_INDEPENDENTES.
+    """
+    if len(tentativas) < _MIN_TENTATIVAS_INDEPENDENTES:
+        return None
+    acertos = sum(1 for t in tentativas if t.acerto)
+    return acertos / len(tentativas)
+
+
+def _calcular_retencao(tentativas: list[Attempt]) -> float | None:
+    """Retenção medida por reaplicação após intervalo (cenário 12).
+    
+    Procura pares de tentativas no mesmo assunto separadas por >= 
+    _INTERVALO_MINIMO_RETENCAO_DIAS dias. Conta quantas vezes o acerto
+    se manteve na segunda tentativa do par.
+    
+    Retorna None se pares válidos < _MIN_TENTATIVAS_RETENCAO.
+    """
+    if len(tentativas) < 2:
+        return None
+    
+    pares_validos = 0
+    retencoes = 0
+    
+    for i in range(len(tentativas) - 1):
+        t1 = tentativas[i]
+        t2 = tentativas[i + 1]
+
+        if t1.data is None or t2.data is None:
+            continue
+        # SQLite devolve datetime naive; objetos frescos em memória são
+        # aware — normalizar dos dois lados (encerrar com tentativas
+        # vinculadas quebrava aqui com TypeError de fuso misto).
+        delta_dias = (_como_utc(t2.data) - _como_utc(t1.data)).days
+        if delta_dias >= _INTERVALO_MINIMO_RETENCAO_DIAS:
+            pares_validos += 1
+            # Retenção: acertou na primeira E acertou na segunda após intervalo
+            if t1.acerto and t2.acerto:
+                retencoes += 1
+    
+    if pares_validos < _MIN_TENTATIVAS_RETENCAO:
+        return None
+    
+    return retencoes / pares_validos
+
+
+def _calcular_transferencia(db: Session, topico_id: int) -> float | None:
+    """Transferência medida por acerto em variação de questão (cenário 13).
+    
+    Conta questões DIFERENTES do mesmo assunto onde houve tentativa
+    independente/avaliação. Se o estudante acerta questões variadas,
+    demonstra transferência.
+    
+    Retorna None se questões distintas < _MIN_TENTATIVAS_TRANSFERENCIA.
+    """
+    topico = db.get(Topic, topico_id)
+    if topico is None:
+        return None
+    
+    assunto = topico.texto
+    disciplina = topico.disciplina.nome if topico.disciplina else None
+    
+    stmt = (
+        select(Attempt)
+        .join(Question)
+        .where(Attempt.acerto.is_not(None))
+        .where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+        .where(Question.assunto == assunto)
+    )
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+    
+    tentativas = list(db.execute(stmt).scalars())
+    
+    # Agrupar por questão distinta
+    questoes_distintas: dict[int, list[Attempt]] = {}
+    for t in tentativas:
+        questoes_distintas.setdefault(t.question_id, []).append(t)
+    
+    if len(questoes_distintas) < _MIN_TENTATIVAS_TRANSFERENCIA:
+        return None
+    
+    # Para cada questão, considerar a melhor tentativa (última independente)
+    acertos_questoes = 0
+    for q_id, t_list in questoes_distintas.items():
+        # Pega a última tentativa independente/avaliação desta questão
+        ultima = max(t_list, key=lambda x: x.data)
+        if ultima.acerto:
+            acertos_questoes += 1
+    
+    return acertos_questoes / len(questoes_distintas)
+
+
+def calcular_dominio_topico(db: Session, topico_id: int) -> float | None:
+    """Domínio consolidado do tópico (cenário 10).
+    
+    Combina três evidências ponderadas:
+    - Acertos independentes (50%): taxa em tentativas independentes/avaliação
+    - Retenção (30%): manutenção do acerto após intervalo mínimo
+    - Transferência (20%): acerto em questões variadas do mesmo assunto
+    
+    Requer evidência de acertos independentes (base) + pelo menos uma outra
+    evidência. Se NENHUMA evidência tem amostra mínima → retorna None (não 0.5).
+    """
+    tentativas = _tentativas_independentes_topico(db, topico_id)
+    
+    if not tentativas:
+        return None
+    
+    # 1. Independentes (base obrigatória)
+    dom_ind = _calcular_dominio_independentes(tentativas)
+    if dom_ind is None:
+        return None  # Sem base de independentes → não calcula domínio
+    
+    comps = [dom_ind]
+    pesos = [_PESO_INDEPENDENTES]
+    
+    # 2. Retenção (opcional)
+    ret = _calcular_retencao(tentativas)
+    if ret is not None:
+        comps.append(ret)
+        pesos.append(_PESO_RETENCAO)
+    
+    # 3. Transferência (opcional)
+    trans = _calcular_transferencia(db, topico_id)
+    if trans is not None:
+        comps.append(trans)
+        pesos.append(_PESO_TRANSFERENCIA)
+    
+    # Normalizar pesos para somar 1
+    total_peso = sum(pesos)
+    pesos_norm = [p / total_peso for p in pesos]
+    
+    dominio = sum(c * w for c, w in zip(comps, pesos_norm))
+    return round(dominio, 3)
+
+
+def atualizar_dominio_topico(db: Session, topico_id: int) -> float | None:
+    """Calcula e persiste domínio, retenção e transferência do tópico.
+
+    As três colunas guardam exatamente o que foi medido (None = sem
+    amostra mínima) — antes retenção/transferência eram calculadas só
+    para compor o domínio e nunca persistidas (prompt 01, lote 4).
+    """
+    dominio = calcular_dominio_topico(db, topico_id)
+    topico = db.get(Topic, topico_id)
+    if topico is not None:
+        topico.dominio = dominio
+        tentativas = _tentativas_independentes_topico(db, topico_id)
+        topico.retencao = _calcular_retencao(tentativas)
+        topico.transferencia = _calcular_transferencia(db, topico_id)
+        db.flush()
+    return dominio
+
+
+def atualizar_dominio_todos_topicos(db: Session, plano: PreparationPlan) -> dict[int, float | None]:
+    """Atualiza domínio de todos os tópicos do ciclo ativo.
+    
+    Retorna dict {topico_id: dominio} apenas dos tópicos que têm blocos no ciclo.
+    """
+    resultado = {}
+    for bloco in plano.sequencia:
+        if bloco.topico_id is not None and bloco.topico_id not in resultado:
+            resultado[bloco.topico_id] = atualizar_dominio_topico(db, bloco.topico_id)
+    return resultado
+
+
+def calcular_prioridade_evidencia(
+    db: Session,
+    plano: PreparationPlan,
+    topico_id: int,
+    disciplina_nome: str,
+    peso_disciplina: float,
+) -> float | None:
+    """Prioridade por evidência: lacuna × peso × urgência (cenário 11).
+    
+    lacuna = 1 - dominio (se dominio=None, não calcula — retorna None)
+    peso = peso da disciplina no edital
+    urgencia = dias_restantes / horizonte_total (horizonte = dias da prova - hoje_inicio)
+    
+    Retorna None se não há domínio medido (evita priorizar por "dificuldade declarada").
+    """
+    topico = db.get(Topic, topico_id)
+    if topico is None or topico.dominio is None:
+        return None
+    
+    lacuna = 1.0 - topico.dominio
+    
+    # Urgência: quão perto da prova estamos, normalizado pelo horizonte total
+    if plano.dias_restantes <= 0:
+        urgencia = 1.0
+    else:
+        horizonte_total = (plano.data_prova - plano.data_inicio).days
+        if horizonte_total <= 0:
+            urgencia = 1.0
+        else:
+            urgencia = 1.0 - (plano.dias_restantes / horizonte_total)
+            urgencia = max(0.1, min(1.0, urgencia))  # clamp 0.1-1.0
+    
+    prioridade = lacuna * peso_disciplina * urgencia
+    return round(prioridade, 4)
+
+
+def recalcular_prioridades_evidencia(db: Session, plano: PreparationPlan) -> dict[int, float | None]:
+    """Recalcula prioridade_evidencia de todos os tópicos do ciclo.
+    
+    Usa os pesos das disciplinas do plano. Retorna {topico_id: prioridade}.
+    """
+    # Mapear disciplina -> peso
+    pesos = {}
+    pos = db.get(Position, plano.position_id)
+    if pos is not None:
+        for disc in pos.disciplinas:
+            pesos[disc.nome] = disc.peso or 1.0
+    
+    resultado = {}
+    for bloco in plano.sequencia:
+        if bloco.topico_id is not None and bloco.topico_id not in resultado:
+            prioridade = calcular_prioridade_evidencia(
+                db, plano, bloco.topico_id,
+                bloco.disciplina_nome,
+                pesos.get(bloco.disciplina_nome, 1.0)
+            )
+            # Grava também None: domínio que volta a não-medido limpa a
+            # prioridade obsoleta (senão ordena por evidência morta).
+            topico = db.get(Topic, bloco.topico_id)
+            if topico is not None:
+                topico.prioridade_evidencia = prioridade
+            resultado[bloco.topico_id] = prioridade
+    
+    db.flush()
+    return resultado
+
+
+def ajustar_plano_desempenho_real(db: Session, plano: PreparationPlan) -> dict:
+    """Ajuste de plano baseado em desempenho real (cenário 14).
+    
+    NÃO reescreve o planejamento reverso — apenas calcula projeção ajustada:
+    - Ritmo real = tempo_realizado / tempo_planejado (dos blocos concluídos)
+    - Domínio médio dos tópicos estudados
+    - Projeção: horas restantes / ritmo_real = dias necessários
+    - Compara com dias_restantes reais
+    
+    Retorna dict com métricas de ajuste para a interface.
+    """
+    blocos_concluidos = [b for b in plano.sequencia if b.estado == "concluido"]
+    if not blocos_concluidos:
+        return {
+            "ritmo_real": None,
+            "dominio_medio": None,
+            "horas_restantes_projetadas": None,
+            "dias_necessarios_projetados": None,
+            "dias_restantes": plano.dias_restantes,
+            "alerta": "Nenhum bloco concluído ainda — sem base para ajuste",
+        }
+    
+    # Ritmo real
+    tempo_planejado = sum(b.duracao_planejada_min for b in blocos_concluidos)
+    tempo_realizado = sum(b.duracao_realizada_min for b in blocos_concluidos)
+    ritmo_real = tempo_realizado / tempo_planejado if tempo_planejado > 0 else 1.0
+    
+    # Domínio médio dos tópicos concluídos
+    topicos_com_dominio = []
+    for b in blocos_concluidos:
+        if b.topico_id is not None:
+            topico = db.get(Topic, b.topico_id)
+            if topico is not None and topico.dominio is not None:
+                topicos_com_dominio.append(topico.dominio)
+    
+    dominio_medio = sum(topicos_com_dominio) / len(topicos_com_dominio) if topicos_com_dominio else None
+    
+    # Horas restantes do planejamento original
+    horas_restantes = plano.horas_liquidas_total - (tempo_realizado / 60.0)
+    
+    # Projeção com ritmo real
+    if ritmo_real > 0:
+        horas_necessarias_projetadas = horas_restantes / ritmo_real
+    else:
+        horas_necessarias_projetadas = float('inf')
+    
+    # Dias necessários (assumindo horas/dia do planejamento)
+    if plano.dias_restantes > 0:
+        horas_por_dia_planejado = plano.horas_liquidas_total / max(1, (plano.data_prova - plano.data_inicio).days)
+        dias_necessarios = horas_necessarias_projetadas / max(0.1, horas_por_dia_planejado)
+    else:
+        dias_necessarios = float('inf')
+    
+    alerta = None
+    if dias_necessarios > plano.dias_restantes * 1.2:
+        alerta = (
+            f"Ritmo atual ({ritmo_real:.1%}) projeta {dias_necessarios:.0f} dias necessários "
+            f"vs {plano.dias_restantes} restantes — considere aumentar horas/semana ou priorizar"
+        )
+    elif ritmo_real < 0.5:
+        alerta = f"Ritmo real baixo ({ritmo_real:.1%}) — blocos levam mais que o planejado"
+    
+    return {
+        "ritmo_real": round(ritmo_real, 2),
+        "dominio_medio": round(dominio_medio, 3) if dominio_medio is not None else None,
+        "horas_restantes_projetadas": round(horas_necessarias_projetadas, 1),
+        "dias_necessarios_projetados": round(dias_necessarios, 1),
+        "dias_restantes": plano.dias_restantes,
+        "alerta": alerta,
+    }
+
+
+def recomendar_proximo_bloco_evidencia(db: Session, plano: PreparationPlan) -> StudyBlock | None:
+    """Próximo bloco após recalcular as prioridades por evidência (cenário 11).
+
+    Recalcula domínio/prioridade persistidos a partir das tentativas e
+    delega a escolha a `proximo_bloco` — fonte única, sem lógica de
+    ordenação duplicada. Útil como comando explícito (CLI
+    `proximo-evidencia`); o fluxo principal (`estado_ciclo`/ponteiro)
+    usa as prioridades já persistidas, recalculadas no `encerrar_bloco`.
+    """
+    recalcular_prioridades_evidencia(db, plano)
+    return proximo_bloco(db, plano)
 
 
 # ---------- Leitura para CLI/GUI ----------
@@ -514,6 +1294,18 @@ def _motivo_recomendacao(
         return "Retomar: a última sessão foi interrompida neste bloco."
     if bloco.estado == "adiado":
         return "Bloco adiado voltou para a fila."
+    # Etapa 3: com domínio medido, o motivo declara a evidência (lacuna,
+    # prioridade calculada) em vez de fingir certeza genérica.
+    topico = bloco.topico
+    if topico is not None and topico.dominio is not None:
+        lacuna = 1.0 - topico.dominio
+        motivo = (
+            f"Prioridade por evidência: domínio medido {topico.dominio:.0%} "
+            f"(lacuna {lacuna:.0%})"
+        )
+        if topico.prioridade_evidencia is not None:
+            motivo += f" · prioridade {topico.prioridade_evidencia:.2f}"
+        return motivo + "."
     return "Próximo bloco da sequência do ciclo."
 
 
@@ -528,6 +1320,8 @@ def estado_ciclo(db: Session) -> dict:
             "sessao_em_andamento": None,
             "sequencia": [],
             "posicoes_disponiveis": posicoes_disponiveis(db),
+            "revisoes_pendentes": [],
+            "revisoes_pendentes_total": 0,
             "avisos": ["Nenhum ciclo ativo."],
         }
 
@@ -569,11 +1363,35 @@ def estado_ciclo(db: Session) -> dict:
         sessao_info = {
             "block_id": sessao.block_id,
             "rotulo": _rotulo(bloco_sessao),
-            "inicio": sessao.inicio.isoformat() if sessao.inicio else None,
+            # Contexto estruturado (prompt 02): a interface monta links
+            # filtrados (questões do assunto) sem parsing do rótulo.
+            "disciplina": bloco_sessao.disciplina_nome if bloco_sessao else None,
+            "topico": bloco_sessao.topico_texto if bloco_sessao else None,
+            "inicio": _inicio_legivel(sessao.inicio),
+            # Dificuldades DESTA sessão (prompt 02, lote 5): a interface
+            # lista o que foi registrado — só a sessão aberta, nunca o
+            # histórico inteiro do bloco. Mais recentes primeiro.
+            "dificuldades": [
+                {
+                    "motivo": d.motivo,
+                    "disciplina": d.disciplina_nome,
+                    "topico": d.topico_texto,
+                    "criado_em": (
+                        d.criado_em.strftime("%d/%m/%Y %H:%M")
+                        if d.criado_em is not None
+                        else ""
+                    ),
+                }
+                for d in reversed(_dificuldades_do_bloco(db, bloco_sessao))
+                if bloco_sessao is not None and d.session_id == sessao.id
+            ]
+            if bloco_sessao is not None
+            else [],
         }
 
     proximo_info = None
     if proximo is not None:
+        topico_proximo = proximo.topico
         proximo_info = {
             "id": proximo.id,
             "ordem": proximo.ordem,
@@ -585,6 +1403,16 @@ def estado_ciclo(db: Session) -> dict:
             "duracao_planejada_min": proximo.duracao_planejada_min,
             "duracao_realizada_min": proximo.duracao_realizada_min,
             "motivo": _motivo_recomendacao(proximo, sessao),
+            # Evidência declarada (Etapa 3): None = não medido, nunca 0/falseado
+            "dominio": topico_proximo.dominio if topico_proximo else None,
+            "prioridade_evidencia": (
+                topico_proximo.prioridade_evidencia if topico_proximo else None
+            ),
+            "amostra_tentativas": (
+                len(_tentativas_independentes_topico(db, proximo.topico_id))
+                if proximo.topico_id is not None
+                else None
+            ),
         }
 
     avisos: list[str] = []
@@ -595,7 +1423,30 @@ def estado_ciclo(db: Session) -> dict:
             "Todos os blocos foram resolvidos — encerre o ciclo quando quiser."
         )
 
+    # Revisões vencidas para o passo 4 da sessão (prompt 02, lote 5):
+    # total real + teto de exibição — a lista completa continua no
+    # `questoes revisao`; aqui é contexto da sessão, não gestão.
+    from athenai.questions.tentativas import obter_revisoes_pendentes
+
+    pendentes = obter_revisoes_pendentes(db)
+    revisoes_info = []
+    for card in pendentes[:10]:
+        disciplina_c, assunto_c = _interpretar_cartao(card)
+        revisoes_info.append(
+            {
+                "disciplina": disciplina_c,
+                "assunto": assunto_c or card.escopo_chave,
+                "proxima_revisao": (
+                    card.proxima_revisao.isoformat()
+                    if card.proxima_revisao is not None
+                    else None
+                ),
+            }
+        )
+
     return {
+        "revisoes_pendentes": revisoes_info,
+        "revisoes_pendentes_total": len(pendentes),
         "ciclo": {
             "estado": plano.estado,
             "edital": edital.chave if edital is not None else None,

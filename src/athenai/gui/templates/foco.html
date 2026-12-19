@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% set pagina = 'foco' %}
+{% block title %}Foco - AthenAI{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Foco</h1>
+        <p class="subtitulo">
+            Bloqueio de distrações enquanto você estuda: sites no /etc/hosts,
+            processos de fundo e políticas de navegador — ligado ao ciclo ou sob demanda.
+        </p>
+    </div>
+</div>
+
+{% include "_foco_painel.html" %}
+{% endblock %}

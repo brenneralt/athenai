@@ -61,6 +61,7 @@ from athenai.questions import (
     concluir_diagnostico,
     gerar_relatorio_diagnostico,
     ErroTentativa,
+    ErroVinculoSessao,
     ErroAnalise,
     ErroDiagnostico,
     NIVEL_ASSISTENCIA,
@@ -387,6 +388,33 @@ def _dados_edital(ev) -> dict[str, Any]:
     }
 
 
+def _agregar_acervo_por_chave(linhas: list[dict]) -> None:
+    """Acervo da **chave**, não de uma versão isolada (item de estabilização).
+
+    O documento indexado pode estar numa versão anterior à mais recente — no
+    banco real a v25 está `pendente` sem documento e a v11 tem 775 trechos.
+    Mostrar "sem acervo" seria mentira. Prioridade: `indexado` > `pendente` >
+    `falhou` > `ausente`; empate decide o maior número de trechos.
+    """
+    prioridade = {"indexado": 3, "pendente": 2, "falhou": 1, "ausente": 0}
+    melhor: dict[str, dict] = {}
+    for linha in linhas:
+        acervo = linha.get("acervo") or {"estado": "ausente", "trechos": 0}
+        atual = melhor.get(linha["chave"])
+        if atual is None or (
+            prioridade.get(acervo.get("estado"), 0),
+            int(acervo.get("trechos") or 0),
+        ) > (
+            prioridade.get(atual.get("estado"), 0),
+            int(atual.get("trechos") or 0),
+        ):
+            melhor[linha["chave"]] = dict(acervo)
+    for linha in linhas:
+        linha["acervo_chave"] = melhor.get(
+            linha["chave"], {"estado": "ausente", "trechos": 0}
+        )
+
+
 def cmd_edital_listar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -404,6 +432,7 @@ def cmd_edital_listar(
                 dados = _dados_edital(ev)
                 dados["acervo"] = _dados_acervo(db, ev.id)
                 linhas.append(dados)
+            _agregar_acervo_por_chave(linhas)
             escrever(json.dumps(linhas, ensure_ascii=False))
             return 0
         for ev in editais:
@@ -482,10 +511,37 @@ def cmd_edital_extrair(
                 gateway = ModelGateway(provedores=criar_provedores_padrao())
                 extracao, resposta = extrair_edital(gateway, ev)
             except Exception as erro:  # noqa: BLE001 - provedor ausente/queda é estado
-                escrever(f"Erro na extração: {erro}")
+                import logging
+
+                from athenai.core.audit import registrar_auditoria
+
+                motivo = str(erro)[:300]
+                logging.getLogger(__name__).warning(
+                    "extração falhou (etapa: edital_analyzer) %s v%s: %s",
+                    ev.chave, ev.versao, erro,
+                )
+                # Estado real: `falhou`, nunca pendente eterno. O motivo vai
+                # para a auditoria; repetir é seguro — a extração regrava a
+                # MESMA versão (só `conferido` é bloqueado), sem duplicar.
+                ev.extracao_estado = "falhou"
+                registrar_auditoria(
+                    db,
+                    ator="sistema",
+                    acao="edital_extracao_falhou",
+                    entrada={
+                        "chave": ev.chave,
+                        "versao": ev.versao,
+                        "etapa": "extracao",
+                        "motivo": motivo,
+                    },
+                    reversivel=True,
+                )
+                db.commit()
+                escrever(f"Erro na extração: {motivo}")
                 escrever(
-                    "O edital continua importado e a extração segue 'pendente'; "
-                    "configure um provedor (GEMINI_API_KEY ou FreeLLMAPI) e tente de novo."
+                    "Estado registrado como 'falhou' (nada fica pendente). "
+                    "Configure um provedor (GEMINI_API_KEY ou FreeLLMAPI) e "
+                    "tente de novo — repetir não duplica nada."
                 )
                 return 3
             origem = "gateway"
@@ -759,12 +815,13 @@ def cmd_elegibilidade(
     """Avalia elegibilidade do usuário para um edital (tarefa 5)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
-        from athenai.contests import elegibilidade as mod_eleg
-        from athenai.contests.models import NoticeVersion
+        from athenai.contests import edital as mod_edital
+        # nome real do módulo: `eligibilidade` (o import antigo dizia
+        # "elegibilidade" e derrubava o comando com ImportError)
+        from athenai.contests import eligibilidade as mod_eleg
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Versão utilizável: conferida e com os cargos materializados
+        nv = mod_edital.buscar_versao_util(db, args.chave, exigir_posicoes=True)
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -794,12 +851,12 @@ def cmd_disciplinas_listar(
     """Lista disciplinas e tópicos do conteúdo programático de um edital (tarefa 6)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
-        from athenai.contests.models import Discipline, NoticeVersion, Topic
+        from athenai.contests import edital as mod_edital
+        from athenai.contests.models import Discipline, Topic
         from sqlalchemy.orm import joinedload
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Versão utilizável: conferida e com os cargos materializados
+        nv = mod_edital.buscar_versao_util(db, args.chave, exigir_posicoes=True)
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -832,11 +889,10 @@ def cmd_compatibilidade(
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         from athenai.contests import compatibilidade as mod_comp
-        from athenai.contests.models import NoticeVersion
+        from athenai.contests import edital as mod_edital
 
-        nv = db.query(NoticeVersion).filter_by(chave=args.chave).order_by(
-            NoticeVersion.versao.desc()
-        ).first()
+        # Versão utilizável: conferida e com os cargos materializados
+        nv = mod_edital.buscar_versao_util(db, args.chave, exigir_posicoes=True)
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
@@ -877,24 +933,35 @@ def cmd_plano(
     """Gera plano semanal reverso até a prova (tarefa 8)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
+        from athenai.contests import edital as mod_edital
         from athenai.contests import planejamento as mod_plan
         from athenai.contests.integracao_conhecimento import (
             gerar_plano_com_conhecimento,
             imprimir_plano_com_conhecimento,
         )
-        from athenai.contests.models import NoticeVersion
 
-        # Respeita --versao se informado, senão pega a mais recente
-        query = db.query(NoticeVersion).filter_by(chave=args.chave)
-        if getattr(args, "versao", None) is not None:
-            query = query.filter_by(versao=args.versao)
-        else:
-            query = query.order_by(NoticeVersion.versao.desc())
-        nv = query.first()
-        
+        # Versão utilizável: prefere `conferido` COM os cargos materializados
+        # (sem isso a v18 — conferida, sem `Position` — vencia a v11).
+        nv = mod_edital.buscar_versao_util(
+            db, args.chave, versao=getattr(args, "versao", None), exigir_posicoes=True
+        )
+
         if nv is None:
             escrever(f"Edital não encontrado: {args.chave}")
             return 2
+
+        # Avisa quando não está usando a versão mais recente (ela pode estar
+        # pendente): o usuário precisa saber qual versão gerou o plano.
+        mais_recente = db.query(mod_edital.NoticeVersion).filter_by(chave=args.chave).order_by(
+            mod_edital.NoticeVersion.versao.desc()
+        ).first()
+        if mais_recente is not None and mais_recente.versao > nv.versao:
+            escrever(
+                f"Usando {nv.chave} v{nv.versao} ({nv.extracao_estado}) — "
+                f"a mais recente (v{mais_recente.versao}) está "
+                f"{mais_recente.extracao_estado}."
+            )
+
         if nv.extracao_estado != "conferido":
             escrever(f"Erro: edital deve estar 'conferido' (atual: {nv.extracao_estado})")
             return 2
@@ -904,16 +971,22 @@ def cmd_plano(
             from athenai.contests.models import Position
             posicoes = db.query(Position).filter_by(notice_version_id=nv.id).all()
             if not posicoes:
-                escrever("Nenhuma posição materializada neste edital.")
+                escrever(
+                    f"Nenhuma posição materializada em {nv.chave} v{nv.versao} — "
+                    "extraia e revise o edital antes de gerar o plano."
+                )
                 return 0
-            
+
             for pos in posicoes:
                 plano = gerar_plano_com_conhecimento(db, pos, notice_version_id=nv.id)
                 imprimir_plano_com_conhecimento(plano, escrever, mostrar_materiais=True)
         else:
             planos = mod_plan.gerar_plano_para_edital(db, nv.id)
             if not planos:
-                escrever("Nenhuma posição materializada neste edital.")
+                escrever(
+                    f"Nenhuma posição materializada em {nv.chave} v{nv.versao} — "
+                    "extraia e revise o edital antes de gerar o plano."
+                )
                 return 0
 
             for plano in planos:
@@ -957,19 +1030,28 @@ def _resolver_posicao_ciclo(db, args) -> int:
     )
 
 
-def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None) -> None:
-    """Mostra o estado do ciclo (JSON para a interface, texto para o terminal)."""
+def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None,
+                    resumo_sessao: dict | None = None) -> None:
+    """Mostra o estado do ciclo (JSON para a interface, texto para o terminal).
+
+    `resumo_sessao` (lote 7): presente só no bloco-encerrar — no JSON
+    vai como chave `resumo_sessao`; no texto vira a linha final.
+    """
     from athenai.contests import ciclo as mod_ciclo
 
     estado = mod_ciclo.estado_ciclo(db)
     if getattr(args, "json", False):
         if mensagem:
             estado = {"mensagem": mensagem, **estado}
+        if resumo_sessao is not None:
+            estado = {"resumo_sessao": resumo_sessao, **estado}
         escrever(json.dumps(estado, ensure_ascii=False, indent=2))
         return
     if mensagem:
         escrever(mensagem)
     escrever(mod_ciclo.resumo_texto(estado))
+    if resumo_sessao is not None:
+        escrever(mod_ciclo.resumo_sessao_texto(resumo_sessao))
 
 
 def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> int:
@@ -1005,19 +1087,46 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 sessao = mod_ciclo.iniciar_bloco(db, getattr(args, "bloco", None))
                 db.commit()
                 bloco = db.get(StudyBlock, sessao.block_id)
+                # Integração foco: ativa bloqueio junto ao bloco (se ligado)
+                from athenai.focus.integracao import _msg_aplicacao, ativar_foco_no_bloco
+                resumo_foco = ativar_foco_no_bloco(db, bloco.id)
+                db.commit()
                 _imprimir_ciclo(
                     db, args, escrever,
-                    f"Sessão iniciada: {mod_ciclo._rotulo(bloco)}",
+                    f"Sessão iniciada: {mod_ciclo._rotulo(bloco)}{_msg_aplicacao(resumo_foco)}",
                 )
                 return 0
 
             if sub == "bloco-encerrar":
+                # Resumo da sessão que vai fechar (lote 7): captura a
+                # sessão aberta DO BLOCO-ALVO antes — depois do
+                # encerramento ela não está mais "aberta" para a
+                # consulta usual. Sem sessão aberta, não há resumo.
+                _plano_antes = mod_ciclo.plano_ativo(db)
+                _sessao_antes = None
+                if _plano_antes is not None:
+                    _alvo_antes = mod_ciclo._bloco_alvo(
+                        db, _plano_antes, getattr(args, "bloco", None)
+                    )
+                    _sessao_antes = mod_ciclo._sessao_aberta_do_bloco(
+                        db, _alvo_antes
+                    )
                 bloco = mod_ciclo.encerrar_bloco(
                     db,
                     getattr(args, "bloco", None),
                     resultado=args.resultado,
                     motivo=getattr(args, "motivo", None),
                 )
+                db.commit()
+                resumo_sessao = None
+                if _sessao_antes is not None:
+                    from athenai.questions.models import StudySession as _SS
+                    _sessao_fechada = db.get(_SS, _sessao_antes.id)
+                    if _sessao_fechada is not None:
+                        resumo_sessao = mod_ciclo.resumir_sessao(db, _sessao_fechada)
+                # Integração foco: desativa bloqueio ao fim do bloco
+                from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
+                resumo_foco = desativar_foco_no_bloco(db)
                 db.commit()
                 if args.resultado == "concluido":
                     proximo = mod_ciclo.proximo_bloco(
@@ -1033,7 +1142,8 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                         f"Sessão interrompida em {mod_ciclo._rotulo(bloco)} — "
                         "o ciclo continua exatamente neste bloco."
                     )
-                _imprimir_ciclo(db, args, escrever, msg)
+                _imprimir_ciclo(db, args, escrever, f"{msg}{_msg_aplicacao(resumo_foco)}",
+                                resumo_sessao=resumo_sessao)
                 return 0
 
             if sub == "bloco-adiar":
@@ -1042,9 +1152,12 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     motivo=getattr(args, "motivo", None),
                 )
                 db.commit()
+                from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
+                resumo_foco = desativar_foco_no_bloco(db)
+                db.commit()
                 _imprimir_ciclo(
                     db, args, escrever,
-                    f"Bloco adiado: {mod_ciclo._rotulo(bloco)}.",
+                    f"Bloco adiado: {mod_ciclo._rotulo(bloco)}.{_msg_aplicacao(resumo_foco)}",
                 )
                 return 0
 
@@ -1053,9 +1166,12 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     db, getattr(args, "bloco", None), motivo=args.motivo
                 )
                 db.commit()
+                from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
+                resumo_foco = desativar_foco_no_bloco(db)
+                db.commit()
                 _imprimir_ciclo(
                     db, args, escrever,
-                    f"Bloco pulado: {mod_ciclo._rotulo(bloco)}.",
+                    f"Bloco pulado: {mod_ciclo._rotulo(bloco)}.{_msg_aplicacao(resumo_foco)}",
                 )
                 return 0
 
@@ -1063,6 +1179,196 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 mod_ciclo.concluir_ciclo(db)
                 db.commit()
                 _imprimir_ciclo(db, args, escrever, "Ciclo encerrado.")
+                return 0
+
+            if sub == "dificuldade":
+                dificuldade = mod_ciclo.registrar_dificuldade(
+                    db, getattr(args, "bloco", None), motivo=args.motivo
+                )
+                db.commit()
+                alvo = dificuldade.topico_texto or dificuldade.disciplina_nome
+                _imprimir_ciclo(
+                    db,
+                    args,
+                    escrever,
+                    f"Dificuldade registrada em «{alvo}» — recomendação de "
+                    "reforço adicionada ao fim da sequência.",
+                )
+                return 0
+
+            if sub == "revisoes":
+                criados = mod_ciclo.sincronizar_revisoes(db)
+                db.commit()
+                if criados:
+                    msg = f"{len(criados)} revisão(ões) SM-2 vencida(s) incluída(s) no ciclo."
+                else:
+                    msg = "Nenhuma revisão vencida a incluir."
+                _imprimir_ciclo(db, args, escrever, msg)
+                return 0
+
+            # Etapa 3: Domínio, Priorização, Ajuste
+            if sub == "dominio":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                if args.topico is not None:
+                    topico_id = args.topico
+                    dominio = mod_ciclo.calcular_dominio_topico(db, topico_id)
+                    if args.atualizar:
+                        dominio = mod_ciclo.atualizar_dominio_topico(db, topico_id)
+                    
+                    if args.json:
+                        import json
+                        escrever(json.dumps({"topico_id": topico_id, "dominio": dominio}, ensure_ascii=False))
+                    else:
+                        if dominio is None:
+                            escrever(f"Tópico {topico_id}: sem evidência suficiente para calcular domínio")
+                        else:
+                            escrever(f"Tópico {topico_id}: domínio = {dominio:.3f}")
+                            if args.atualizar:
+                                escrever("  → persistido no tópico")
+                else:
+                    # Todos os tópicos do ciclo
+                    resultado = mod_ciclo.atualizar_dominio_todos_topicos(db, plano)
+                    if args.json:
+                        import json
+                        escrever(json.dumps({str(k): v for k, v in resultado.items()}, ensure_ascii=False))
+                    else:
+                        for topico_id, dominio in resultado.items():
+                            if dominio is None:
+                                escrever(f"  Tópico {topico_id}: sem evidência")
+                            else:
+                                escrever(f"  Tópico {topico_id}: domínio = {dominio:.3f}")
+                db.commit()
+                return 0
+
+            if sub == "prioridade":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                if args.topico is not None:
+                    # Calcular para um tópico específico
+                    # Precisa obter disciplina e peso
+                    from athenai.questions.models import Topic
+                    topico = db.get(Topic, args.topico)
+                    if topico is None:
+                        escrever(f"Tópico {args.topico} não encontrado.")
+                        return 2
+                    
+                    # Buscar peso da disciplina no plano
+                    peso = 1.0
+                    for disc in plano.position.disciplinas:
+                        if disc.nome == topico.disciplina.nome:
+                            peso = disc.peso or 1.0
+                            break
+                    
+                    prioridade = mod_ciclo.calcular_prioridade_evidencia(db, plano, args.topico, topico.disciplina.nome, peso)
+                    
+                    if args.json:
+                        import json
+                        escrever(json.dumps({"topico_id": args.topico, "prioridade_evidencia": prioridade}, ensure_ascii=False))
+                    else:
+                        if prioridade is None:
+                            escrever(f"Tópico {args.topico}: sem domínio calculado — prioridade não disponível")
+                        else:
+                            escrever(f"Tópico {args.topico}: prioridade_evidencia = {prioridade:.4f}")
+                else:
+                    # Todos os tópicos do ciclo
+                    resultado = mod_ciclo.recalcular_prioridades_evidencia(db, plano)
+                    if args.json:
+                        import json
+                        escrever(json.dumps({str(k): v for k, v in resultado.items()}, ensure_ascii=False))
+                    else:
+                        # Ordenar por prioridade decrescente
+                        ordenados = sorted(
+                            [(k, v) for k, v in resultado.items() if v is not None],
+                            key=lambda x: x[1],
+                            reverse=True
+                        )
+                        for topico_id, prioridade in ordenados:
+                            topico = db.get(Topic, topico_id)
+                            nome = topico.texto if topico else f"id:{topico_id}"
+                            escrever(f"  {nome} (tópico {topico_id}): {prioridade:.4f}")
+                        sem_prioridade = [k for k, v in resultado.items() if v is None]
+                        if sem_prioridade:
+                            escrever(f"  {len(sem_prioridade)} tópico(s) sem domínio calculado")
+                db.commit()
+                return 0
+
+            if sub == "ajuste":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                ajuste = mod_ciclo.ajustar_plano_desempenho_real(db, plano)
+                
+                if args.json:
+                    import json
+                    escrever(json.dumps(ajuste, ensure_ascii=False, default=str))
+                else:
+                    escrever("=== Ajuste de Plano (Desempenho Real) ===")
+                    if ajuste["ritmo_real"] is not None:
+                        escrever(f"Ritmo real: {ajuste['ritmo_real']:.1%}")
+                    else:
+                        escrever("Ritmo real: —")
+                    
+                    if ajuste["dominio_medio"] is not None:
+                        escrever(f"Domínio médio tópicos estudados: {ajuste['dominio_medio']:.3f}")
+                    else:
+                        escrever("Domínio médio: —")
+                    
+                    escrever(f"Dias restantes até a prova: {ajuste['dias_restantes']}")
+                    escrever(f"Dias necessários (projetados): {ajuste['dias_necessarios_projetados']:.1f}")
+                    escrever(f"Horas restantes (planejado): {plano.horas_liquidas_total - sum(b.duracao_realizada_min for b in plano.sequencia if b.estado == 'concluido')/60:.1f}")
+                    escrever(f"Horas necessárias (projetadas): {ajuste['horas_restantes_projetadas']:.1f}")
+                    
+                    if ajuste["alerta"]:
+                        escrever(f"\n⚠ ALERTA: {ajuste['alerta']}")
+                    else:
+                        escrever("\n✓ Ritmo dentro do esperado")
+                return 0
+
+            if sub == "proximo-evidencia":
+                plano = mod_ciclo.plano_ativo(db)
+                if plano is None:
+                    escrever("Nenhum ciclo ativo.")
+                    return 2
+                
+                bloco = mod_ciclo.recomendar_proximo_bloco_evidencia(db, plano)
+                
+                if args.json:
+                    import json
+                    if bloco:
+                        escrever(json.dumps({
+                            "bloco_id": bloco.id,
+                            "ordem": bloco.ordem,
+                            "disciplina": bloco.disciplina_nome,
+                            "topico": bloco.topico_texto,
+                            "tipo": bloco.tipo,
+                            "duracao_min": bloco.duracao_planejada_min,
+                            "estado": bloco.estado,
+                            "topico_dominio": bloco.topico.dominio if bloco.topico else None,
+                            "topico_prioridade": bloco.topico.prioridade_evidencia if bloco.topico else None,
+                        }, ensure_ascii=False))
+                    else:
+                        escrever(json.dumps({"bloco": None}, ensure_ascii=False))
+                else:
+                    if bloco:
+                        escrever(f"Próximo bloco (por evidência):")
+                        escrever(f"  #{bloco.ordem} — {bloco.disciplina_nome} — {bloco.topico_texto or '(sem tópico)'}")
+                        escrever(f"  Tipo: {bloco.tipo} | {bloco.duracao_planejada_min} min | Estado: {bloco.estado}")
+                        if bloco.topico:
+                            if bloco.topico.dominio is not None:
+                                escrever(f"  Domínio do tópico: {bloco.topico.dominio:.3f}")
+                            if bloco.topico.prioridade_evidencia is not None:
+                                escrever(f"  Prioridade evidência: {bloco.topico.prioridade_evidencia:.4f}")
+                    else:
+                        escrever("Nenhum bloco em aberto no ciclo.")
                 return 0
 
         except mod_ciclo.ErroCiclo as erro:
@@ -1088,9 +1394,14 @@ def cmd_vault_exportar(
         )
         return 2
 
+    escopo = getattr(args, "escopo", None)
     Sessao = Sessao or _abrir_db()
-    with Sessao() as db:
-        resumo = exportar_vault(db, vault)
+    try:
+        with Sessao() as db:
+            resumo = exportar_vault(db, vault, escopo=escopo)
+    except ValueError as exc:
+        escrever(f"Erro no escopo: {exc}")
+        return 2
 
     escrever(
         f"Cofre: {resumo.vault} — {len(resumo.notas)} nota(s): "
@@ -1101,6 +1412,61 @@ def cmd_vault_exportar(
         if nota.acao != "inalterada":
             escrever(f"  [{nota.acao}] {nota.tipo}: {nota.caminho}")
     escrever("Exportação de mão única: o que você escrever fora das regiões geradas foi preservado.")
+    return 0
+
+
+def cmd_vault_sincronizar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Processa a fila de sincronização (outbox) do cofre Obsidian."""
+    from athenai.vault.sincronizar import sincronizar
+
+    settings = Settings.from_env()
+    vault = Path(args.vault) if getattr(args, "vault", None) else settings.vault_path
+    if vault is None:
+        escrever(
+            "Cofre do Obsidian não configurado: defina ATHENAI_VAULT_PATH "
+            "no .env ou informe --vault."
+        )
+        return 2
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        resumo = sincronizar(
+            db,
+            vault,
+            limite=args.limite,
+            max_tentativas=args.max_tentativas,
+        )
+
+    escrever(
+        f"Sincronização — processados: {resumo['processados']}, "
+        f"falhas: {resumo['falhas']}, "
+        f"pulados (backoff): {resumo['pulados_backoff']}, "
+        f"restantes: {resumo['restantes']}, "
+        f"órfãos recuperados: {resumo['orfaos']}"
+    )
+    if resumo.get("last_sync_at") is not None:
+        escrever(f"Última sincronização bem-sucedida: {resumo['last_sync_at'].isoformat(sep=' ', timespec='seconds')}")
+    else:
+        escrever("Houve falhas — última sincronização bem-sucedida não atualizada.")
+    return 0 if resumo["falhas"] == 0 else 1
+
+
+def cmd_vault_status(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra o estado da fila de sincronização do cofre."""
+    from athenai.vault.sincronizar import resumo_fila
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        resumo = resumo_fila(db)
+
+    escrever("Fila de sincronização (vault_sync_outbox):")
+    for estado in ("pending", "processing", "done", "failed"):
+        escrever(f"  {estado}: {resumo[estado]}")
+    escrever(f"  total: {resumo['total']}")
     return 0
 
 
@@ -1343,6 +1709,10 @@ def main(argv: list[str] | None = None) -> int:
     plano.add_argument("--versao", type=int, default=None, help="versão específica")
     plano.add_argument("--com-conhecimento", action="store_true", help="incluir referências de material do Knowledge Engine (Fase 3)")
 
+    # Foco / Bloqueio de distrações (inspirado no open-turkey)
+    from athenai.focus.cli import montar_parser_foco
+    montar_parser_foco(sub)
+
     # Ciclo contínuo de estudos (ADR-010, Etapa 1)
     ciclo = sub.add_parser("ciclo", help="ciclo contínuo de estudos: sequência, retomada e execução (ADR-010)")
     sub_ciclo = ciclo.add_subparsers(dest="subcomando", required=True)
@@ -1381,6 +1751,42 @@ def main(argv: list[str] | None = None) -> int:
     c_concluir = sub_ciclo.add_parser("concluir", help="encerrar o ciclo (exige todos os blocos resolvidos)")
     c_concluir.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    c_dificuldade = sub_ciclo.add_parser(
+        "dificuldade", help="registrar dificuldade na sessão aberta do bloco (Etapa 2)"
+    )
+    c_dificuldade.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o atual)")
+    c_dificuldade.add_argument("--motivo", required=True, help="o que o estudante não entendeu")
+    c_dificuldade.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_revisoes = sub_ciclo.add_parser(
+        "revisoes", help="inclui revisões SM-2 vencidas como atividades do ciclo (Etapa 2)"
+    )
+    c_revisoes.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    # Etapa 3: Domínio, Retenção, Transferência, Priorização, Ajuste
+    c_dominio = sub_ciclo.add_parser(
+        "dominio", help="calcular e mostrar domínio dos tópicos (Etapa 3)"
+    )
+    c_dominio.add_argument("--topico", type=int, default=None, help="ID do tópico específico (padrão: todos do ciclo)")
+    c_dominio.add_argument("--atualizar", action="store_true", help="persistir o domínio calculado no tópico")
+    c_dominio.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_prioridade = sub_ciclo.add_parser(
+        "prioridade", help="calcular e mostrar prioridade por evidência (Etapa 3)"
+    )
+    c_prioridade.add_argument("--topico", type=int, default=None, help="ID do tópico específico (padrão: todos do ciclo)")
+    c_prioridade.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_ajuste = sub_ciclo.add_parser(
+        "ajuste", help="mostrar ajuste de plano baseado em desempenho real (Etapa 3)"
+    )
+    c_ajuste.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_proximo_evidencia = sub_ciclo.add_parser(
+        "proximo-evidencia", help="próximo bloco recomendado considerando prioridade por evidência (Etapa 3)"
+    )
+    c_proximo_evidencia.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     # Biblioteca de editais históricos (para comparação)
     sub_bib = sub.add_parser("biblioteca", help="gerenciar biblioteca de editais históricos")
     sub_bib_sub = sub_bib.add_subparsers(dest="subcomando", required=True)
@@ -1399,7 +1805,7 @@ def main(argv: list[str] | None = None) -> int:
     criar.add_argument("--arquivada", action="store_true", default=False, help="criar como arquivada")
 
     listar_t = sub_trilha.add_parser("listar", help="listar trilhas")
-    listar_t.add_argument("--arquivadas", action="store_true", default=False, help="incluir trilhas arquivadas")
+    listar_t.add_argument("--arquivadas", nargs="?", const="true", default="false", choices=["false", "true", "only"], help="filtrar arquivadas: (sem valor/true)=todas, false=ativas, only=só arquivadas")
     listar_t.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     add_pos = sub_trilha.add_parser("adicionar-posicao", help="associar posição a uma trilha")
@@ -1420,19 +1826,46 @@ def main(argv: list[str] | None = None) -> int:
     mostrar.add_argument("nome", help="nome da trilha")
     mostrar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    editar = sub_trilha.add_parser("editar", help="editar trilha (nome e/ou escolaridade)")
+    editar.add_argument("nome", help="nome atual da trilha")
+    editar.add_argument("--nome", dest="novo_nome", default=None, help="novo nome da trilha")
+    editar.add_argument("--escolaridade", default=None, help="nova escolaridade (vazio para limpar)")
+
     pos = sub_trilha.add_parser("posicoes", help="listar posições disponíveis para associar (ADR-006)")
     pos.add_argument("--json", action="store_true", help="saída estruturada para a interface")
     criar.set_defaults(func=cmd_trilha_criar)
     listar_t.set_defaults(func=cmd_trilha_listar)
     add_pos.set_defaults(func=cmd_trilha_adicionar_posicao)
     rem_pos.set_defaults(func=cmd_trilha_remover_posicao)
+    mostrar.set_defaults(func=cmd_trilha_mostrar)
+    editar.set_defaults(func=cmd_trilha_editar)
     pos.set_defaults(func=cmd_trilha_posicoes)
 
     # Exportação para o Obsidian (GEMINI 5.7 e 11, tarefa 9)
-    vault = sub.add_parser("vault", help="exportação de mão única para o Obsidian (5.7, tarefa 9)")
+    vault = sub.add_parser("vault", help="exportação e sincronização do cofre Obsidian (5.7, tarefa 9)")
     vault_sub = vault.add_subparsers(dest="subcomando", required=True)
     exp = vault_sub.add_parser("exportar", help="escrever/atualizar notas no cofre (idempotente)")
     exp.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
+    exp.add_argument(
+        "--escopo",
+        nargs="+",
+        default=None,
+        help=(
+            "tipos de nota a exportar (ex.: questoes erros); "
+            "aceita plural (questoes, erros, assuntos, conceitos-fracos, "
+            "materiais, revisoes, simulados, ciclos, historicos) e "
+            "canônico (perfil, edital, cargo, plano, disciplina, indice, "
+            "assunto, questao, erro, conceito_fraco, material, revisao, "
+            "simulado, ciclo, historico); omitir = exportar tudo"
+        ),
+    )
+
+    sync = vault_sub.add_parser("sincronizar", help="processar fila de sincronização (outbox)")
+    sync.add_argument("--vault", default=None, help="caminho do cofre (padrão: ATHENAI_VAULT_PATH)")
+    sync.add_argument("--limite", type=int, default=50, help="máx. itens a processar (padrão: 50)")
+    sync.add_argument("--max-tentativas", type=int, default=5, help="teto de tentativas por item (padrão: 5)")
+
+    status = vault_sub.add_parser("status", help="ver estado da fila de sincronização")
 
     # Simulados (Fase 2, GEMINI 10.4)
     sim = sub.add_parser("simulado", help="simulados: gerar, executar, corrigir, relatório (Fase 2)")
@@ -1464,6 +1897,16 @@ def main(argv: list[str] | None = None) -> int:
 
     sim_listar = sub_sim.add_parser("listar", help="listar simulados")
     sim_listar.add_argument("--edital", default=None, help="filtrar por edital")
+    sim_listar.add_argument("--json", action="store_true", help="saída estruturada para a GUI")
+
+    sim_arquivar = sub_sim.add_parser("arquivar", help="arquivar simulado (concluído ou rascunho)")
+    sim_arquivar.add_argument("simulado_id", type=int)
+    sim_arquivar.add_argument("--desarquivar", action="store_true", help="restaurar simulado arquivado")
+
+    sim_item = sub_sim.add_parser("item", help="ver questão específica do simulado (navegação questão-a-questão)")
+    sim_item.add_argument("simulado_id", type=int, help="ID do simulado")
+    sim_item.add_argument("ordem", type=int, help="ordem da questão no simulado (1, 2, 3...)")
+    sim_item.add_argument("--json", action="store_true", help="saída JSON para GUI")
 
     # Questões, tentativas, erros, revisão espaçada (Fase 2, GEMINI 10)
     quest = sub.add_parser("questoes", help="banco de questões, tentativas, erros, revisão (Fase 2)")
@@ -1476,6 +1919,43 @@ def main(argv: list[str] | None = None) -> int:
     imp_q.add_argument("--ano-default", type=int, default=None)
     imp_q.add_argument("--orgao-default", default=None)
     imp_q.add_argument("--cargo-default", default=None)
+
+    # P0-1 (ADR-013): importação direta de PDF de enunciados
+    imp_pdf = sub_quest.add_parser(
+        "importar-pdf",
+        help="importar questões de PDF de enunciados (sem gabarito, ADR-013 P0-1)",
+    )
+    imp_pdf.add_argument("arquivo", type=Path, help="caminho do PDF")
+    imp_pdf.add_argument("--disciplina", default="Não especificada", help="disciplina de todas as questões")
+    imp_pdf.add_argument("--assunto", default="Não especificado", help="assunto de todas as questões")
+    imp_pdf.add_argument("--banca-default", default=None)
+    imp_pdf.add_argument("--ano-default", type=int, default=None)
+    imp_pdf.add_argument("--orgao-default", default=None)
+    imp_pdf.add_argument("--cargo-default", default=None)
+
+    lst_q = sub_quest.add_parser("listar", help="listar questões do banco (a GUI consome --json)")
+    lst_q.add_argument("--limite", type=int, default=50)
+    lst_q.add_argument("--disciplina", default=None)
+    lst_q.add_argument("--assunto", default=None,
+                       help="filtra por assunto (case-insensitive, como --disciplina)")
+    lst_q.add_argument("--todas", action="store_true",
+                       help="inclui anuladas e sem gabarito (padrão: só praticáveis)")
+    lst_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    show_q = sub_quest.add_parser(
+        "mostrar", help="mostrar uma questão com alternativas (a GUI consome --json; sem gabarito)"
+    )
+    show_q.add_argument("questao_id", type=int, help="ID da questão")
+    show_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    tent_q = sub_quest.add_parser("tentativas", help="listar tentativas recentes (a GUI consome --json)")
+    tent_q.add_argument("--limite", type=int, default=20)
+    tent_q.add_argument("--disciplina", default=None,
+                        help="filtra pela disciplina da questão (case-insensitive)")
+    tent_q.add_argument("--assunto", default=None,
+                        help="filtra pelo assunto da questão (case-insensitive)")
+    tent_q.add_argument("--apenas-erros", action="store_true", help="somente respostas erradas")
+    tent_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     # Conhecimento / Knowledge Engine (Fase 3, GEMINI 14.4)
     conhec = sub.add_parser("conhecimento", help="Knowledge Engine: ingestão, busca, Q&A (Fase 3)")
@@ -1524,7 +2004,7 @@ def main(argv: list[str] | None = None) -> int:
     tg_k.add_argument("caminho", type=Path, help="pasta da exportação (com result.json) ou o result.json")
     tg_k.add_argument("--oportunidade", type=int, default=None, help="ID da oportunidade")
     tg_k.add_argument("--edital", type=int, default=None, help="ID do edital")
-    tg_k.add_argument("--privados", action="store_true", help="incluir grupos privados")
+    tg_k.add_argument("--privados", action="store_true", help="incluir grupos e canais privados")
     tg_k.add_argument(
         "--termos",
         default="curso,apostila,material,edital,concurso,videoaula,pdf",
@@ -1591,6 +2071,13 @@ def main(argv: list[str] | None = None) -> int:
     resp.add_argument("--confianca", type=int, default=None, help="0-100")
     resp.add_argument("--assistencia", default="independente", choices=list(NIVEL_ASSISTENCIA))
     resp.add_argument("--sessao", default="estudo", choices=list(TIPO_SESSAO))
+    resp.add_argument(
+        "--study-session-id",
+        type=int,
+        default=None,
+        help="ID da StudySession aberta para vincular a tentativa "
+        "(ADR-010 §7); sem vínculo, a tentativa fica independente",
+    )
 
     erro_cmd = sub_quest.add_parser("erro", help="registrar causa de erro de uma tentativa")
     erro_cmd.add_argument("attempt_id", type=int)
@@ -1617,6 +2104,10 @@ def main(argv: list[str] | None = None) -> int:
     grafo_cmd.add_argument("--fracos", action="store_true", help="listar conceitos fracos")
     grafo_cmd.add_argument("--exportar", action="store_true", help="exportar grafo como Markdown (links [[...]])")
 
+    del_q = sub_quest.add_parser("deletar", help="remover uma questão do banco")
+    del_q.add_argument("questao_id", type=int, help="ID da questão a remover")
+    del_q.add_argument("--forcar", "-f", action="store_true", help="não perguntar confirmação")
+
     prof_cmd = sub_quest.add_parser("professor", help="professor adaptativo: aula, resolução guiada, desafio (10.4, 12)")
     prof_cmd.add_argument("modo", choices=["aula", "guiada", "desafio", "dependencia"],
                           help="aula estruturada | resolução guiada | desafio deliberado | dependência de ajuda")
@@ -1626,22 +2117,77 @@ def main(argv: list[str] | None = None) -> int:
     prof_cmd.add_argument("--tipo-desafio", default="tentar_antes",
                           choices=["tentar_antes", "variacao", "inversao", "sem_pista"],
                           help="tipo de desafio deliberado")
+    prof_cmd.add_argument("--edital", default="ibge-03-2026", help="chave do edital-alvo (padrão: ibge-03-2026)")
 
     # Diagnóstico de entrada (Fase 2, GEMINI 5.3, 10.1)
     diag = sub.add_parser("diagnostico", help="diagnóstico de entrada por disciplina dos editais-alvo")
-    diag.add_argument("chave", help="chave do edital-alvo (ex.: ibge-03-2026)")
+    diag.add_argument("chave", nargs="?", default=None, help="chave do edital-alvo (ex.: ibge-03-2026)")
     diag.add_argument("--versao", type=int, default=None, help="versão específica")
     diag.add_argument("--disciplinas", nargs="+", default=None, help="disciplinas (padrão: todas do edital)")
     diag.add_argument("--qtd", type=int, default=5, help="questões por disciplina")
     diag.add_argument("--iniciar", action="store_true", help="iniciar nova sessão")
+    diag.add_argument("--criar-itens", action="store_true", help="criar itens automaticamente (modo não-interativo)")
     diag.add_argument("--continuar", type=int, default=None, help="continuar sessão pelo ID")
     diag.add_argument("--relatorio", type=int, default=None, help="gerar relatório da sessão pelo ID")
     diag.add_argument("--listar", action="store_true", help="listar sessões")
+    diag.add_argument("--sessao", type=int, default=None, help="ID da sessão (para --item)")
+    diag.add_argument("--item", type=int, default=None, help="ver item específico do diagnóstico (navegação questão-a-questão)")
+    diag.add_argument("--responder", type=int, default=None, help="responder item pelo ID (requer --sessao)")
+    diag.add_argument("--resposta", type=str, default=None, help="resposta: A/B/C/D/E/PULEI")
+    diag.add_argument("--tempo", type=int, default=None, help="tempo em segundos (opcional)")
+    diag.add_argument("--confianca", type=int, default=None, help="confiança declarada 0-5 (opcional)")
+    diag.add_argument("--json", action="store_true", help="saída JSON para GUI")
+
+    # Coordenador de estudos (ADR-011, etapa 1 aprovada em 12/12/2026)
+    coord = sub.add_parser("coordenador", help="coordenador de estudos: detecta pendências e propõe ações (ADR-011)")
+    sub_coord = coord.add_subparsers(dest="subcomando", required=True)
+
+    c_rodar = sub_coord.add_parser("rodar", help="executar um tick do Coordenador")
+    c_rodar.add_argument("--dry-run", action="store_true", help="mostra as propostas sem gravar nada (ADR-011 §6)")
+    c_rodar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_caixa = sub_coord.add_parser("caixa", help="caixa de entrada: propostas e painel de saúde")
+    c_caixa.add_argument(
+        "--estado",
+        default="pendente",
+        choices=["pendente", "aprovada", "adiada", "aplicada", "recusada",
+                 "desfeita", "expirada", "falhou", "obsoleta", "todos"],
+        help="filtrar propostas por estado (padrão: pendente)",
+    )
+    c_caixa.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_pausar = sub_coord.add_parser("pausar", help="pausar ações autônomas do Coordenador (ADR-011 §10.4)")
+    c_pausar.add_argument("--motivo", default=None, help="motivo opcional, exibido no painel")
+    c_pausar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_retomar = sub_coord.add_parser("retomar", help="retomar o Coordenador após pausa")
+    c_retomar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_responder = sub_coord.add_parser(
+        "responder",
+        help="responder a uma pergunta do Coordenador (ADR-011 §3.5): texto, --nao-sei ou --pular",
+    )
+    c_responder.add_argument("id", type=int, help="ID da proposta-pergunta (veja `coordenador caixa`)")
+    c_responder.add_argument("--resposta", default=None, help="sua resposta substantiva")
+    c_responder.add_argument("--nao-sei", action="store_true", help="não sei (sem criar fato)")
+    c_responder.add_argument("--pular", action="store_true", help="pular por 14 dias (sem criar fato)")
+    c_responder.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
+    c_desfazer = sub_coord.add_parser(
+        "desfazer",
+        help="desfaz proposta nível 2 aplicada, se nada mudou depois (ADR-011 §10.6)",
+    )
+    c_desfazer.add_argument("id", type=int, help="ID da proposta aplicada (veja `coordenador caixa`)")
+    c_desfazer.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     args = parser.parse_args(argv)
 
     if args.comando == "gui":
         return cmd_gui(args)
+
+    if args.comando == "coordenador":
+        from athenai.coordenador.cli import executar_coordenador
+        return executar_coordenador(args)
 
     if args.comando == "resumo":
         return cmd_resumo(args)
@@ -1682,6 +2228,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "plano":
         return cmd_plano(args)
 
+    if args.comando == "foco":
+        from athenai.focus.cli import executar_foco
+        return executar_foco(args)
+
     if args.comando == "ciclo":
         return cmd_ciclo(args)
 
@@ -1695,7 +2245,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_disciplinas_listar(args)
 
     if args.comando == "vault":
-        return cmd_vault_exportar(args)
+        if args.subcomando == "exportar":
+            return cmd_vault_exportar(args)
+        if args.subcomando == "sincronizar":
+            return cmd_vault_sincronizar(args)
+        if args.subcomando == "status":
+            return cmd_vault_status(args)
 
     if args.comando == "simulado":
         if args.subcomando == "gerar":
@@ -1710,10 +2265,22 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_simulado_relatorio(args)
         if args.subcomando == "listar":
             return cmd_simulado_listar(args)
+        if args.subcomando == "arquivar":
+            return cmd_simulado_arquivar(args)
+        if args.subcomando == "item":
+            return cmd_simulado_item(args)
 
     if args.comando == "questoes":
         if args.subcomando == "importar":
             return cmd_questoes_importar(args)
+        if args.subcomando == "importar-pdf":
+            return cmd_questoes_importar_pdf(args)
+        if args.subcomando == "listar":
+            return cmd_questoes_listar(args)
+        if args.subcomando == "mostrar":
+            return cmd_questoes_mostrar(args)
+        if args.subcomando == "tentativas":
+            return cmd_questoes_tentativas(args)
         if args.subcomando == "responder":
             return cmd_questoes_responder(args)
         if args.subcomando == "erro":
@@ -1724,6 +2291,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_questoes_desempenho(args)
         if args.subcomando == "grafo":
             return cmd_questoes_grafo(args)
+        if args.subcomando == "deletar":
+            return cmd_questoes_deletar(args)
         if args.subcomando == "professor":
             return cmd_questoes_professor(args)
 
@@ -1742,6 +2311,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_trilha_listar(args)
         if args.subcomando == "mostrar":
             return cmd_trilha_mostrar(args)
+        if args.subcomando == "editar":
+            return cmd_trilha_editar(args)
         if args.subcomando == "posicoes":
             return cmd_trilha_posicoes(args)
         if args.subcomando == "adicionar-posicao":
@@ -1752,11 +2323,200 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def _rotulo_questao(q) -> str:
+    """Rótulo legível da questão: disciplina/assunto, contexto da banca e enunciado.
+
+    A GUI exibe este rótulo no lugar do ID numérico (o ID continua sendo o
+    valor enviado; só quem lê a página não precisa saber que ele existe).
+    """
+    enunciado = " ".join((q.enunciado or "").split())
+    if len(enunciado) > 70:
+        enunciado = enunciado[:70] + "…"
+    contexto = " · ".join(
+        p for p in (q.banca, str(q.ano) if q.ano else None, q.orgao) if p
+    )
+    base = " · ".join(p for p in (q.disciplina, q.assunto) if p) or "questão sem disciplina"
+    if contexto:
+        base += f" — {contexto}"
+    return f"{base}: {enunciado}" if enunciado else base
+
+
+def cmd_questoes_listar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista questões do banco (somente leitura; a GUI consome --json)."""
+    from sqlalchemy import select
+
+    from athenai.questions.models import Question
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        stmt = select(Question).order_by(Question.id.desc()).limit(args.limite)
+        if args.disciplina:
+            stmt = stmt.where(Question.disciplina.ilike(args.disciplina))
+        if getattr(args, "assunto", None):
+            stmt = stmt.where(Question.assunto.ilike(args.assunto))
+        if not getattr(args, "todas", False):
+            # Praticáveis só (prompt 01/02): anuladas pela banca e sem
+            # gabarito divulgado não podem ser avaliadas — responder sem
+            # gabarito não tem como comparar. `--todas` mantém a leitura
+            # de gestão (ex.: revisar o acervo) disponível.
+            stmt = stmt.where(
+                Question.anulada.is_(False), Question.gabarito.is_not(None)
+            )
+        questoes = db.execute(stmt).scalars().all()
+        linhas = [
+            {
+                "id": q.id,
+                # id_externo: coluna opcional (Lote B); ausente = None sem quebrar
+                "id_externo": getattr(q, "id_externo", None),
+                "label": _rotulo_questao(q),
+                "disciplina": q.disciplina,
+                "assunto": q.assunto,
+                "banca": q.banca,
+                "ano": q.ano,
+                "orgao": q.orgao,
+                "cargo": q.cargo,
+                # alternativas para a GUI montar o formulário de resposta.
+                # NUNCA gabarito aqui: o usuário responderia olhando a resposta.
+                "alternativas": q.alternativas,
+                # ADR-013 Fase 2: somente com --todas, para a seção "leitura"
+                # (não aparece em Responder/ métricas).
+            }
+            for q in questoes
+        ]
+        if getattr(args, "todas", False):
+            for linha in linhas:
+                q_obj = next(q for q in questoes if q.id == linha["id"])
+                linha["gabarito"] = q_obj.gabarito
+                linha["fonte_arquivo"] = q_obj.fonte_arquivo
+
+    if args.json:
+        escrever(json.dumps(linhas, ensure_ascii=False))
+        return 0
+    if not linhas:
+        escrever("Nenhuma questão no banco.")
+        escrever("Importe um JSON: athenai questoes importar <arquivo>.json")
+        return 0
+    escrever(f"Questões ({len(linhas)}):")
+    for linha in linhas:
+        escrever(f"  #{linha['id']} {linha['label']}")
+    return 0
+
+
+def cmd_questoes_mostrar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra uma questão (rótulo, enunciado e alternativas) em JSON.
+
+    Consome a GUI (rota de alternativas). Não expõe `gabarito`: o usuário
+    escolhe a alternativa antes de ver a resposta correta (GEMINI 5.6).
+    """
+    from athenai.questions.models import Question
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        questao = db.get(Question, args.questao_id)
+        if not questao:
+            escrever(f"Questão {args.questao_id} não encontrada")
+            return 2
+        dados = {
+            "id": questao.id,
+            "id_externo": getattr(questao, "id_externo", None),
+            "anulada": bool(getattr(questao, "anulada", False)),
+            "label": _rotulo_questao(questao),
+            "enunciado": questao.enunciado,
+            "alternativas": questao.alternativas,
+            "texto_apoio": questao.texto_apoio,
+        }
+    escrever(json.dumps(dados, ensure_ascii=False))
+    return 0
+
+
+def cmd_questoes_tentativas(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Lista tentativas recentes (somente leitura; a GUI consome --json)."""
+    from sqlalchemy import select
+
+    from athenai.questions.models import Attempt, Question
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        stmt = select(Attempt).order_by(Attempt.id.desc()).limit(args.limite)
+        if args.apenas_erros:
+            stmt = stmt.where(Attempt.acerto.is_(False))
+        # Filtro por disciplina/assunto DA QUESTÃO (prompt 02, lote 5):
+        # mesmo ilike do `questoes listar` — igualdade case-insensitive,
+        # via join. Sem filtro, nenhum join (comportamento anterior).
+        disciplina_f = getattr(args, "disciplina", None)
+        assunto_f = getattr(args, "assunto", None)
+        if disciplina_f or assunto_f:
+            stmt = stmt.join(Question, Attempt.question_id == Question.id)
+            if disciplina_f:
+                stmt = stmt.where(Question.disciplina.ilike(disciplina_f))
+            if assunto_f:
+                stmt = stmt.where(Question.assunto.ilike(assunto_f))
+        tentativas = db.execute(stmt).scalars().all()
+        linhas = []
+        for t in tentativas:
+            resultado = "PULEI" if t.acerto is None else ("ACERTO" if t.acerto else "ERRO")
+            quando = t.data.strftime("%d/%m/%Y %H:%M") if t.data else ""
+            rotulo_q = (
+                _rotulo_questao(t.questao)
+                if t.questao is not None
+                else f"questão #{t.question_id}"
+            )
+            erro = t.erro
+            if t.acerto is not False:
+                # acerto e pulo não têm análise de causa (só erros têm)
+                causa_txt, causa, origem_causa = "", None, None
+            elif erro is None:
+                causa_txt, causa, origem_causa = " · causa pendente", None, None
+            else:
+                causa, origem_causa = erro.causa, erro.origem_causa
+                causa_txt = f" · causa: {causa} ({origem_causa})"
+            linhas.append(
+                {
+                    "id": t.id,
+                    "questao_id": t.question_id,
+                    "questao_label": rotulo_q,
+                    "label": (
+                        f"#{t.id} · {resultado}"
+                        + (f" · {quando}" if quando else "")
+                        + causa_txt
+                        + f" · {rotulo_q}"
+                    ),
+                    "resultado": resultado,
+                    "causa": causa,
+                    "origem_causa": origem_causa,
+                    "data": quando,
+                    # estruturados (lote 5): a interface filtra/monta
+                    # sem parsear o rótulo textual
+                    "disciplina": t.questao.disciplina if t.questao is not None else None,
+                    "assunto": t.questao.assunto if t.questao is not None else None,
+                }
+            )
+
+    if args.json:
+        escrever(json.dumps(linhas, ensure_ascii=False))
+        return 0
+    if not linhas:
+        escrever("Nenhuma tentativa registrada.")
+        return 0
+    escrever(f"Tentativas ({len(linhas)}):")
+    for linha in linhas:
+        escrever(f"  {linha['label']}")
+    return 0
+
+
 def cmd_questoes_importar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
     """Importa questões de arquivo JSON (ADR-003)."""
     from pathlib import Path
+
+    from sqlalchemy.exc import IntegrityError
 
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
@@ -1774,11 +2534,91 @@ def cmd_questoes_importar(
         except ErroImportacao as e:
             escrever(f"Erro: {e}")
             return 2
+        except UnicodeDecodeError:
+            # Arquivo binário/não-UTF-8 não é JSON: erro claro, sem traceback
+            # (R2, auditoria C1).
+            escrever(
+                "Erro: o arquivo não pôde ser lido como texto UTF-8 — "
+                "provavelmente não é o JSON esperado. Exporte as questões "
+                "em JSON (UTF-8) e tente de novo."
+            )
+            return 2
+        except IntegrityError:
+            # Falha de constraint no flush/commit: nada é mantido (rollback) e
+            # o usuário vê motivo, não stacktrace (R2, auditoria C1).
+            db.rollback()
+            escrever(
+                "Erro: conflito de integridade no banco ao importar "
+                "(registro duplicado ou referência inválida). Nada foi "
+                "gravado — corrija o arquivo e importe de novo."
+            )
+            return 2
+        except OSError as e:
+            # Arquivo inexistente, sem permissão, etc. (R2).
+            escrever(f"Erro: não foi possível ler o arquivo: {e}")
+            return 2
 
         escrever(
             f"Importação concluída: {resultado['importadas']} importada(s), "
+            f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas), "
+            f"{resultado.get('atualizadas', 0)} atualizada(s) (anulada sincronizada)."
+        )
+        if resultado["erros"]:
+            escrever("Erros:")
+            for err in resultado["erros"]:
+                escrever(f"  - {err}")
+    return 0
+
+
+def cmd_questoes_importar_pdf(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Importa questões de PDF de enunciados (ADR-013, P0-1).
+
+    Extrai questões numeradas com alternativas A–E do PDF; gabarito é
+    sempre None (documento de enunciados não tem resposta).
+    """
+    from pathlib import Path
+
+    from athenai.questions.importador import (
+        importar_questoes_pdf,
+        ErroImportacao,
+    )
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        try:
+            resultado = importar_questoes_pdf(
+                db,
+                Path(args.arquivo),
+                disciplina=args.disciplina,
+                assunto=args.assunto,
+                banca=args.banca_default,
+                ano=args.ano_default,
+                orgao=args.orgao_default,
+                cargo=args.cargo_default,
+            )
+            db.commit()
+        except ErroImportacao as e:
+            escrever(f"Erro: {e}")
+            return 2
+        except OSError as e:
+            escrever(f"Erro: não foi possível ler o arquivo: {e}")
+            return 2
+
+        escrever(
+            f"Importação de PDF concluída: {resultado['importadas']} importada(s), "
             f"{resultado['ignoradas_duplicadas']} ignorada(s) (duplicatas)."
         )
+        escrever(
+            "Nota: as questões importadas vêm sem gabarito (enunciados apenas) "
+            "— fora do 'Responder'; para consulta, veja a seção "
+            "'No acervo, sem gabarito (leitura)' na página /questoes."
+        )
+        # As questões de PDF vêm sem gabarito (enunciados apenas) — não entram
+        # no seletor "Responder Questão" nem nas métricas. Para consultá-las,
+        # use `questoes listar --todas` (seção "No acervo, sem gabarito (leitura)"
+        # na página /questoes). Praticar sem correção será avaliado pós-freeze (ADR-013 §7.2).
         if resultado["erros"]:
             escrever("Erros:")
             for err in resultado["erros"]:
@@ -1801,18 +2641,73 @@ def cmd_questoes_responder(
                 confianca_declarada=args.confianca,
                 nivel_assistencia=args.assistencia,
                 tipo_sessao=args.sessao,
+                study_session_id=getattr(args, "study_session_id", None),
             )
             db.commit()
+        except ErroVinculoSessao as e:
+            # Vínculo recusado, resposta não registrada (ADR-010 §7):
+            # a modalidade independente continua possível — o motivo é
+            # dito com clareza em vez de gravar silenciosamente errado.
+            escrever(f"Vínculo de sessão recusado: {e}")
+            escrever(
+                "Nada foi registrado. Reenvie sem --study-session-id para "
+                "responder pela modalidade independente."
+            )
+            return 2
         except ErroTentativa as e:
             escrever(f"Erro: {e}")
             return 2
 
         if tentativa.acerto is None:
-            escrever(f"Tentativa registrada: PULEI")
+            escrever("Tentativa registrada: PULEI — não conta como acerto nem erro e não cria fato.")
         elif tentativa.acerto:
-            escrever(f"Tentativa registrada: ACERTO ✓")
+            escrever("Tentativa registrada: ACERTO ✓")
         else:
-            escrever(f"Tentativa registrada: ERRO ✗ (análise de erro pendente)")
+            escrever("Tentativa registrada: ERRO ✗")
+
+        # Correção pós-resposta (GEMINI 5.6): a tentativa já está registrada,
+        # então o gabarito pode aparecer — sem este passo o fluxo
+        # "tentativa → correção → próximo passo" não existia (validação de
+        # uso real 13/12/2026: a saída era só "ACERTO ✓/ERRO ✗").
+        if tentativa.acerto is not None:
+            from sqlalchemy import select
+
+            from athenai.questions.models import Question, SpacedRepetitionCard
+
+            questao = db.get(Question, tentativa.question_id)
+            if questao is not None:
+                escrever(
+                    f"Gabarito: {questao.gabarito} · você respondeu {tentativa.resposta}"
+                )
+                if questao.pagina_fonte:
+                    origem = questao.fonte_arquivo or ""
+                    escrever(f"Fonte: {origem} — pág. {questao.pagina_fonte}")
+                if tentativa.acerto is False:
+                    # O placeholder JÁ existe (registrar_tentativa o cria como
+                    # "desconhecimento"/inferida); a mensagem antiga dizia
+                    # "análise de erro pendente", contradizendo o banco.
+                    escrever(
+                        "Causa provisória: desconhecimento (inferida, ainda não "
+                        "confirmada) — confirme ou corrija em 'Registrar Erro' "
+                        "(GUI) ou em `athenai questoes erro <tentativa> <causa>`."
+                    )
+                card = db.execute(
+                    select(SpacedRepetitionCard).where(
+                        SpacedRepetitionCard.escopo_tipo == "assunto",
+                        SpacedRepetitionCard.escopo_chave
+                        == f"assunto:{questao.disciplina}:{questao.assunto}",
+                    )
+                ).scalar_one_or_none()
+                if card is not None:
+                    escrever(
+                        f"Revisão do assunto '{questao.assunto}' agendada para "
+                        f"{card.proxima_revisao}."
+                    )
+                else:
+                    escrever(
+                        "Sem cartão de revisão para este assunto (só tentativas "
+                        "independentes ou de avaliação criam cartão)."
+                    )
     return 0
 
 
@@ -1852,8 +2747,10 @@ def cmd_questoes_revisao(
                 return 0
             escrever(f"Revisões pendentes ({len(pendentes)}):")
             for card in pendentes:
+                # escopo_chave já começa com o tipo ("assunto:Disciplina:Assunto");
+                # prefixar de novo virava "assunto:assunto:..." na tela.
                 escrever(
-                    f"  #{card.id} [{card.escopo_tipo}:{card.escopo_chave}] "
+                    f"  #{card.id} [{card.escopo_chave}] "
                     f"próxima: {card.proxima_revisao} "
                     f"(intervalo: {card.intervalo_dias}d, EF: {card.facilidade:.1f}, reps: {card.repeticoes})"
                 )
@@ -1976,6 +2873,181 @@ def cmd_questoes_grafo(
     return 0
 
 
+def cmd_questoes_deletar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Remove uma questão do banco (com confirmação, a menos que --forcar)."""
+    from sqlalchemy import select
+
+    from athenai.questions.models import Question, Attempt
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        questao = db.get(Question, args.questao_id)
+        if not questao:
+            escrever(f"Erro: questão {args.questao_id} não encontrada.")
+            return 2
+
+        # Verificar se há tentativas associadas
+        tentativas = db.execute(
+            select(Attempt).where(Attempt.question_id == args.questao_id)
+        ).scalars().all()
+
+        if tentativas and not args.forcar:
+            escrever(
+                f"Questão {args.questao_id} tem {len(tentativas)} tentativa(s) associada(s). "
+                f"Tem certeza que deseja remover? [s/N] "
+            )
+            # Em modo não-interativo (testes/GUI), --forcar é obrigatório
+            return 2
+
+        # Deletar em cascata: tentativas, erros, cartões de revisão, itens de diagnóstico,
+        # nós/arestas do grafo — o SQLAlchemy cuida via FK ON DELETE CASCADE nas migrations
+        db.delete(questao)
+        db.commit()
+        escrever(f"Questão {args.questao_id} removida com sucesso.")
+    return 0
+
+
+# --- Professor: fontes reais do Knowledge Engine (GEMINI 10.4, 4.7) ---
+#
+# Correção de bug: o modo `aula` chamava `gerar_aula_estruturada` SEM
+# `buscar_fn`, e `_encontrar_fontes_para_assunto` devolvia `[]` — a aula
+# saía sempre sem fontes, silenciosamente. Aqui o CLI monta a busca real
+# (FTS5 do Knowledge Engine, escopada ao edital) e a passa para as funções
+# de ensino que aceitam busca.
+
+
+class _FonteProfessor:
+    """Fonte adaptada do `SearchResult` do Knowledge Engine.
+
+    `questions.teaching.professor` lê `.documento`, `.pagina` e `.trecho`;
+    `knowledge.search.search_chunks` devolve `document_filename`,
+    `page_start`/`page_end` e `text_clean`. Este adaptador é o contrato
+    entre os dois mundos (GEMINI 4.3: acoplamento explícito e testável).
+    """
+
+    __slots__ = ("documento", "pagina", "trecho")
+
+    def __init__(self, documento: str, pagina: str, trecho: str) -> None:
+        self.documento = documento
+        self.pagina = pagina
+        self.trecho = trecho
+
+
+def _ids_documentos_do_edital(db, edital_chave: str | None) -> list[int] | None:
+    """Escopo de documentos por edital para a busca do Professor.
+
+    - edital encontrado: documentos daquele edital (qualquer versão — edital
+      retificado cria nova versão) MAIS o material sem edital vinculado
+      (`notice_version_id` nulo, ex.: apostila/lei genérica). Documentos de
+      OUTROS editais nunca entram;
+    - edital não encontrado no banco: `None` = busca global, o mesmo
+      comportamento do chat do Professor (não se finge um escopo que não
+      existe no banco).
+    """
+    from sqlalchemy import or_, select
+
+    from athenai.knowledge.models import Document
+
+    if not edital_chave:
+        return None
+
+    versoes = list(
+        db.execute(
+            select(NoticeVersion.id).where(NoticeVersion.chave == edital_chave)
+        ).scalars()
+    )
+    if not versoes:
+        return None
+
+    return list(
+        db.execute(
+            select(Document.id).where(
+                or_(
+                    Document.notice_version_id.in_(versoes),
+                    Document.notice_version_id.is_(None),
+                )
+            )
+        ).scalars()
+    )
+
+
+def _buscar_fontes_professor(
+    db, edital_chave: str | None, disciplina: str, assunto: str, limite: int = 3
+) -> list:
+    """Busca REAL no Knowledge Engine (FTS5) para o Professor.
+
+    Usa a mesma função canônica do chat do Professor
+    (`athenai.knowledge.search.search_chunks`), com a mesma cascata de
+    recall (consulta natural → consulta relaxada em OR), mantendo o escopo
+    do edital. Devolve objetos com `.documento`, `.pagina` e `.trecho`,
+    que é o que `questions.teaching.professor` consome.
+    """
+    from athenai.knowledge import search as busca_knowledge
+
+    consulta = " ".join(
+        t for t in (disciplina or "", assunto or "") if t and t.strip()
+    ).strip()
+    if not consulta:
+        return []
+
+    document_ids = _ids_documentos_do_edital(db, edital_chave)
+
+    try:
+        resultados = busca_knowledge.search_chunks(
+            db, consulta, document_ids=document_ids, limit=max(1, limite)
+        )
+        if not resultados:
+            # Mesma cascata do chat: consulta relaxada (OR) melhora o recall de
+            # pergunta natural; o escopo (document_ids) continua o mesmo.
+            alternativa = busca_knowledge.consulta_relaxada(consulta)
+            if alternativa:
+                resultados = busca_knowledge.search_chunks(
+                    db, alternativa, document_ids=document_ids, limit=max(1, limite)
+                )
+    except Exception as erro:  # ex.: banco sem tabela FTS5 (falha de infra)
+        # Motivo nos logs (GEMINI 6.4); o Professor avisa o usuário de que NÃO
+        # conseguiu consultar o acervo (GEMINI 4.7) — nunca finge "sem fonte".
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "busca do Professor falhou (etapa: busca FTS5): %s", erro
+        )
+        return []
+
+    fontes: list[_FonteProfessor] = []
+    for r in resultados:
+        pagina = (
+            str(r.page_start)
+            if r.page_start == r.page_end
+            else f"{r.page_start}-{r.page_end}"
+        )
+        fontes.append(
+            _FonteProfessor(
+                documento=r.document_filename,
+                pagina=pagina,
+                # `text_clean` sem as marcações <mark> do snippet.
+                trecho=r.text_clean or r.snippet or "",
+            )
+        )
+    return fontes
+
+
+def _buscar_fn_professor(db):
+    """Devolve `buscar_fn(edital_chave, disciplina, assunto, limite)`.
+
+    Assinatura exigida por `questions.teaching.professor` (injeção de
+    dependência): o primeiro argumento é a chave do edital vinda do
+    `ProfessorContext` (no CLI, `args.edital`).
+    """
+
+    def buscar_fn(edital_chave, disciplina, assunto, limite):
+        return _buscar_fontes_professor(db, edital_chave, disciplina, assunto, limite)
+
+    return buscar_fn
+
+
 def cmd_questoes_professor(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
@@ -1992,15 +3064,36 @@ def cmd_questoes_professor(
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         contexto = ProfessorContext(
-            edital_chave="ibge-03-2026",
+            edital_chave=args.edital,
             disciplinas=[args.disciplina],
             prioridades={},
             data_atual=None,
         )
 
+        # Busca real do Knowledge Engine (GEMINI 10.4): sem `buscar_fn` a
+        # aula saía SEM fontes — bug corrigido. `propor_desafio_deliberado`
+        # e `calcular_dependencia_ajuda` NÃO recebem `buscar_fn` (texto e
+        # métrica pura, sem consulta ao acervo — assinatura verificada);
+        # `gerar_resolucao_guiada` recebe.
+        buscar_fn = _buscar_fn_professor(db)
+
+        def _imprimir_fontes(fontes) -> None:
+            # Proveniência visível no CLI/GUI (prompt 01, lote 5): documento,
+            # página e trecho recuperados — sem isto a guiada mostrava só a
+            # mensagem (que cita doc/pág. da 1ª fonte) e perdia os trechos.
+            if fontes:
+                escrever("")
+                escrever("Fontes consultadas:")
+                for f in fontes:
+                    escrever(
+                        f"  - {f.get('documento')}, pág. {f.get('pagina')}: "
+                        f"{f.get('trecho', '')}"
+                    )
+
         if args.modo == "aula":
             aula = gerar_aula_estruturada(
-                contexto, args.disciplina, args.assunto or "", db=db
+                contexto, args.disciplina, args.assunto or "",
+                buscar_fn=buscar_fn, db=db,
             )
             escrever(aula.teoria)
             if aula.exemplos:
@@ -2011,6 +3104,7 @@ def cmd_questoes_professor(
             if aula.exercicios:
                 escrever("")
                 escrever(f"Exercícios sugeridos: {', '.join(map(str, aula.exercicios))}")
+            _imprimir_fontes(aula.fontes)
             return 0
 
         if args.modo == "guiada":
@@ -2021,8 +3115,9 @@ def cmd_questoes_professor(
             if questao is None:
                 escrever(f"Erro: questão {args.questao} não encontrada.")
                 return 2
-            resposta = gerar_resolucao_guiada(contexto, questao)
+            resposta = gerar_resolucao_guiada(contexto, questao, buscar_fn=buscar_fn)
             escrever(resposta.mensagem)
+            _imprimir_fontes(resposta.fontes)
             return 0
 
         if args.modo == "desafio":
@@ -2125,7 +3220,15 @@ def _leitura(fn, padrao, erros: list[str], rotulo: str):
     try:
         return fn()
     except Exception as erro:  # tabela ausente, consulta inválida
-        erros.append(f"{rotulo}: {erro}")
+        # Extrair mensagem amigável sem SQL/parâmetros internos
+        msg = str(erro)
+        # SQLAlchemy OperationalError costuma vir com formato: "(sqlite3.OperationalError) mensagem\n[SQL: ...]\n[parameters: ...]"
+        if "\n[SQL:" in msg:
+            msg = msg.split("\n[SQL:")[0]
+        # Remover prefixo do driver se houver
+        if ") " in msg and msg.startswith("("):
+            msg = msg.split(") ", 1)[1]
+        erros.append(f"{rotulo}: {msg}")
         return padrao
 
 
@@ -2140,7 +3243,7 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
 
     from sqlalchemy import func
 
-    from athenai.contests.models import NoticeVersion, Position
+    from athenai.contests.models import CargoTrack, NoticeVersion, Position
     from athenai.knowledge.models import Document, DocumentChunk
     from athenai.profile.models import Goal
     from athenai.questions.models import (
@@ -2176,16 +3279,24 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
                 )
                 return {
                     "chave": edital.chave if edital is not None else None,
+                    "versao": edital.versao if edital is not None else None,
+                    "estado": edital.extracao_estado if edital is not None else None,
                     "cargo": pos.nome if pos is not None else None,
                     "data_prova": plano.data_prova.isoformat(),
                     "dias_restantes": plano.dias_restantes,
                     "origem": "plano",
                 }
-            ultimo = db.query(NoticeVersion).order_by(NoticeVersion.criado_em.desc()).first()
-            if ultimo is None:
+            # Edital conhecido = versão UTILIZÁVEL (conferida e com cargos),
+            # nunca a última importada — que pode ser um duplicado pendente.
+            from athenai.contests import edital as mod_edital
+
+            nv = mod_edital.melhor_versao_util(db, exigir_posicoes=True)
+            if nv is None:
                 return None
             return {
-                "chave": ultimo.chave,
+                "chave": nv.chave,
+                "versao": nv.versao,
+                "estado": nv.extracao_estado,
                 "cargo": None,
                 "data_prova": None,
                 "dias_restantes": None,
@@ -2318,6 +3429,10 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
                 ],
             }
 
+        def _trilhas():
+            total = db.query(func.count(CargoTrack.id)).filter(CargoTrack.arquivada.is_(False)).scalar() or 0
+            return {"total": total}
+
         def _evolucao():
             """Acerto por dia — só dias com tentativa avaliada registrada."""
             from sqlalchemy import Integer
@@ -2367,6 +3482,7 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
             "conhecimento": _leitura(_conhecimento, None, erros, "conhecimento"),
             "plano": _leitura(_plano, None, erros, "plano"),
             "metas": _leitura(_metas, None, erros, "metas"),
+            "trilhas": _leitura(_trilhas, None, erros, "trilhas"),
             "evolucao": _leitura(_evolucao, [], erros, "evolução"),
             "sistema": _leitura(_sistema, None, erros, "sistema"),
             "erros": erros,
@@ -2381,22 +3497,33 @@ def cmd_resumo(args, escrever: Callable[[str], None] = print, *, Sessao=None) ->
 
 def _obter_composicao_edital(db, edital_chave: str, versao: int | None, cargo: str) -> list[DisciplinaComposicao]:
     """Obtém a composição da prova a partir do edital materializado."""
-    from athenai.contests.models import Discipline, NoticeVersion, Position
+    from athenai.contests import edital as mod_edital
+    from athenai.contests.models import Discipline, Position
 
-    # Buscar edital (NoticeVersion)
-    query = db.query(NoticeVersion).filter_by(chave=edital_chave)
-    if versao:
-        query = query.filter_by(versao=versao)
-    else:
-        query = query.order_by(NoticeVersion.versao.desc())
-    edital = query.first()
+    # Versão utilizável: conferida e com os cargos materializados — a simples
+    # "mais recente" (v25, pendente) não tem `Position` e o cargo não aparecia.
+    edital = mod_edital.buscar_versao_util(
+        db, edital_chave, versao=versao or None, exigir_posicoes=True
+    )
     if not edital:
         raise ErroSimulado(f"Edital '{edital_chave}' não encontrado")
 
     # Buscar disciplinas do cargo
     posicao = db.query(Position).filter_by(notice_version_id=edital.id, nome=cargo).first()
     if not posicao:
-        raise ErroSimulado(f"Cargo '{cargo}' não encontrado no edital '{edital_chave}'")
+        disponiveis = [
+            p.nome
+            for p in db.query(Position).filter_by(notice_version_id=edital.id).all()
+        ]
+        if not disponiveis:
+            raise ErroSimulado(
+                f"Cargo '{cargo}' não encontrado: {edital_chave} v{edital.versao} "
+                f"({edital.extracao_estado}) não tem cargos materializados"
+            )
+        raise ErroSimulado(
+            f"Cargo '{cargo}' não encontrado no edital '{edital_chave}' "
+            f"(disponíveis: {', '.join(disponiveis)})"
+        )
 
     disciplinas = db.query(Discipline).filter_by(position_id=posicao.id).all()
     if not disciplinas:
@@ -2458,6 +3585,9 @@ def cmd_simulado_gerar(
             escrever(f"Erro ao gerar simulado: {e}")
             return 2
 
+        for aviso in getattr(simulado, "avisos", []):
+            escrever(f"  ⚠ {aviso}")
+
         escrever(f"\n✅ Simulado #{simulado.id} gerado com {simulado.total_questoes} questões (estado: rascunho)")
         escrever("Use 'athenai simulado iniciar <ID>' para começar.")
     return 0
@@ -2507,8 +3637,10 @@ def cmd_simulado_responder(
             escrever(f"Erro: {e}")
             return 2
 
-        status = "✅" if item.acerto else ("⏭️" if item.resposta == "PULEI" else "❌")
-        gab = f" (gabarito: {item.gabarito})" if item.resposta != "PULEI" else ""
+        # O banco guarda "pulei" minúsculo (contrato do serviço); a comparação
+        # anterior com "PULEI" nunca batia e o pulo saía como erro (❌).
+        status = "✅" if item.acerto else ("⏭️" if item.resposta == "pulei" else "❌")
+        gab = f" (gabarito: {item.gabarito})" if item.resposta != "pulei" else ""
         escrever(f"{status} Questão {item.ordem}/{item.simulado.total_questoes}: {item.resposta}{gab}")
         if item.tempo_segundos:
             escrever(f"   ⏱️  {item.tempo_segundos}s")
@@ -2578,12 +3710,27 @@ def cmd_simulado_relatorio(
 def cmd_simulado_listar(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
-    """Lista simulados."""
+    """Lista simulados (o texto é para leitura; `--json` alimenta os seletors da GUI)."""
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         simulados = listar_simulados(db, args.edital)
         if not simulados:
-            escrever("Nenhum simulado encontrado.")
+            escrever("[]" if args.json else "Nenhum simulado encontrado.")
+            return 0
+
+        if args.json:
+            dados = [
+                {
+                    "id": s.id,
+                    "nome": s.nome,
+                    "estado": s.estado,
+                    "total_questoes": s.total_questoes,
+                    # taxa_acerto só é significativa depois de concluído
+                    "taxa_acerto": s.taxa_acerto if s.estado == "concluido" else None,
+                }
+                for s in simulados
+            ]
+            escrever(json.dumps(dados, ensure_ascii=False))
             return 0
 
         for s in simulados:
@@ -2592,6 +3739,120 @@ def cmd_simulado_listar(
             if s.estado == "concluido":
                 escrito += f" | {s.acertos}/{s.total_questoes} = {s.taxa_acerto}%"
             escrever(escrito)
+    return 0
+
+
+def cmd_simulado_arquivar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Arquiva ou desarquiva um simulado."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.questions.simulados import Simulado, ErroSimulado, ErroEstadoInvalido
+
+        simulado = db.get(Simulado, args.simulado_id)
+        if not simulado:
+            escrever(f"Simulado {args.simulado_id} não encontrado")
+            return 2
+
+        if args.desarquivar:
+            if simulado.estado != "arquivado":
+                escrever(f"Simulado está em '{simulado.estado}', não está arquivado")
+                return 2
+            simulado.estado = "rascunho"
+            db.commit()
+            escrever(f"Simulado #{args.simulado_id} restaurado (rascunho)")
+        else:
+            if simulado.estado not in ("rascunho", "concluido"):
+                escrever(f"Simulado está em '{simulado.estado}', só pode arquivar rascunho ou concluído")
+                return 2
+            simulado.estado = "arquivado"
+            db.commit()
+            escrever(f"Simulado #{args.simulado_id} arquivado")
+    return 0
+
+
+def cmd_simulado_item(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Mostra questão específica do simulado (navegação questão-a-questão)."""
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        from athenai.questions.simulados import obter_item_simulado, Simulado, ErroSimulado
+
+        simulado = db.get(Simulado, args.simulado_id)
+        if not simulado:
+            escrever(f"Simulado {args.simulado_id} não encontrado")
+            return 2
+
+        item = obter_item_simulado(db, args.simulado_id, args.ordem)
+        if not item:
+            escrever(f"Questão {args.ordem} não encontrada no simulado {args.simulado_id} (total: {simulado.total_questoes})")
+            return 2
+
+        if args.json:
+            import json
+            resposta_usuario = item.resposta if item.resposta else ""
+            acerto = item.acerto
+            if resposta_usuario == "pulei":
+                # o template espera "pulou" (badge próprio); "pendente" era
+                # indistinguível de não-respondida (auditoria QA lote 1)
+                acerto_str = "pulou"
+            elif acerto is None:
+                acerto_str = "pendente"
+            elif acerto:
+                acerto_str = "acerto"
+            else:
+                acerto_str = "erro"
+
+            dados = {
+                "simulado_id": simulado.id,
+                "simulado_nome": simulado.nome,
+                "ordem": item.ordem,
+                "total": simulado.total_questoes,
+                "disciplina": item.disciplina,
+                "assunto": item.assunto,
+                "peso": item.peso,
+                "enunciado": item.enunciado,
+                # gabarito só depois da resposta: no JSON pré-resposta ele
+                # vazava para qualquer consumidor (a GUI é só um deles)
+                "gabarito": item.gabarito if item.resposta else None,
+                # texto real das alternativas para a GUI renderizar rádios;
+                # o gabarito só é exibido pelo template depois da resposta
+                "alternativas": item.questao.alternativas if item.questao else None,
+                "texto_apoio": item.texto_apoio,
+                "resposta_usuario": resposta_usuario,
+                "acerto": acerto_str,
+                "tempo_segundos": item.tempo_segundos,
+                "confianca_declarada": item.confianca_declarada,
+            }
+            escrever(json.dumps(dados, ensure_ascii=False))
+        else:
+            # Formato texto legível
+            status = "⏳ pendente"
+            if item.resposta:
+                if item.acerto is True:
+                    status = "✅ acerto"
+                elif item.acerto is False:
+                    status = "❌ erro"
+                elif item.resposta == "pulei":
+                    status = "⏭️ pulou"
+            escrever(f"Simulado: {simulado.nome} (#{simulado.id})")
+            escrever(f"Questão {item.ordem}/{simulado.total_questoes} — {item.disciplina} / {item.assunto} (peso {item.peso})")
+            escrever(f"Status: {status}")
+            escrever(f"")
+            escrever(item.enunciado)
+            if item.texto_apoio:
+                escrever(f"")
+                escrever(f"[Apoio] {item.texto_apoio}")
+            if item.resposta:
+                if item.resposta != "pulei":
+                    escrever(f"")
+                    escrever(f"Gabarito: {item.gabarito}")
+                    if item.tempo_segundos:
+                        escrever(f"Tempo: {item.tempo_segundos}s")
+                    if item.confianca_declarada is not None:
+                        escrever(f"Confiança: {item.confianca_declarada}%")
     return 0
 
 
@@ -2650,12 +3911,27 @@ def cmd_diagnostico(
             else:
                 disciplinas = args.disciplinas
 
-            sessao = iniciar_diagnostico(db, args.chave, disciplinas, args.qtd)
-            db.commit()
-            escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
+            # Se --criar-itens ou --json (GUI), criar itens automaticamente sem loop interativo
+            modo_nao_interativo = args.criar_itens or args.json
 
-            # Buscar questões
-            questoes = buscar_questoes_para_diagnostico(db, disciplinas, args.qtd)
+            sessao = iniciar_diagnostico(
+                db, args.chave, disciplinas, args.qtd, versao=args.versao, criar_itens=modo_nao_interativo
+            )
+            db.commit()
+
+            if args.json:
+                import json
+                escrever(json.dumps({"sessao_id": sessao.id, "edital_chave": sessao.edital_chave, "disciplinas": disciplinas}, ensure_ascii=False))
+            else:
+                escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
+
+            if modo_nao_interativo:
+                return 0
+
+            # Modo interativo: buscar questões e loop de resposta
+            questoes, avisos = buscar_questoes_para_diagnostico(db, disciplinas, args.qtd)
+            for aviso in avisos:
+                escrever(f"Aviso: {aviso}")
             if not questoes:
                 escrever("Aviso: nenhuma questão encontrada para estas disciplinas no banco.")
                 return 0
@@ -2675,8 +3951,192 @@ def cmd_diagnostico(
             return 0
 
         if args.continuar is not None:
-            # Implementação futura: continuar sessão existente
-            escrever("Continuar sessão existente — implementar")
+            # Continuar sessão existente de diagnóstico
+            from athenai.questions.models import DiagnosticSession, DiagnosticItem
+            from sqlalchemy import select
+
+            sessao = db.get(DiagnosticSession, args.continuar)
+            if not sessao:
+                escrever(f"Sessão {args.continuar} não encontrada")
+                return 2
+            if sessao.estado != "em_andamento":
+                escrever(f"Sessão #{args.continuar} está em '{sessao.estado}', não pode continuar")
+                return 2
+
+            # Obter IDs das questões já respondidas
+            stmt = select(DiagnosticItem.question_id).where(DiagnosticItem.sessao_id == args.continuar)
+            respondidos = set(db.execute(stmt).scalars().all())
+
+            # Buscar novas questões excluindo as já respondidas
+            questoes, avisos = buscar_questoes_para_diagnostico(
+                db, sessao.disciplinas, sessao.questoes_por_disciplina, excluir_ids=list(respondidos)
+            )
+            for aviso in avisos:
+                escrever(f"Aviso: {aviso}")
+            if not questoes:
+                escrever("Nenhuma questão nova disponível para esta sessão.")
+                return 0
+
+            escrever(f"Continuando sessão #{args.continuar} — {len(questoes)} questão(ões) nova(s):")
+            for q in questoes:
+                escrever(f"\n--- Questão #{q.id} [{q.disciplina} / {q.assunto}] ---")
+                escrever(q.enunciado[:500] + ("..." if len(q.enunciado) > 500 else ""))
+                resp = input("Resposta (A/B/C/D/E/PULEI): ").strip().upper()
+                tempo = None
+                conf = None
+                registrar_item_diagnostico(db, sessao.id, q.id, resp, tempo_segundos=tempo, confianca_declarada=conf)
+
+            db.commit()
+            escrever("\nRespostas registradas. Use --relatorio para ver o resultado ou --continuar para mais.")
+            return 0
+
+        if args.item is not None:
+            # Ver item específico do diagnóstico (navegação questão-a-questão)
+            from athenai.questions.tentativas import obter_item_diagnostico
+            from athenai.questions.models import DiagnosticSession
+
+            sessao_id = args.sessao or args.chave
+            if sessao_id is None:
+                escrever("Erro: informe --sessao ID ou use o ID como argumento posicional")
+                return 2
+
+            sessao = db.get(DiagnosticSession, sessao_id)
+            if not sessao:
+                escrever(f"Sessão {sessao_id} não encontrada")
+                return 2
+
+            item = obter_item_diagnostico(db, sessao.id, args.item)
+            if not item:
+                escrever(f"Item {args.item} não encontrado na sessão {sessao.id}")
+                return 2
+
+            from athenai.questions.models import Question
+            questao = db.get(Question, item.question_id)
+            if not questao:
+                escrever(f"Questão {item.question_id} não encontrada")
+                return 2
+
+            if args.json:
+                import json
+                resposta_usuario = item.resposta if item.resposta else ""
+                acerto = item.acerto
+                if acerto is None:
+                    acerto_str = "pendente"
+                elif acerto:
+                    acerto_str = "acerto"
+                else:
+                    acerto_str = "erro"
+
+                dados = {
+                    "sessao_id": sessao.id,
+                    "edital_chave": sessao.edital_chave,
+                    "item_id": item.id,
+                    "disciplina": item.disciplina,
+                    "enunciado": questao.enunciado,
+                    "gabarito": questao.gabarito,
+                    "resposta_usuario": resposta_usuario,
+                    "acerto": acerto_str,
+                    "tempo_segundos": item.tempo_segundos,
+                    "confianca_declarada": item.confianca_declarada,
+                }
+                escrever(json.dumps(dados, ensure_ascii=False))
+            else:
+                status = "⏳ pendente"
+                if item.resposta:
+                    if item.acerto is True:
+                        status = "✅ acerto"
+                    elif item.acerto is False:
+                        status = "❌ erro"
+                    elif item.resposta == "PULEI":
+                        status = "⏭️ pulou"
+                escrever(f"Sessão diagnóstico: #{sessao.id} — {sessao.edital_chave}")
+                escrever(f"Item #{item.id} — {item.disciplina}")
+                escrever(f"Status: {status}")
+                escrever(f"")
+                escrever(questao.enunciado)
+                if item.resposta:
+                    if item.resposta != "PULEI":
+                        escrever(f"")
+                        escrever(f"Gabarito: {questao.gabarito}")
+                        if item.tempo_segundos:
+                            escrever(f"Tempo: {item.tempo_segundos}s")
+                        if item.confianca_declarada is not None:
+                            escrever(f"Confiança: {item.confianca_declarada}%")
+            return 0
+
+        if args.responder is not None:
+            # Responder um item específico do diagnóstico
+            if args.sessao is None:
+                escrever("Erro: --responder requer --sessao ID")
+                return 2
+            if args.resposta is None:
+                escrever("Erro: --responder requer --resposta (A/B/C/D/E/PULEI)")
+                return 2
+
+            from athenai.questions.models import DiagnosticSession, Question
+            # registrar_item_diagnostico já vem do import de módulo (topo);
+            # importá-lo aqui o tornava local à função inteira (F823 +
+            # UnboundLocalError no loop interativo). Saneamento prompt 01.
+            from athenai.questions.tentativas import obter_item_diagnostico
+
+            sessao = db.get(DiagnosticSession, args.sessao)
+            if not sessao:
+                escrever(f"Sessão {args.sessao} não encontrada")
+                return 2
+            if sessao.estado != "em_andamento":
+                escrever(f"Sessão #{args.sessao} está em '{sessao.estado}', não pode responder")
+                return 2
+
+            # args.responder pode ser a ordem (1-based) ou o ID do banco
+            # Tentar primeiro como ID do banco
+            from athenai.questions.models import DiagnosticItem
+            item = db.get(DiagnosticItem, args.responder)
+            if not item or item.sessao_id != sessao.id:
+                # Se não encontrou por ID, tentar como ordem (1-based)
+                item = obter_item_diagnostico(db, sessao.id, args.responder)
+            if not item:
+                escrever(f"Item {args.responder} não encontrado na sessão {sessao.id}")
+                return 2
+
+            if item.resposta:
+                escrever(f"Item #{item.id} já respondido ({item.resposta})")
+                return 2
+
+            # Validar resposta
+            resposta_norm = args.resposta.upper().strip()
+            validos = {"A", "B", "C", "D", "E", "PULEI"}
+            if resposta_norm not in validos:
+                escrever(f"Resposta inválida: {resposta_norm}. Use A/B/C/D/E/PULEI")
+                return 2
+
+            registrar_item_diagnostico(
+                db,
+                sessao.id,
+                item.question_id,
+                resposta_norm,
+                tempo_segundos=args.tempo,
+                confianca_declarada=args.confianca,
+            )
+            db.commit()
+
+            if args.json:
+                import json
+                questao = db.get(Question, item.question_id)
+                acerto = None
+                if resposta_norm != "PULEI":
+                    acerto = (resposta_norm == questao.gabarito.upper().strip())
+                acerto_str = "pendente" if acerto is None else ("acerto" if acerto else "erro")
+                escrever(json.dumps({
+                    "sessao_id": sessao.id,
+                    "item_id": item.id,
+                    "disciplina": item.disciplina,
+                    "resposta": resposta_norm,
+                    "acerto": acerto_str,
+                    "tempo_segundos": args.tempo,
+                    "confianca_declarada": args.confianca,
+                }, ensure_ascii=False))
+            else:
+                escrever(f"Item #{item.id} registrado: {resposta_norm}")
             return 0
 
         escrever("Use --iniciar para nova sessão, --listar para ver, --relatorio ID para resultado")
@@ -2721,8 +4181,19 @@ def cmd_trilha_listar(
 
     Sessao = Sessao or _sessao()
     como_json = bool(getattr(args, "json", False))
+    # args.arquivadas pode ser: bool (testes), "false"/"true"/"only" (CLI)
+    arquivadas_arg = args.arquivadas
+    if isinstance(arquivadas_arg, bool):
+        arquivadas_val = arquivadas_arg  # True=todas, False=ativas
+    elif arquivadas_arg == "true":
+        arquivadas_val = True
+    elif arquivadas_arg == "only":
+        arquivadas_val = "only"
+    else:
+        arquivadas_val = False
+
     with Sessao() as db:
-        trilhas_lista = trilhas.listar_trilhas(db, arquivadas=args.arquivadas)
+        trilhas_lista = trilhas.listar_trilhas(db, arquivadas=arquivadas_val)
         if como_json:
             linhas = [trilhas._dados_trilha(t) for t in trilhas_lista]
             escrever(json.dumps(linhas, ensure_ascii=False))
@@ -2730,8 +4201,8 @@ def cmd_trilha_listar(
 
         if not trilhas_lista:
             escrever("Nenhuma trilha encontrada.")
-            if not args.arquivadas:
-                escrever("Use --arquivadas para incluir trilhas arquivadas.")
+            if arquivadas_val is False:
+                escrever("Use --arquivadas true ou --arquivadas only para ver arquivadas.")
             return 0
 
         for t in trilhas_lista:
@@ -2774,6 +4245,45 @@ def cmd_trilha_mostrar(
                 + (" — arquivada" if trilha.arquivada else "")
                 + f"\nPosições: {total}"
             )
+    return 0
+
+
+def cmd_trilha_editar(
+    args, escrever: Callable[[str], None] = print, *, Sessao=None
+) -> int:
+    """Edita nome e/ou escolaridade de uma trilha."""
+    from sqlalchemy import select
+    from athenai.contests import trilhas
+    from athenai.contests.models import CargoTrack
+
+    Sessao = Sessao or _sessao()
+    with Sessao() as db:
+        # Busca a trilha pelo nome atual
+        trilha = db.scalars(
+            select(CargoTrack).where(CargoTrack.nome.ilike(args.nome))
+        ).first()
+        if trilha is None:
+            escrever(f"Erro: trilha '{args.nome}' não encontrada")
+            return 2
+
+        # Verifica se há algo para editar
+        if args.novo_nome is None and args.escolaridade is None:
+            escrever("Erro: informe --nome e/ou --escolaridade para editar")
+            return 2
+
+        try:
+            trilha = trilhas.editar_trilha(
+                db,
+                trilha,
+                nome=args.novo_nome,
+                escolaridade=args.escolaridade,
+            )
+            db.commit()
+            escrever(f"Trilha editada: {trilha.nome}"
+                     + (f" (escolaridade: {trilha.escolaridade})" if trilha.escolaridade else ""))
+        except trilhas.ErroTrilha as e:
+            escrever(f"Erro: {e}")
+            return 2
     return 0
 
 

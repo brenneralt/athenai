@@ -1,4 +1,7 @@
-"""Contest Intelligence: oportunidades, monitor envolvido e alertas (GEMINI 9.1)."""
+"""Contest Intelligence: oportunidades, monitor envolvido e alertas (GEMINI 9.1).
+
+MCP: descoberta de provas via PCI Concursos (R11, pós-freeze 20/12/2026).
+"""
 
 from athenai.contests.monitor import (
     ErroMonitor,
@@ -43,6 +46,12 @@ from athenai.contests.integracao_conhecimento import (
     imprimir_plano_com_conhecimento,
     estatisticas_conhecimento_para_plano,
 )
+from athenai.contests.mcp_pci import (
+    MCPClient,
+    MCPPCIError,
+    ProvaPCI,
+    pesquisar_provas_pci,
+)
 
 __all__ = [
     "ErroMonitor",
@@ -53,10 +62,13 @@ __all__ = [
     "MaterialEstudo",
     "DisciplinaComMaterial",
     "PlanoComConhecimento",
+    "MCPClient",
+    "MCPPCIError",
     "Novidade",
     "Opportunity",
     "OpportunitySource",
     "OpportunityUpdate",
+    "ProvaPCI",
     "ResultadoVerificacao",
     "SITUACOES",
     "TIPOS_FONTE",
@@ -77,6 +89,7 @@ __all__ = [
     "listar_oportunidades",
     "mudar_situacao",
     "proxima_situacao",
+    "pesquisar_provas_pci",
     "registrar_falha_coleta",
     "registrar_fonte",
     "registrar_retificacao",

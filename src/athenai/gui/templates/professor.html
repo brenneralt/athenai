@@ -31,6 +31,18 @@
         </span>
     </div>
 
+    {% if disciplina or assunto or questao %}
+    <div class="chip chip-acc mb-2" role="status">
+        <i class="bi bi-bookmark"></i>
+        Contexto da conversa:
+        {% if disciplina %}<strong>{{ disciplina }}</strong>{% endif %}
+        {% if disciplina and assunto %} — {% endif %}
+        {% if assunto %}<strong>{{ assunto }}</strong>{% endif %}
+        {% if questao %} · questão em resolução{% endif %}
+        <a href="/professor" class="ms-2 text-decoration-underline">limpar contexto</a>
+    </div>
+    {% endif %}
+
     <div class="professor-seletor" style="margin: 0.5rem 0; padding: 0.5rem; background: var(--cor-superficie, #f8f9fa); border-radius: var(--raio, 8px); border: 1px solid var(--cor-borda, #dee2e6);">
         <label class="form-label" style="margin-bottom: 0.25rem; font-weight: 600;">
             <i class="bi bi-person-badge"></i> Professor Ativo:
@@ -89,23 +101,32 @@
     </div>
 
     <form class="composer" id="formPergunta" method="post" action="/professor/conversar"
-          hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend">
+          hx-post="/professor/conversar" hx-target="#thread" hx-swap="beforeend"
+          hx-indicator="#aguardeProfessor">
         <input type="hidden" name="historico" id="historico" value="">
+        {% if questao %}<input type="hidden" name="questao" value="{{ questao }}">{% endif %}
         <input type="hidden" name="fontes_json" id="fontes_json" value="[]">
         <input type="hidden" name="professor_id" id="professor_id_hidden" value="">
         <div class="composer-caixa">
             <label class="sr-only" for="pergunta">Sua pergunta</label>
             <textarea id="pergunta" name="pergunta" rows="1" maxlength="4000"
                       placeholder="Pergunte ao Professor… (Enter envia, Shift+Enter quebra linha, @ para mencionar fontes)"
-                      required>{{ pergunta }}</textarea>
+                      required data-rascunho="professor-pergunta">{{ pergunta }}</textarea>
             <button class="btn-enviar" type="submit" aria-label="Enviar pergunta">
                 <i class="bi bi-send-fill" aria-hidden="true"></i>
             </button>
+        </div>
+        <div class="aguarde" id="aguardeProfessor" aria-live="polite">
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+            Aguardando resposta do Professor — busca no acervo e modelo levam alguns segundos…
         </div>
         <div class="composer-linha">
             <label class="sr-only" for="ctxDisciplina">Disciplina (opcional)</label>
             <input class="form-control form-control-sm" id="ctxDisciplina" name="disciplina"
                    maxlength="120" placeholder="Disciplina (opcional)" value="{{ disciplina }}">
+            <label class="sr-only" for="ctxAssunto">Assunto (opcional)</label>
+            <input class="form-control form-control-sm" id="ctxAssunto" name="assunto"
+                   maxlength="120" placeholder="Assunto (opcional)" value="{{ assunto }}">
             <label class="sr-only" for="ctxEdital">Concurso ou edital (opcional)</label>
             <input class="form-control form-control-sm" id="ctxEdital" name="edital"
                    maxlength="80" placeholder="Concurso/edital (opcional)" value="{{ edital }}">
@@ -232,7 +253,11 @@
                 align-items: center;
                 gap: 0.5rem;
             `;
-            el.innerHTML = `<span>${item.label}</span>`;
+            // Rótulo vem do servidor (nome de arquivo do acervo): dado, não
+            // HTML — insere como texto, nunca como marcação.
+            const rotulo = document.createElement('span');
+            rotulo.textContent = item.label;
+            el.appendChild(rotulo);
             el.addEventListener('mousedown', (e) => {
                 e.preventDefault();
                 selectAutocompleteItem(idx);
@@ -440,7 +465,20 @@
         return [];
     }
 
-    // Salva o histórico atual no localStorage do professor
+    // Escapa texto simples (histórico antigo, gravado como plain text)
+    function escaparTexto(texto) {
+        return String(texto)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/\n/g, '<br>\n');
+    }
+
+    // Salva o histórico atual no localStorage do professor.
+    // Guarda TAMBÉM o HTML já renderizado pelo servidor (filtro markdown_safe):
+    // ele nasce escapado, então restaurá-lo não abre espaço para injeção.
     function salvarHistorico() {
         const professorId = professorIdInput ? professorIdInput.value : '';
         const key = getHistoricoKey(professorId);
@@ -456,6 +494,8 @@
             items.push({
                 papel: balao.classList.contains('msg-aluno') ? 'aluno' : 'professor',
                 texto: corpo.textContent.trim(),
+                html: corpo.innerHTML,
+                renderado: true,
             });
         }
 
@@ -484,9 +524,17 @@
         historico.forEach(item => {
             const msg = document.createElement('div');
             msg.className = `msg ${item.papel === 'aluno' ? 'msg-aluno' : 'msg-professor'}`;
+            // Entrada nova: HTML gerado pelo servidor (já escapado). Entrada
+            // antiga (só `texto`): escapa aqui antes de inserir — nunca HTML cru.
+            const conteudo = (item.renderado && typeof item.html === 'string')
+                ? item.html
+                : escaparTexto(item.texto || '');
+            const avatares = item.papel === 'aluno'
+                ? '<i class="bi bi-person-fill"></i>'
+                : '<i class="bi bi-mortarboard-fill"></i>';
             msg.innerHTML = `
-                <span class="msg-avatar"><i class="bi bi-person-fill"></i></span>
-                <div class="msg-corpo">${item.texto}</div>
+                <span class="msg-avatar">${avatares}</span>
+                <div class="msg-corpo">${conteudo}</div>
             `;
             thread.appendChild(msg);
         });

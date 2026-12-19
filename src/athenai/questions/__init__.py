@@ -11,6 +11,7 @@ from athenai.questions.models import (
     PlanBlock,
     StudyBlock,
     StudySession,
+    StudyDifficulty,
     ORIGEM_QUESTAO,
     NIVEL_ASSISTENCIA,
     CAUSA_ERRO,
@@ -23,7 +24,13 @@ from athenai.questions.models import (
     ESTADOS_SESSAO,
     RESULTADOS_SESSAO,
 )
-from athenai.questions.importador import importar_questoes_json, ErroImportacao
+from athenai.questions.importador import (
+    importar_questoes_json,
+    importar_questoes_pdf,
+    extrair_questoes_pdf,
+    obter_template_questoes,
+    ErroImportacao,
+)
 from athenai.questions.tentativas import (
     registrar_tentativa,
     registrar_causa_erro,
@@ -38,6 +45,8 @@ from athenai.questions.tentativas import (
     concluir_diagnostico,
     gerar_relatorio_diagnostico,
     ErroTentativa,
+    ErroVinculoSessao,
+    validar_vinculo_sessao,
     ErroAnalise,
     ErroDiagnostico,
 )
@@ -57,6 +66,7 @@ from athenai.questions.simulados import (
     gerar_relatorio_simulado,
     listar_simulados,
     obter_simulado,
+    arquivar_simulado,
 )
 from athenai.questions.grafo import (
     KnowledgeGraph,
@@ -84,6 +94,9 @@ __all__ = [
     "ESTADO_ETAPA",
     "ESTADO_PLANO",
     "importar_questoes_json",
+    "importar_questoes_pdf",
+    "extrair_questoes_pdf",
+    "obter_template_questoes",
     "ErroImportacao",
     "registrar_tentativa",
     "registrar_causa_erro",
@@ -98,6 +111,8 @@ __all__ = [
     "concluir_diagnostico",
     "gerar_relatorio_diagnostico",
     "ErroTentativa",
+    "ErroVinculoSessao",
+    "validar_vinculo_sessao",
     "ErroAnalise",
     "ErroDiagnostico",
     # Simulados
@@ -116,6 +131,7 @@ __all__ = [
     "gerar_relatorio_simulado",
     "listar_simulados",
     "obter_simulado",
+    "arquivar_simulado",
     # Knowledge Graph
     "KnowledgeGraph",
     "No",

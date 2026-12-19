@@ -409,7 +409,12 @@ class TestDocumentoInexistenteOuIncompativel:
 
 
 class TestProfessorInexistenteOuInativo:
-    """Cenário 6: professor inexistente ou inativo → comportamento padrão."""
+    """Cenário 6 (revisto, prompt 01 lote 5): ID informado inválido falha honesto.
+
+    Antes, professor inexistente/inativo caía no comportamento padrão com
+    busca global e prompt genérico — escopo nunca autorizado. Agora:
+    erro explícito, nada consultado, nenhum LLM chamado.
+    """
 
     def test_professor_inexistente_usa_comportamento_padrao(self, sessao, db_escopo):
         provedor = ProvedorOk()
@@ -421,9 +426,10 @@ class TestProfessorInexistenteOuInativo:
                 professor_id=999999,
             )
 
-        # Sem professor válido: comportamento retrocompatível (prompt padrão)
-        assert r.status == "ok"
-        assert "Você é o Professor do AthenAI" in provedor.sistemas[0]
+        assert r.status == "sem_documentos"
+        assert r.detalhe == "professor_invalido"
+        assert r.consultou_documentos is False
+        assert provedor.sistemas == []  # nenhum LLM chamado
 
     def test_professor_inativo_nao_restringe_nem_e_usado(self, sessao, db_escopo):
         provedor = ProvedorOk()
@@ -445,8 +451,10 @@ class TestProfessorInexistenteOuInativo:
                 professor_id=prof_id,
             )
 
-        assert r.status == "ok"
-        assert "Você é o Professor do AthenAI" in provedor.sistemas[0]
+        assert r.status == "sem_documentos"
+        assert r.detalhe == "professor_invalido"
+        assert r.consultou_documentos is False
+        assert provedor.sistemas == []
 
 
 class TestBuscaSemResultadosNoEscopo:

@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% set pagina = 'coordenador' %}
+{% block title %}Coordenador - AthenAI{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Coordenador de estudos</h1>
+        <p class="subtitulo">
+            Observa os módulos, detecta pendências e propõe ações — executa
+            sozinho apenas rotinas seguras de nível 1 e faz no máximo
+            3 perguntas por dia, que você responde aqui (ADR-011, etapa 3).
+        </p>
+    </div>
+</div>
+
+{% if mensagem %}
+<div class="alert alert-success revelar" role="status">{{ mensagem }}</div>
+{% endif %}
+{% if erro %}
+<div class="alert alert-danger revelar" role="alert">{{ erro }}</div>
+{% endif %}
+{% if dados and dados.erro %}
+<div class="alert alert-warning revelar" role="alert">
+    Não foi possível ler a caixa de entrada: {{ dados.erro }}
+</div>
+{% endif %}
+
+{% if dados and dados.saude and dados.saude.pausa and dados.saude.pausa.pausada %}
+<div class="alert alert-warning revelar" role="alert">
+    <i class="bi bi-pause-circle"></i>
+    <strong>Coordenador pausado</strong> — nenhuma ação autônoma será
+    executada até você retomar.
+    {% if dados.saude.pausa.motivo %}Motivo: {{ dados.saude.pausa.motivo }}.{% endif %}
+</div>
+{% endif %}
+
+<section class="panel mb-4 revelar">
+    <h2 class="panel-titulo"><i class="bi bi-heart-pulse"></i> Saúde</h2>
+    {% if dados and dados.saude.ultima_execucao %}
+    <p class="panel-sub">
+        Última execução:
+        <strong>#{{ dados.saude.ultima_execucao.id }}</strong>
+        ({{ dados.saude.ultima_execucao.gatilho }})
+        —
+        {% if dados.saude.ultima_execucao.resultado == 'ok' %}
+        <span class="badge text-bg-success">ok</span>
+        {% elif dados.saude.ultima_execucao.resultado == 'falhou' %}
+        <span class="badge text-bg-danger">falhou</span>
+        {% elif dados.saude.ultima_execucao.resultado == 'pausada' %}
+        <span class="badge text-bg-warning">pausada</span>
+        {% else %}
+        <span class="badge text-bg-secondary">{{ dados.saude.ultima_execucao.resultado }}</span>
+        {% endif %}
+        em {{ dados.saude.ultima_execucao.iniciado_em }}
+        {% if dados.saude.ultima_execucao.resumo %}
+        · novas {{ dados.saude.ultima_execucao.resumo.propostas_novas }},
+        reavaliadas {{ dados.saude.ultima_execucao.resumo.atualizadas }},
+        obsoletas {{ dados.saude.ultima_execucao.resumo.obsoletas }},
+        expiradas {{ dados.saude.ultima_execucao.resumo.expiradas }},
+        executadas (nível 1) {{ dados.saude.ultima_execucao.resumo.executadas }}
+        {% endif %}
+    </p>
+    {% if dados.saude.ultima_execucao.erro %}
+    <div class="chip chip-warn"><i class="bi bi-exclamation-triangle"></i> {{ dados.saude.ultima_execucao.erro }}</div>
+    {% endif %}
+    {% else %}
+    <p class="form-text">Nenhuma execução registrada ainda — rode o tick abaixo.</p>
+    {% endif %}
+
+    <p class="panel-sub">Pendentes aguardando decisão: <strong>{{ dados.saude.pendentes if dados else 0 }}</strong>
+    · Perguntas abertas: <strong>{{ dados.saude.perguntas_abertas if dados and dados.saude else 0 }}</strong>
+    · Perguntas de hoje: <strong>{{ dados.saude.perguntas_hoje if dados and dados.saude else 0 }}/3</strong></p>
+
+    {% if dados and dados.saude.erros_recentes %}
+    <details class="mb-2">
+        <summary>Erros recentes ({{ dados.saude.erros_recentes|length }})</summary>
+        <ul class="form-text">
+            {% for e in dados.saude.erros_recentes %}
+            <li>{{ e.iniciado_em }} — {{ e.erro }}</li>
+            {% endfor %}
+        </ul>
+    </details>
+    {% endif %}
+
+    <form method="post" action="/coordenador/rodar" style="display:inline">
+        <button type="submit" class="btn btn-primary">
+            <i class="bi bi-play-fill"></i> Rodar agora
+        </button>
+    </form>
+    <form method="post" action="/coordenador/rodar/dry-run" style="display:inline">
+        <button type="submit" class="btn btn-outline-secondary">
+            <i class="bi bi-eye"></i> Simular sem gravar (dry-run)
+        </button>
+    </form>
+    {% if dados and dados.saude and dados.saude.pausa and dados.saude.pausa.pausada %}
+    <form method="post" action="/coordenador/retomar" style="display:inline">
+        <button type="submit" class="btn btn-success">
+            <i class="bi bi-play-circle"></i> Retomar coordenador
+        </button>
+    </form>
+    {% else %}
+    <form method="post" action="/coordenador/pausar" style="display:inline">
+        <button type="submit" class="btn btn-outline-warning">
+            <i class="bi bi-pause-circle"></i> Pausar coordenador
+        </button>
+    </form>
+    {% endif %}
+    <p class="form-text" style="margin-top:var(--s-2)">
+        "Rodar agora" grava as propostas na caixa abaixo e executa apenas as
+        ações de <strong>nível 1</strong> (rotinas seguras, idempotentes e
+        auditadas — ADR-011 §3.4). Perguntas e níveis 2/3 aguardam sua
+        decisão. A pausa suspende toda ação autônoma (§10.4); o dry-run
+        mostra o que seria proposto sem alterar nada (§6).
+    </p>
+</section>
+
+<section class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-inbox"></i> Caixa de entrada</h2>
+
+    {% if not dados or not dados.propostas %}
+    <div class="vazio">
+        <i class="bi bi-check2-circle"></i>
+        <strong>Nenhuma proposta neste estado</strong>
+        <p>Rode o tick para detectar revisões vencidas, blocos adiados, lacunas de perfil e editais novos.</p>
+    </div>
+    {% else %}
+
+    {% set ordem_estados = ['pendente', 'aprovada', 'adiada', 'aplicada', 'obsoleta', 'recusada', 'desfeita', 'expirada', 'falhou'] %}
+    {% for estado in ordem_estados %}
+      {% set lista = dados.propostas | selectattr('estado', 'equalto', estado) | list %}
+      {% if lista %}
+      <h3 style="font-size:var(--t-base);margin-top:var(--s-3)">
+          {{ estado|capitalize }} ({{ lista|length }})
+      </h3>
+      {% for p in lista %}
+      <article class="foco-item" style="align-items:flex-start">
+          <span class="foco-marca">
+              {% if p.nivel == '1' %}<i class="bi bi-shield-check text-success"></i>
+              {% elif p.nivel == '2' %}<i class="bi bi-arrow-repeat text-warning"></i>
+              {% elif p.nivel == '3' %}<i class="bi bi-exclamation-octagon text-danger"></i>
+              {% else %}<i class="bi bi-question-circle text-info"></i>{% endif %}
+          </span>
+          <span class="foco-corpo">
+              <strong>{{ p.titulo }}</strong>
+              <span>
+                  <span class="badge text-bg-light border">{{ p.nivel }}</span>
+                  · tipo <code>{{ p.tipo }}</code>
+                  · criada {{ p.criado_em }}
+                  {% if p.validade %} · válida até {{ p.validade }}{% endif %}
+              </span>
+              <span><strong>Por que:</strong> {{ p.justificativa }}</span>
+              <span>
+                  <strong>Evidências:</strong>
+                  <ul style="margin:0;padding-left:1.2em">
+                      {% for ev in p.evidencias %}
+                      <li>{{ ev.resumo }} — <em>{{ ev.origem }}</em>, {{ ev.data }},
+                          confiança {{ ev.confianca }}{% if ev.amostra %} (amostra {{ ev.amostra }}){% endif %}</li>
+                      {% endfor %}
+                  </ul>
+              </span>
+              <span>
+                  <strong>Ação:</strong> <code>{{ p.acao.tipo }}</code>
+                  {% if p.estado == 'aplicada' and p.nivel == '1' %}
+                  — executada automaticamente (nível 1, auditada com evidências)
+                  {% elif p.estado == 'aplicada' and p.nivel == '2' %}
+                  — executada automaticamente (nível 2, desfazível abaixo se nada mudou)
+                  {% elif p.estado == 'desfeita' %}
+                  — ação desfeita pelo usuário (snapshot restaurado, auditada)
+                  {% else %}
+                  — <em>não executada</em> (aguarda decisão do usuário)
+                  {% endif %}
+              </span>
+              <span class="form-text">fingerprint {{ p.fingerprint[:12] }}…</span>
+              {% if p.nivel == '2' and p.estado == 'aplicada' %}
+              <form method="post" action="/coordenador/desfazer" class="mt-2">
+                  <input type="hidden" name="id" value="{{ p.id }}">
+                  <button class="btn btn-outline-warning btn-sm" type="submit">
+                      <i class="bi bi-arrow-counterclockwise"></i> Desfazer (só se nada mudou depois)
+                  </button>
+              </form>
+              {% elif p.resposta_tipo %}
+              <span><strong>Sua resposta:</strong> {{ p.resposta_tipo }}{% if p.resposta_texto %} — “{{ p.resposta_texto }}”{% endif %}</span>
+              {% elif p.nivel == 'pergunta' and p.estado == 'pendente' %}
+              <form method="post" action="/coordenador/pergunta/responder" class="mt-2">
+                  <input type="hidden" name="id" value="{{ p.id }}">
+                  <label class="form-text" for="resp-{{ p.id }}">Sua resposta
+                      {% if p.tipo == 'bloco_adiado' %}(“reagendar” ou “manter adiado”){% endif %}
+                  </label>
+                  <div class="d-flex gap-2 flex-wrap">
+                      <input id="resp-{{ p.id }}" name="resposta" type="text" class="form-control" style="max-width:340px"
+                             placeholder="Escreva sua resposta" autocomplete="off">
+                      <button class="btn btn-primary btn-sm" type="submit" name="acao" value="responder">Responder</button>
+                      <button class="btn btn-outline-secondary btn-sm" type="submit" name="acao" value="nao_sei">Não sei</button>
+                      <button class="btn btn-outline-secondary btn-sm" type="submit" name="acao" value="pular">Pular (14 dias)</button>
+                  </div>
+                  <span class="form-text">“Não sei” e “Pular” não criam fatos de perfil (ADR-011 §3.5).</span>
+              </form>
+              {% endif %}
+          </span>
+      </article>
+      {% endfor %}
+      {% endif %}
+    {% endfor %}
+
+    {% endif %}
+</section>
+{% endblock %}

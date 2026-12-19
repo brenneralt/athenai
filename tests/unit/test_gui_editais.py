@@ -57,8 +57,8 @@ def _falso_cli(monkeypatch, m, *, lista=None, detalhe=None, revisao=None,
     """Substitui o subprocesso do CLI por respostas fixas por subcomando."""
     chamadas: list[dict] = []
 
-    def fake(args, timeout=120):
-        chamadas.append({"args": list(args), "timeout": timeout})
+    def fake(args, timeout=120, **kwargs):
+        chamadas.append({"args": list(args), "timeout": timeout, **kwargs})
         if args[:2] == ["edital", "listar"]:
             corpo = json.dumps(lista or [], ensure_ascii=False)
         elif args[:2] == ["edital", "mostrar"]:
@@ -181,6 +181,7 @@ def test_upload_valido_chama_o_cli_com_acervo_e_extracao(gui, monkeypatch):
     assert "--nome-original" in args and "edital.pdf" in args
     assert "--conhecimento" in args and "--extrair" in args
     assert importar[0]["timeout"] >= 300  # extração via LLM pode demorar
+    assert "importação do edital" in importar[0].get("etapa", "")  # etapa no timeout
 
     # a resposta traz a lista atualizada (mesmo CLI, outro subcomando)
     assert any(c["args"][:2] == ["edital", "listar"] for c in chamadas)
@@ -305,6 +306,41 @@ def test_detalhe_com_extracao_pendente_oferece_extrair(gui, monkeypatch):
     assert "extração pendente" in html
     assert "Extrair estrutura agora" in html
     assert "não alimenta elegibilidade" in html  # aviso honesto
+
+
+def test_detalhe_com_extracao_falhou_oferece_tentar_de_novo(gui, monkeypatch):
+    """Estado 'falhou' aparece como falha e mantém o retry visível (sem duplicar)."""
+    m, cliente, _ = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        detalhe={
+            "chave": "ibge-03-2026",
+            "versao": 1,
+            "identificacao": "IBGE — Recenseador 2026",
+            "nome_original": "edital.pdf",
+            "arquivo": "abc.pdf",
+            "escaneado": False,
+            "extracao_estado": "falhou",
+            "paginas": 3,
+            "correcoes": 0,
+            "hash": "abc123def456",
+            "alertas": [],
+            "acervo": {"estado": "indexado", "trechos": 10},
+            "versoes": [
+                {"versao": 1, "escaneado": False, "extracao_estado": "falhou", "hash": "abc123def456"},
+            ],
+        },
+    )
+
+    html = cliente.get("/editais/ibge-03-2026").text
+    # chip de falha (nunca "pendente" eterno nem "extraído")
+    assert "extração falhou" in html
+    # retry visível e com rótulo de nova tentativa
+    assert "Tentar extração novamente" in html
+    assert "repetir não duplica" in html
+    # botão antigo (de estado pendente) não aparece no lugar
+    assert "Extrair estrutura agora" not in html
 
 
 def test_detalhe_inexistente_mostra_erro_honesto(gui, monkeypatch):
@@ -457,3 +493,153 @@ def test_revisao_erro_do_cli_aparece_como_erro(gui, monkeypatch):
     )
     assert resposta.status_code == 200
     assert "Erro" in resposta.text
+
+
+def _versao(versao: int, extracao_estado: str, hash_curto: str) -> dict:
+    return {
+        "chave": "ibge-03-2026",
+        "versao": versao,
+        "identificacao": "IBGE — Recenseador 2026",
+        "nome_original": f"v{versao}.pdf",
+        "escaneado": False,
+        "extracao_estado": extracao_estado,
+        "paginas": 144,
+        "correcoes": 0,
+        "hash": hash_curto,
+        "alertas": [],
+        "acervo": {"estado": "indexado", "trechos": 10},
+    }
+
+
+def test_lista_agrupa_versoes_repetidas_do_mesmo_edital(gui, monkeypatch):
+    """Hierarquia: uma linha por edital; versões anteriores recuadas com estado."""
+    m, cliente, _ = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        lista=[
+            _versao(3, "extraido", "aaa111bbb222"),
+            _versao(2, "conferido", "ccc333ddd444"),
+            _versao(1, "falhou", "eee555fff666"),
+        ],
+    )
+
+    html = cliente.get("/editais").text
+    # destaque único do edital (não uma linha por versão)
+    assert html.count("<strong>IBGE — Recenseador 2026</strong>") == 1
+    assert "v3 de 3" in html
+    assert "3 versões" in html
+    # versões anteriores aparecem com o próprio estado, sem virar linha principal
+    assert "versões anteriores" in html
+    assert "v2 (conferido)" in html
+    assert "v1 (falhou)" in html
+
+
+def test_timeout_do_cli_vira_mensagem_amigável_com_etapa(gui, monkeypatch):
+    """Tempo esgotado: motivo + etapa + ação segura, nunca 'Timeout (300s)' cru."""
+    import subprocess
+
+    m, _, _ = gui
+
+    def _estourar(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["athenai"], timeout=7)
+
+    monkeypatch.setattr(m.subprocess, "run", _estourar)
+
+    result = m.run_cli(["edital", "listar", "--json"], timeout=7, etapa="listagem de editais")
+
+    assert result["success"] is False
+    assert result["timeout"] is True
+    assert "Tempo esgotado na listagem de editais" in result["stderr"]
+    assert "7s" in result["stderr"]
+    assert "Motivo nos logs" in result["stderr"]
+    assert "nada é duplicado" in result["stderr"]
+    assert "Timeout (7s)" not in result["stderr"]
+
+
+def test_rota_extrair_devolve_o_que_o_cli_diz(gui, monkeypatch):
+    """POST de retry devolve a resposta honesta do CLI + link para atualizar."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli(
+        monkeypatch,
+        m,
+        saida="Estado registrado como 'falhou' (nada fica pendente).",
+        exit_code=3,
+    )
+
+    resposta = cliente.post("/editais/ibge-03-2026/extrair")
+
+    assert resposta.status_code == 200
+    assert "Estado registrado como 'falhou'" in resposta.text
+    assert "Atualizar estado" in resposta.text
+    # a chamada nomeia a etapa para a mensagem de tempo esgotado
+    assert chamadas[-1]["args"] == ["edital", "extrair", "ibge-03-2026"]
+    assert chamadas[-1]["etapa"] == "extração estruturada do edital"
+
+
+def _linha_edital(chave, versao, estado, **extra):
+    """Linha no formato que `athenai edital listar --json` devolve."""
+    dados = {
+        "chave": chave,
+        "versao": versao,
+        "identificacao": None,
+        "nome_original": "edital.pdf",
+        "escaneado": False,
+        "extracao_estado": estado,
+        "paginas": 3,
+        "correcoes": 0,
+        "hash": "abc123def456",
+        "alertas": [],
+        "acervo": {"estado": "ausente", "trechos": 0},
+    }
+    dados.update(extra)
+    return dados
+
+
+def test_lista_oferece_extrair_somente_para_pendente_ou_falhou(gui, monkeypatch):
+    """Botão de retry na lista: pendente/falhou têm; conferido não tem."""
+    m, cliente, _ = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        lista=[
+            _linha_edital("ibge-03-2026", 25, "pendente"),
+            _linha_edital("outro-credito", 1, "conferido"),
+            _linha_edital("edital-quebrado", 2, "falhou"),
+        ],
+    )
+
+    html = cliente.get("/editais").text
+
+    assert 'hx-post="/editais/ibge-03-2026/extrair"' in html
+    assert 'hx-post="/editais/edital-quebrado/extrair"' in html
+    assert "Tentar extração novamente" in html  # rótulo do estado falhou
+    assert 'hx-post="/editais/outro-credito/extrair"' not in html
+    # o retry responde no container da própria linha, sem recarregar a página
+    assert 'hx-target="#extrair-ibge-03-2026"' in html
+
+
+def test_lista_mostra_o_acervo_da_chave_nao_de_uma_versao_só(gui, monkeypatch):
+    """v25 pendente sem documento não pode esconder os 775 trechos da v11."""
+    m, cliente, _ = gui
+    _falso_cli(
+        monkeypatch,
+        m,
+        lista=[
+            _linha_edital(
+                "ibge-03-2026", 25, "pendente",
+                acervo={"estado": "ausente", "trechos": 0},
+                acervo_chave={"estado": "indexado", "trechos": 775},
+            ),
+            _linha_edital(
+                "ibge-03-2026", 11, "conferido",
+                acervo={"estado": "indexado", "trechos": 775},
+                acervo_chave={"estado": "indexado", "trechos": 775},
+            ),
+        ],
+    )
+
+    html = cliente.get("/editais").text
+
+    assert "775 trecho(s)" in html
+    assert "sem acervo" not in html

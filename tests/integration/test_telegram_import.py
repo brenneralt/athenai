@@ -65,7 +65,8 @@ def _escrever_result_json(pasta: Path, dados: dict) -> Path:
 
 
 def _export_exemplo() -> dict:
-    """Export mínimo com canal público, supergrupo público, grupo privado e chat pessoal."""
+    """Export mínimo com canal público, supergrupo público, grupo privado,
+    canal privado (tipo do export oficial do Telegram Desktop) e chat pessoal."""
     return {
         "about": "export de teste",
         "chats": {
@@ -122,6 +123,20 @@ def _export_exemplo() -> dict:
                     ],
                 },
                 {
+                    "type": "private_channel",
+                    "id": 5005,
+                    "name": "Apostilas Premium",
+                    "messages": [
+                        {
+                            "id": 1,
+                            "type": "message",
+                            "date": "2026-01-16T09:00:00",
+                            "actor": "Apostilas Premium",
+                            "text": "Resumo exclusivo de constitucional para assinantes.",
+                        },
+                    ],
+                },
+                {
                     "type": "personal_chat",
                     "id": 4004,
                     "name": "Amigo",
@@ -166,6 +181,8 @@ class TestImportarTelegramJson:
         nomes = [n[0] for n in nomes]
         assert any("Apostilas_CE" in n for n in nomes)
         assert not any("Amigo" in n for n in nomes)
+        # Canal privado também fica fora por padrão (Lote 2)
+        assert not any("Apostilas_Premium" in n for n in nomes)
         # O texto do chat pessoal ("concurso? curso? apostila?") não pode entrar
         corpus_todo = " ".join(c.text for d in docs_all(db) for c in d.chunks)
         assert "concurso? curso? apostila?" not in corpus_todo
@@ -182,7 +199,9 @@ class TestImportarTelegramJson:
             db, pasta, db_settings=settings, incluir_privados=True
         )
         assert "Grupo Fechado de Estudos" in relatorio.chats_importados
-        assert relatorio.mensagens_indexadas == 4
+        # Canal privado (private_channel, tipo do export oficial) entra com a flag
+        assert "Apostilas Premium" in relatorio.chats_importados
+        assert relatorio.mensagens_indexadas == 5
         # Chat pessoal continua fora mesmo com a flag
         assert "Amigo" not in relatorio.chats_importados
 
@@ -328,3 +347,71 @@ class TestImportarTelegramJson:
         assert len(relatorio.avisos) == 1
         assert "falha simulada" in relatorio.avisos[0]
         assert relatorio.chats_importados == ["Questões Diárias"]  # segundo chat segue
+
+    def test_tipos_do_export_oficial_cobertos(self):
+        """Contrato Lote 2: tipos do export oficial do Telegram Desktop cobertos.
+
+        O Desktop oficial rotula canais públicos como ``public_channel`` e
+        privados como ``private_channel`` (o Kotatogram usava ``channel``).
+        """
+        from athenai.knowledge.telegram_import import TIPOS_PRIVADOS, TIPOS_PUBLICOS
+
+        assert "channel" in TIPOS_PUBLICOS          # exports antigos (Kotatogram)
+        assert "public_channel" in TIPOS_PUBLICOS   # export oficial, canal público
+        assert "public_supergroup" in TIPOS_PUBLICOS
+        assert "private_group" in TIPOS_PRIVADOS
+        assert "private_supergroup" in TIPOS_PRIVADOS
+        assert "private_channel" in TIPOS_PRIVADOS  # export oficial, canal privado
+
+    def test_canal_publico_oficial_importado_por_padrao(self, db_session):
+        """``public_channel`` do export oficial entra sem flag (Lote 2)."""
+        db, settings = db_session
+        pasta = settings.db_path.parent / "export"
+        dados = {
+            "chats": {
+                "list": [
+                    {
+                        "type": "public_channel",
+                        "id": 6006,
+                        "name": "Canal Oficial de Editais",
+                        "messages": [
+                            {
+                                "id": 1,
+                                "type": "message",
+                                "date": "2026-01-17T10:00:00",
+                                "actor": "Canal Oficial de Editais",
+                                "text": "Edital do IBGE 2026 publicado; Veja o cronograma.",
+                            },
+                        ],
+                    },
+                ]
+            }
+        }
+        _escrever_result_json(pasta, dados)
+
+        relatorio = importar_telegram_json(db, pasta, db_settings=settings)
+
+        assert relatorio.chats_importados == ["Canal Oficial de Editais"]
+        assert relatorio.mensagens_indexadas == 1
+        assert relatorio.avisos == []
+
+    def test_canal_privado_importado_com_flag(self, db_session):
+        """``private_channel`` do export oficial só entra com --privados (Lote 2)."""
+        db, settings = db_session
+        pasta = settings.db_path.parent / "export"
+        _escrever_result_json(pasta, _export_exemplo())
+
+        sem_flag = importar_telegram_json(db, pasta, db_settings=settings)
+        assert "Apostilas Premium" not in sem_flag.chats_importados
+
+        com_flag = importar_telegram_json(
+            db, pasta, db_settings=settings, incluir_privados=True
+        )
+        assert "Apostilas Premium" in com_flag.chats_importados
+        corpus = Path(
+            db.query(Document)
+            .filter(Document.filename.like("%Apostilas_Premium%"))
+            .first()
+            .original_path
+        ).read_text(encoding="utf-8")
+        assert "Resumo exclusivo de constitucional" in corpus

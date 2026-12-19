@@ -51,7 +51,7 @@ def gui(tmp_path, monkeypatch):
 
 
 def _falso_cli_trilhas(monkeypatch, m, *, lista=None, detalhe=None, criar=False,
-                       associar=False, remover=False, add_posicoes=True, exit_code=0, saida=""):
+                       associar=False, remover=False, editar=False, add_posicoes=True, exit_code=0, saida=""):
     """Substitui o subprocesso do CLI por respostas fixas para trilhas."""
     chamadas: list[dict] = []
 
@@ -74,6 +74,8 @@ def _falso_cli_trilhas(monkeypatch, m, *, lista=None, detalhe=None, criar=False,
             corpo = saida or "Posição associada com sucesso"
         elif args[:2] == ["trilha", "remover-posicao"]:
             corpo = "Posição removida com sucesso" if remover else saida or "Removido"
+        elif args[:2] == ["trilha", "editar"]:
+            corpo = saida or f"Trilha editada: {args[2]}"
         else:
             corpo = saida
         return {
@@ -115,8 +117,8 @@ def test_pagina_trilhas_mostra_estado_vazio(gui, monkeypatch):
     m, cliente, _ = gui
     _falso_cli_trilhas(monkeypatch, m, lista=[])
     html = cliente.get("/trilhas").text
-    # Quando não há trilhas, o template deve mostrar mensagem vazia
-    assert "Nenhuma trilha criada" in html or "criar trilha" in html.lower()
+    # Quando não há trilhas, o template deve mostrar mensagem vazia específica
+    assert "Nenhuma trilha criada" in html
 
 
 def test_pagina_trilhas_sem_recurso_remoto(gui, monkeypatch):
@@ -210,8 +212,10 @@ def test_detalhe_trilha_mostra_posicoes(gui, monkeypatch):
     resposta = cliente.get("/trilhas/BR Cidadã")
     assert resposta.status_code == 200
     html = resposta.text
-    # Verificar se os dados aparecem (ou mensagem de não encontrada)
-    assert "BR Cidadã" in html or "não encontrada" in html.lower() or "erro" in html.lower()
+    # Verificar se os dados da trilha e posições aparecem
+    assert "BR Cidadã" in html
+    assert "Analista" in html
+    assert "confirmado" in html
 
 
 # ===== Associar/Remover Posições =====
@@ -226,11 +230,18 @@ def test_associar_posicao_chama_cli_corretamente(gui, monkeypatch):
         "/trilhas/Teste Trilha/posicoes/associar",
         data={"posicao_id": "42", "papel": "principal", "estado": "pendente"},
     )
-    # O endpoint pode retornar 200 mesmo com erro HTMX
-    assert resposta.status_code in [200, 422]
+    assert resposta.status_code == 200
 
-    # Verificar se o CLI foi chamado (ou não, dependendo da resposta)
-    # O importante é que o endpoint existe e é chamado
+    # Verificar se o CLI foi chamado com os argumentos corretos
+    associar = [c for c in chamadas if c["args"][:2] == ["trilha", "adicionar-posicao"]]
+    assert len(associar) == 1
+    args = associar[0]["args"]
+    assert args[2] == "Teste Trilha"
+    assert args[3] == "42"
+    assert "--papel" in args
+    assert "principal" in args
+    assert "--estado" in args
+    assert "pendente" in args
 
 
 def test_remover_posicao_chama_cli_corretamente(gui, monkeypatch):
@@ -239,8 +250,14 @@ def test_remover_posicao_chama_cli_corretamente(gui, monkeypatch):
     chamadas = _falso_cli_trilhas(monkeypatch, m, lista=[], remover=True)
 
     resposta = cliente.delete("/trilhas/Teste Trilha/1/remover")
-    # O endpoint pode retornar 200
-    assert resposta.status_code in [200, 404, 422]
+    assert resposta.status_code == 200
+
+    # Verificar se o CLI foi chamado com os argumentos corretos
+    remover = [c for c in chamadas if c["args"][:2] == ["trilha", "remover-posicao"]]
+    assert len(remover) == 1
+    args = remover[0]["args"]
+    assert args[2] == "Teste Trilha"
+    assert args[3] == "1"
 
 
 # ===== Erros =====
@@ -253,22 +270,27 @@ def test_detalhe_trilha_inexistente_mostra_erro(gui, monkeypatch):
 
     resposta = cliente.get("/trilhas/Trilha Inexistente")
     assert resposta.status_code == 200
-    # Deve mostrar mensagem de trilha não encontrada
+    # Deve mostrar mensagem de erro do CLI (stderr)
     html = resposta.text
-    assert "não encontrada" in html.lower() or "erro" in html.lower()
+    assert "falhou de verdade" in html.lower() or "erro" in html.lower()
+    # Deve conter o elemento de erro
+    assert "saida-status erro" in html
 
 
 def test_formulario_criar_sem_nome_retorna_erro(gui, monkeypatch):
     """Formulário rejeita criação sem nome."""
     m, cliente, _ = gui
-    _falso_cli_trilhas(monkeypatch, m, lista=[])
+    chamadas = _falso_cli_trilhas(monkeypatch, m, lista=[])
 
     resposta = cliente.post(
         "/trilhas",
         data={"nome": "", "escolaridade": ""},
     )
-    # O formulário deve mostrar erro
+    # Deve retornar 422 (validação) ou 200 com erro no HTML
     assert resposta.status_code in [200, 422]
+    # CLI não deve ser chamado quando validação falha
+    criar = [c for c in chamadas if c["args"][:2] == ["trilha", "criar"]]
+    assert len(criar) == 0
 
 
 # ===== API de Posições =====
@@ -299,15 +321,11 @@ def test_api_posicoes_disponiveis_retorna_json(gui, monkeypatch):
     )
 
     resposta = cliente.get("/trilhas/posicoes")
-    # Pode retornar 200 ou erro se o mock não funcionar
-    if resposta.status_code == 200:
-        try:
-            dados = resposta.json()
-            assert "posicoes" in dados
-            assert dados["total"] == 1
-        except:
-            # Se não for JSON válido, o teste pode ser adaptado
-            pass
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert "posicoes" in dados
+    assert dados["total"] == 1
+    assert dados["posicoes"][0]["nome"] == "Analista"
 
 
 def test_api_busca_posicoes_com_filtro(gui, monkeypatch):
@@ -337,15 +355,10 @@ def test_api_busca_posicoes_com_filtro(gui, monkeypatch):
     monkeypatch.setattr(gui_main, "_posicoes_disponiveis", lambda: (posicoes, None))
 
     resposta = cliente.get("/trilhas/posicoes?q=sistema")
-    # Pode retornar 200 ou erro se o mock não funcionar
-    if resposta.status_code == 200:
-        try:
-            dados = resposta.json()
-            assert dados["total"] == 1
-            assert "Sistema" in dados["posicoes"][0]["nome"]
-        except:
-            # Se não for JSON válido, o teste pode ser adaptado
-            pass
+    assert resposta.status_code == 200
+    dados = resposta.json()
+    assert dados["total"] == 1
+    assert "Sistema" in dados["posicoes"][0]["nome"]
 
 
 def test_posicoes_disponiveis_delega_a_cli(gui, monkeypatch):
@@ -402,3 +415,154 @@ def test_posicoes_disponiveis_propaga_erro_da_cli(gui, monkeypatch):
     dados = resposta.json()
     assert dados["erro"] == "Erro ao listar posições: banco indisponível"
     assert "posicoes" not in dados
+
+
+# ===== Edição de trilhas =====
+
+
+def test_formulario_editar_carregado_via_htmx(gui, monkeypatch):
+    """O formulário de edição é carregado via HTMX com dados da trilha."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_trilhas(
+        monkeypatch,
+        m,
+        lista=[TRILHA_FIXTURE],
+        detalhe=TRILHA_FIXTURE,
+    )
+
+    resposta = cliente.get("/trilhas/_form-editar/BR Cidad%C3%A3")
+    assert resposta.status_code == 200
+    html = resposta.text
+    # Verificar se o formulário tem o endpoint correto (nome sem encoding no template)
+    assert 'action="/trilhas/BR Cidadã/editar"' in html
+    assert 'name="nome"' in html
+    assert 'value="BR Cidadã"' in html
+    assert 'name="escolaridade"' in html
+    assert 'value="Superior"' in html
+    # Campo hidden nome_atual
+    assert 'name="nome_atual"' in html
+    assert 'value="BR Cidadã"' in html
+    # Cancelar volta para a lista sem submeter (lote 1.2)
+    assert "Cancelar" in html
+    assert "window.location.href='/trilhas'" in html
+
+
+def test_editar_trilha_chama_cli_corretamente(gui, monkeypatch):
+    """POST de edição de trilha chama o CLI com argumentos corretos."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_trilhas(
+        monkeypatch,
+        m,
+        lista=[TRILHA_FIXTURE],
+        detalhe=TRILHA_FIXTURE,
+    )
+
+    resposta = cliente.post(
+        "/trilhas/BR Cidad%C3%A3/editar",
+        data={"nome_atual": "BR Cidadã", "nome": "BR Cidadã Atualizada", "escolaridade": "Médio"},
+    )
+    assert resposta.status_code == 200
+
+    editar = [c for c in chamadas if c["args"][:2] == ["trilha", "editar"]]
+    assert len(editar) == 1
+    args = editar[0]["args"]
+    assert args[2] == "BR Cidadã"  # nome_atual vem do path
+    assert "--nome" in args
+    assert "BR Cidadã Atualizada" in args
+    assert "--escolaridade" in args
+    assert "Médio" in args
+
+
+def test_editar_trilha_apenas_nome(gui, monkeypatch):
+    """Edição apenas do nome (escolaridade mantida) - omitindo escolaridade no form."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_trilhas(
+        monkeypatch,
+        m,
+        lista=[TRILHA_FIXTURE],
+        detalhe=TRILHA_FIXTURE,
+    )
+
+    resposta = cliente.post(
+        "/trilhas/BR Cidad%C3%A3/editar",
+        data={"nome_atual": "BR Cidadã", "nome": "Novo Nome"},
+    )
+    assert resposta.status_code == 200
+
+    editar = [c for c in chamadas if c["args"][:2] == ["trilha", "editar"]]
+    assert len(editar) == 1
+    args = editar[0]["args"]
+    assert args[2] == "BR Cidadã"
+    assert "--nome" in args
+    assert "Novo Nome" in args
+    # --escolaridade NÃO deve estar presente quando vazio
+    assert "--escolaridade" not in args
+
+
+def test_editar_trilha_apenas_escolaridade(gui, monkeypatch):
+    """Nome igual ao atual: CLI recebe só --escolaridade (sem --nome)."""
+    m, cliente, _ = gui
+    chamadas = _falso_cli_trilhas(
+        monkeypatch, m, lista=[TRILHA_FIXTURE], detalhe=TRILHA_FIXTURE,
+    )
+
+    resposta = cliente.post(
+        "/trilhas/BR Cidad%C3%A3/editar",
+        data={"nome_atual": "BR Cidadã", "nome": "BR Cidadã", "escolaridade": "Médio"},
+    )
+    assert resposta.status_code == 200
+    # sucesso volta para a página de trilhas (não fragmento cru de cmd_result)
+    assert "BR Cidadã" in resposta.text
+
+    editar = [c for c in chamadas if c["args"][:2] == ["trilha", "editar"]]
+    assert len(editar) == 1
+    args = editar[0]["args"]
+    assert "--nome" not in args
+    assert "--escolaridade" in args and "Médio" in args
+
+
+def test_editar_trilha_nome_duplicado_mostra_erro(gui, monkeypatch):
+    """CLI recusando (nome duplicado): a página volta com o erro visível."""
+    m, cliente, _ = gui
+    _falso_cli_trilhas(
+        monkeypatch, m, lista=[TRILHA_FIXTURE], detalhe=TRILHA_FIXTURE,
+        exit_code=2, saida="Erro: já existe uma trilha com esse nome",
+    )
+
+    resposta = cliente.post(
+        "/trilhas/BR Cidad%C3%A3/editar",
+        data={"nome_atual": "BR Cidadã", "nome": "Outra Trilha", "escolaridade": "Médio"},
+    )
+    assert resposta.status_code == 200
+    assert "já existe uma trilha com esse nome" in resposta.text
+
+
+def test_formulario_editar_trilha_inexistente_mostra_erro(gui, monkeypatch):
+    """GET do formulário de edição para trilha inexistente mostra erro honesto."""
+    m, cliente, _ = gui
+    _falso_cli_trilhas(monkeypatch, m, lista=[], detalhe=None, exit_code=2, saida="")
+
+    resposta = cliente.get("/trilhas/_form-editar/Inexistente")
+    assert resposta.status_code == 200
+    html = resposta.text
+    # Deve mostrar o erro vindo do CLI
+    assert "falhou de verdade" in html.lower() or "erro" in html.lower()
+    # O template usa 'texto' para a mensagem de erro
+    assert "alerta-erro" in html or "erro" in html.lower()
+
+
+def test_editar_trilha_inexistente_mostra_erro(gui, monkeypatch):
+    """POST de edição para trilha inexistente mostra erro honesto."""
+    m, cliente, _ = gui
+    _falso_cli_trilhas(monkeypatch, m, lista=[], detalhe=None, exit_code=2, saida="")
+
+    resposta = cliente.post(
+        "/trilhas/Inexistente/editar",
+        data={"nome_atual": "Inexistente", "nome": "Novo", "escolaridade": "Superior"},
+    )
+    assert resposta.status_code == 200
+    html = resposta.text
+    assert "falhou de verdade" in html.lower() or "erro" in html.lower()
+    # página completa de trilhas com alerta de erro (padrão de trilhas_criar),
+    # não o fragmento cru de cmd_result
+    assert "alerta-erro" in html
