@@ -168,7 +168,7 @@
                     {% if sessao.dificuldades %}
                     <ul class="mb-0">
                         {% for d in sessao.dificuldades %}
-                        <li>{{ d.criado_em }} — {{ d.motivo }}</li>
+                        <li>{{ d.criado_em }} — {{ d.disciplina }}{% if d.topico %} · {{ d.topico }}{% endif %}: {{ d.motivo }}</li>
                         {% endfor %}
                     </ul>
                     {% else %}
@@ -177,17 +177,31 @@
                 </span>
                 {% endif %}
             </span>
-            <span class="d-flex gap-2 flex-shrink-0">
+            <span class="d-flex flex-wrap gap-2 flex-shrink-0">
                 {% if sessao %}
-                <form class="d-flex gap-2" hx-post="/estudar/dificuldade"
+                <form class="d-flex flex-wrap gap-2" hx-post="/estudar/dificuldade"
                       hx-target="#estudar-estado" hx-swap="outerHTML">
                     <input type="text" class="form-control" name="motivo"
                            placeholder="o que você não entendeu?"
                            style="max-width:14rem" required>
+                    <input type="text" class="form-control" name="disciplina"
+                           list="estudar-dificuldade-disciplinas"
+                           placeholder="disciplina (padrão: a do bloco)"
+                           style="max-width:12rem" aria-label="Disciplina da dificuldade">
+                    <input type="text" class="form-control" name="topico"
+                           list="estudar-dificuldade-topicos"
+                           placeholder="tópico (padrão: o do bloco)"
+                           style="max-width:12rem" aria-label="Tópico da dificuldade">
                     <button class="btn btn-outline" type="submit">
                         <i class="bi bi-exclamation-diamond"></i> Dificuldade
                     </button>
                 </form>
+                <datalist id="estudar-dificuldade-disciplinas">
+                    {% for nome in ciclo.sequencia|map(attribute='disciplina')|unique %}<option value="{{ nome }}">{% endfor %}
+                </datalist>
+                <datalist id="estudar-dificuldade-topicos">
+                    {% for texto in ciclo.sequencia|map(attribute='topico')|select|unique %}<option value="{{ texto }}">{% endfor %}
+                </datalist>
                 {% endif %}
                 <a class="btn btn-outline" href="/questoes{{ filtro_q }}">
                     <i class="bi bi-eye"></i> Ver erros
