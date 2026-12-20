@@ -1,9 +1,11 @@
 # ADR-015 — Jornadas de aprendizagem simultâneas: entidade `learning_journey`, evidência comum vista por jornada e camada pedagógica por estado de evidência
 
 **Data:** 20/12/2026
-**Status:** **Proposto** — sem implementação até aprovação expressa do usuário
-(política de ADR do `AGENTS.md` §1; congelamento de 20/12/2026 do `AGENTS.md` §3.9
-também em vigor: esta proposta é documentação, não funcionalidade nova em execução).
+**Status:** **Aprovado** em 20/12/2026 — aprovação expressa do usuário (pergunta
+direta na sessão, resposta: "Aprovar e iniciar Etapa 1"). **Autorizada a Etapa 1**
+(fechar o ciclo pedagógico no IBGE); demais etapas exigem aprovação própria,
+etapa a etapa (congelamento 20/12/2026, `AGENTS.md` §3.9). Anteriormente
+**Proposto** (mesmo dia, auditoria da Etapa 0).
 **Autor:** Agente (pedido do usuário; auditoria Etapa 0 em
 `docs/auditoria-etapa0-jornadas.md`).
 
