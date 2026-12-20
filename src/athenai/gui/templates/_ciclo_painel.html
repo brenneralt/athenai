@@ -145,14 +145,23 @@
                 <i class="bi bi-pause-fill"></i> Interromper (não avança)
             </button>
         </form>
-        {# Etapa 2: dificuldade fica ligada à sessão/bloco/tópico e gera
+        {# Etapa 2: dificuldade fica ligada à sessão/bloco e ao alvo
+           (disciplina/tópico informados ou, por padrão, os do bloco) e gera
            recomendação de reforço ao fim — nunca marca tópico como consolidado. #}
-        <form class="d-flex gap-2" hx-post="/ciclo/dificuldade" hx-target="#ciclo-painel" hx-swap="outerHTML">
+        <form class="d-flex flex-wrap gap-2" hx-post="/ciclo/dificuldade" hx-target="#ciclo-painel" hx-swap="outerHTML">
             <input type="text" class="form-control" name="motivo" placeholder="o que você não entendeu?" style="max-width:16rem" required>
+            <input type="text" class="form-control" name="disciplina" list="dificuldade-disciplinas" placeholder="disciplina (padrão: a do bloco)" style="max-width:13rem" aria-label="Disciplina da dificuldade">
+            <input type="text" class="form-control" name="topico" list="dificuldade-topicos" placeholder="tópico (padrão: o do bloco)" style="max-width:13rem" aria-label="Tópico da dificuldade">
             <button class="btn btn-outline" type="submit">
                 <i class="bi bi-exclamation-diamond"></i> Registrar dificuldade
             </button>
         </form>
+        <datalist id="dificuldade-disciplinas">
+            {% for nome in ciclo.sequencia|map(attribute='disciplina')|unique %}<option value="{{ nome }}">{% endfor %}
+        </datalist>
+        <datalist id="dificuldade-topicos">
+            {% for texto in ciclo.sequencia|map(attribute='topico')|select|unique %}<option value="{{ texto }}">{% endfor %}
+        </datalist>
         {% endif %}
 
         {% if ciclo.proximo and not ciclo.sessao_em_andamento %}
