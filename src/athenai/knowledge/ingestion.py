@@ -273,16 +273,33 @@ def estimate_page_for_chunk(
         return min(page_start, total_pages), min(page_end, total_pages)
 
 
+def _normalizar_tag(valor: Optional[str]) -> Optional[str]:
+    """Tag de estudo (ADR-014): whitespace/vazio vira None, nunca ''."""
+    if valor is None:
+        return None
+    return valor.strip() or None
+
+
 def create_or_get_document(
     db: Session,
     filepath: str,
     opportunity_id: Optional[int] = None,
     notice_version_id: Optional[int] = None,
+    *,
+    disciplina_nome: Optional[str] = None,
+    assunto_texto: Optional[str] = None,
 ) -> Document:
     """
     Cria ou recupera documento existente (por hash).
     Retorna o documento (novo ou existente).
+
+    Tags (ADR-014 Decisão 1): `disciplina_nome`/`assunto_texto` são
+    normalizados (vazio → None). Em reimport (hash já existente), tag
+    informada atualiza a anterior; tag ausente (None) preserva — reimportar
+    o mesmo PDF nunca apaga metadado existente.
     """
+    disciplina_nome = _normalizar_tag(disciplina_nome)
+    assunto_texto = _normalizar_tag(assunto_texto)
     file_hash = calculate_file_hash(filepath)
     file_size = os.path.getsize(filepath)
     doc_type = detect_document_type(filepath)
@@ -290,6 +307,10 @@ def create_or_get_document(
     # Verifica se já existe
     existing = db.query(Document).filter(Document.file_hash == file_hash).first()
     if existing:
+        if disciplina_nome is not None:
+            existing.disciplina_nome = disciplina_nome
+        if assunto_texto is not None:
+            existing.assunto_texto = assunto_texto
         return existing
 
     # Cria novo documento
@@ -310,6 +331,8 @@ def create_or_get_document(
         file_size=file_size,
         mime_type=mime_types.get(doc_type, "application/octet-stream"),
         doc_type=doc_type,
+        disciplina_nome=disciplina_nome,
+        assunto_texto=assunto_texto,
         status=DocumentStatus.PENDING,
     )
     db.add(doc)
@@ -441,15 +464,31 @@ def ingest_file(
     notice_version_id: Optional[int] = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+    *,
+    disciplina_nome: Optional[str] = None,
+    assunto_texto: Optional[str] = None,
 ) -> Document:
     """
     Pipeline completo: cria/recupera documento, processa, indexa.
     Retorna o documento processado.
+
+    Tags ADR-014: repassadas a `create_or_get_document` (vazio → None;
+    reimport atualiza a tag informada e preserva a não informada).
     """
-    doc = create_or_get_document(db, filepath, opportunity_id, notice_version_id)
+    doc = create_or_get_document(
+        db,
+        filepath,
+        opportunity_id,
+        notice_version_id,
+        disciplina_nome=disciplina_nome,
+        assunto_texto=assunto_texto,
+    )
 
     if doc.status == DocumentStatus.READY:
-        # Já processado, opcionalmente reprocessa
+        # Já processado: reprocesso não roda, mas atualização de tag feita
+        # em create_or_get_document precisa de commit (a sessão do CLI não
+        # commita sozinha no exit).
+        db.commit()
         return doc
 
     process_document(db, doc, chunk_size, chunk_overlap)
@@ -464,6 +503,9 @@ def ingest_directory(
     notice_version_id: Optional[int] = None,
     recursive: bool = True,
     extensions: Optional[list[str]] = None,
+    *,
+    disciplina_nome: Optional[str] = None,
+    assunto_texto: Optional[str] = None,
 ) -> list[Document]:
     """
     Ingere todos os arquivos suportados em um diretório.
@@ -478,7 +520,14 @@ def ingest_directory(
     documents = []
     for f in files:
         try:
-            doc = ingest_file(db, str(f), opportunity_id, notice_version_id)
+            doc = ingest_file(
+                db,
+                str(f),
+                opportunity_id,
+                notice_version_id,
+                disciplina_nome=disciplina_nome,
+                assunto_texto=assunto_texto,
+            )
             documents.append(doc)
         except Exception as e:
             # Log erro mas continua

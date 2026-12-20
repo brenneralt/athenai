@@ -7,9 +7,11 @@ real ficou sem a coluna e `simulado gerar` quebrava com
 `no such column: question.alternativas` — a GUI mostrava "falhou (exit 1)"
 logo após imprimir a composição do simulado.
 
-Regra em código (GEMINI 4.3 e 16.3): para cada coluna do modelo, a cadeia de
-migração até o head precisa criar essa coluna com a mesma nullability.
-Também garante que a cadeia tem exatamente uma head (linear).
+Regra em código (GEMINI 4.3 e 16.3), nos **dois sentidos**: para cada coluna
+do modelo, a cadeia de migração até o head precisa criar essa coluna com a
+mesma nullability; e coluna/tabela que só existe na migração (modelo
+esquecido) também é drift. Também garante que a cadeia tem exatamente uma
+head (linear).
 
 O banco do teste é sempre temporário (`tmp_path`); `storage/athenai.db` não é
 tocado.
@@ -18,6 +20,7 @@ tocado.
 from __future__ import annotations
 
 import importlib
+import re
 from pathlib import Path
 
 from alembic import command
@@ -28,6 +31,12 @@ from sqlalchemy import create_engine, inspect
 from athenai.core.database import Base
 
 RAIZ = Path(__file__).resolve().parents[2]
+
+# Tabelas FTS5 do SQLite: criadas por migração como SQL puro (`CREATE
+# VIRTUAL TABLE`) e manipuladas via `text()` — sem representante ORM por
+# projeto (busca full-text não é mapeada). Padrão da própria SQLite:
+# <nome>, <nome>_config/_content/_data/_docsize/_idx. Não são drift.
+_FTS_RE = re.compile(r"_fts(_(config|content|data|docsize|idx))?$")
 
 
 def _importar_modulos_com_tabelas() -> None:
@@ -97,5 +106,46 @@ def test_modelo_orm_coberto_pela_migracao(tmp_path, monkeypatch):
 
     assert not problemas, (
         "derivação modelo × migração (o modelo mudou sem migração):\n- "
+        + "\n- ".join(problemas)
+    )
+
+
+def test_migracao_nao_cria_coluna_fora_do_modelo(tmp_path, monkeypatch):
+    """Derivação inversa: banco migrado × modelo ORM.
+
+    Coluna que existe na migração mas não no modelo também é drift
+    (ex.: coluna removida do ORM sem migração de remoção, ou coluna
+    criada por engano só na cadeia). Espelha a regra do GEMINI 4.3 nos
+    dois sentidos. `alembic_version` (controle do Alembic) e as tabelas
+    FTS5 (SQL puro, sem ORM por projeto) ficam de fora.
+    """
+    db_path = _banco_migrado(tmp_path, monkeypatch)
+    _importar_modulos_com_tabelas()
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    insp = inspect(engine)
+    try:
+        problemas: list[str] = []
+        for nome_tabela in insp.get_table_names():
+            if nome_tabela == "alembic_version" or _FTS_RE.search(nome_tabela):
+                continue
+            tabela_modelo = Base.metadata.tables.get(nome_tabela)
+            if tabela_modelo is None:
+                problemas.append(
+                    f"tabela {nome_tabela} existe na migração mas não no modelo ORM"
+                )
+                continue
+            colunas_modelo = {c.name for c in tabela_modelo.columns}
+            for col in insp.get_columns(nome_tabela):
+                if col["name"] not in colunas_modelo:
+                    problemas.append(
+                        f"coluna {nome_tabela}.{col['name']} existe na migração "
+                        "mas não no modelo ORM"
+                    )
+    finally:
+        engine.dispose()
+
+    assert not problemas, (
+        "derivação migração × modelo (a migração mudou sem o modelo):\n- "
         + "\n- ".join(problemas)
     )

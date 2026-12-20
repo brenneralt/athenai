@@ -64,12 +64,15 @@ def gui(tmp_path, monkeypatch):
     importlib.reload(m)
 
 
-def _args(caminho: str, oportunidade=None, edital=None, recursivo=False):
+def _args(caminho: str, oportunidade=None, edital=None, recursivo=False,
+          disciplina=None, assunto=None):
     return SimpleNamespace(
         caminho=caminho,
         oportunidade=oportunidade,
         edital=edital,
         recursivo=recursivo,
+        disciplina=disciplina,
+        assunto=assunto,
     )
 
 
@@ -178,6 +181,56 @@ def test_sem_ids_nao_valida_nada(db_conhecimento, tmp_path, monkeypatch):
     assert kcli.cmd_importar(_args(str(arquivo))) == 0
 
 
+# ===== ADR-014: tags disciplina/assunto na importação =====
+
+
+def test_cli_tags_chegam_como_kwarg_para_ingestao(db_conhecimento, tmp_path, monkeypatch):
+    """--disciplina/--assunto viram disciplina_nome/assunto_texto (antes:
+    TypeError em ingest_file — regressão da Decisão 1)."""
+    from athenai.knowledge import cli as kcli
+
+    arquivo = tmp_path / "material.txt"
+    arquivo.write_text("conteúdo", encoding="utf-8")
+
+    recebidos: dict = {}
+
+    def _falso_ingest(db, caminho, **kwargs):
+        recebidos.update(kwargs)
+        return SimpleNamespace(filename="material.txt", id=7, total_chunks=1)
+
+    monkeypatch.setattr(kcli, "ingest_file", _falso_ingest)
+
+    codigo = kcli.cmd_importar(
+        _args(str(arquivo), disciplina="Cálculo I", assunto="Funções")
+    )
+
+    assert codigo == 0
+    assert recebidos["disciplina_nome"] == "Cálculo I"
+    assert recebidos["assunto_texto"] == "Funções"
+
+
+def test_cli_tag_em_branco_nao_vira_kwarg(db_conhecimento, tmp_path, monkeypatch):
+    """Flag vazia/whitespace não gera tag string vazia no pipeline."""
+    from athenai.knowledge import cli as kcli
+
+    arquivo = tmp_path / "material.txt"
+    arquivo.write_text("conteúdo", encoding="utf-8")
+
+    recebidos: dict = {}
+
+    def _falso_ingest(db, caminho, **kwargs):
+        recebidos.update(kwargs)
+        return SimpleNamespace(filename="material.txt", id=7, total_chunks=1)
+
+    monkeypatch.setattr(kcli, "ingest_file", _falso_ingest)
+
+    codigo = kcli.cmd_importar(_args(str(arquivo), disciplina="   ", assunto=""))
+
+    assert codigo == 0
+    assert "disciplina_nome" not in recebidos
+    assert "assunto_texto" not in recebidos
+
+
 # ===== GUI: campo opcional vazio nunca vira 422 =====
 
 
@@ -231,6 +284,48 @@ def test_importar_gui_sem_campos_opcionais_funciona(gui, monkeypatch):
 
     assert resposta.status_code == 200
     assert chamadas == [["conhecimento", "importar", "material.pdf"]]
+
+
+def test_importar_gui_tags_vazias_nao_geram_flag(gui, monkeypatch):
+    """HTMX envia '' nos campos de tag: flag ausente, nunca `--disciplina ''`."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/importar",
+        data={"arquivo": "material.pdf", "disciplina": "", "assunto": "   "},
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == [["conhecimento", "importar", "material.pdf"]]
+
+
+def test_importar_gui_tags_preenchidas_vao_para_o_cli(gui, monkeypatch):
+    """Tags preenchidas chegam na CLI como --disciplina/--assunto."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post(
+        "/conhecimento/importar",
+        data={
+            "arquivo": "material.pdf",
+            "disciplina": "Cálculo I",
+            "assunto": "Funções",
+        },
+    )
+
+    assert resposta.status_code == 200
+    assert chamadas == [
+        [
+            "conhecimento",
+            "importar",
+            "material.pdf",
+            "--disciplina",
+            "Cálculo I",
+            "--assunto",
+            "Funções",
+        ]
+    ]
 
 
 def test_buscar_gui_topk_vazio_usa_padrao(gui, monkeypatch):

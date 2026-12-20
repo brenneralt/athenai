@@ -81,13 +81,16 @@ def cmd_importar(args: argparse.Namespace) -> int:
                 opportunity_id=args.oportunidade,
                 notice_version_id=args.edital,
             )
-            # getattr: o subcomando pode ser invocado por API/CLI sem os
-            # flags opcionais (testes usam SimpleNamespace mínimo) — o
-            # contrato programático de ingest_file não muda, só a leitura.
-            if getattr(args, "disciplina", None) is not None:
-                kwargs["disciplina_nome"] = args.disciplina
-            if getattr(args, "assunto", None) is not None:
-                kwargs["assunto_texto"] = args.assunto
+            # getattr + normalização: o subcomando pode ser invocado por
+            # API/CLI sem os flags (testes usam SimpleNamespace mínimo) e o
+            # formulário envia '' — vazio/whitespace vira None, nunca tag
+            # string vazia. Contrato de ingest_file não muda.
+            disciplina = (getattr(args, "disciplina", None) or "").strip() or None
+            assunto = (getattr(args, "assunto", None) or "").strip() or None
+            if disciplina is not None:
+                kwargs["disciplina_nome"] = disciplina
+            if assunto is not None:
+                kwargs["assunto_texto"] = assunto
 
             if path.is_file():
                 doc = ingest_file(db, str(path), **kwargs)
@@ -99,6 +102,8 @@ def cmd_importar(args: argparse.Namespace) -> int:
                     opportunity_id=args.oportunidade,
                     notice_version_id=args.edital,
                     recursive=args.recursivo,
+                    disciplina_nome=disciplina,
+                    assunto_texto=assunto,
                 )
                 for doc in docs:
                     status = "✓" if doc.status == DocumentStatus.READY else "✗"

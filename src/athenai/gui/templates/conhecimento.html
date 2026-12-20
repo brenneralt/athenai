@@ -29,7 +29,11 @@
                     <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade" placeholder="Oportunidade ID (opcional)"></div>
                     <div class="col-6"><input type="number" class="form-control" name="edital" id="c-edital" placeholder="Edital ID (opcional)"></div>
                 </div>
-                <button class="btn btn-primary mt-2 w-100" hx-post="/conhecimento/importar" hx-include="#c-arquivo,#c-oportunidade,#c-edital" hx-target="#c-result">
+                <div class="row g-2">
+                    <div class="col-6"><input type="text" class="form-control" name="disciplina" id="c-disciplina" placeholder="Disciplina (opcional)"></div>
+                    <div class="col-6"><input type="text" class="form-control" name="assunto" id="c-assunto" placeholder="Assunto (opcional)"></div>
+                </div>
+                <button class="btn btn-primary mt-2 w-100" hx-post="/conhecimento/importar" hx-include="#c-arquivo,#c-oportunidade,#c-edital,#c-disciplina,#c-assunto" hx-target="#c-result">
                     <i class="bi bi-cloud-upload"></i> Importar
                 </button>
             </div>

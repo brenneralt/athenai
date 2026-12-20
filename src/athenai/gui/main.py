@@ -2122,6 +2122,8 @@ async def conhecimento_page(request: Request):
 @app.post("/conhecimento/importar")
 async def conhecimento_importar(
     arquivo: str = Form(...),
+    disciplina: str | None = Form(None),
+    assunto: str | None = Form(None),
     oportunidade: str | None = Form(None),
     edital: str | None = Form(None),
 ):
@@ -2134,6 +2136,12 @@ async def conhecimento_importar(
         args += ["--oportunidade", str(oportunidade_id)]
     if edital_id is not None:
         args += ["--edital", str(edital_id)]
+    # Tags ADR-014: campo vazio/whitespace do HTMX vira flag ausente —
+    # nunca `--disciplina ""` (tag vazia não existe; CLI normaliza de novo).
+    if (disciplina or "").strip():
+        args += ["--disciplina", disciplina.strip()]
+    if (assunto or "").strip():
+        args += ["--assunto", assunto.strip()]
     return cmd_result(run_cli(args))
 
 
