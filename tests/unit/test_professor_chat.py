@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from athenai.core.database import Base, make_engine, make_session_factory
+from athenai.knowledge.models import Document
 from athenai.knowledge.search import SearchResult
 from athenai.llm.erros import ErroProvedor
 from athenai.llm.gateway import ModelGateway, Rota
@@ -561,3 +562,114 @@ def test_sem_disciplina_a_3a_tentativa_nao_ocorre(sessao, monkeypatch):
         )
 
     assert len(chamadas) == 2  # pergunta + relaxada; sem disciplina, sem 3ª
+
+
+# ===== R6: "há materiais indexados" só quando de verdade =====
+
+
+def _criar_documento(db, *, status, total_chunks: int, filename: str = "a.pdf") -> Document:
+    from athenai.knowledge.models import DocumentType
+
+    doc = Document(
+        filename=filename,
+        original_path=f"/tmp/{filename}",
+        file_hash=(filename[:16].ljust(16, "x") + "0" * 64)[:64],
+        file_size=1000,
+        mime_type="application/pdf",
+        doc_type=DocumentType.PDF,
+        status=status,
+        total_pages=10,
+        total_chunks=total_chunks,
+        total_chars=100,
+    )
+    db.add(doc)
+    db.flush()
+    return doc
+
+
+def test_r6_doc_pronto_sem_correspondencia_nao_declara_fora_do_acervo(sessao, monkeypatch):
+    """Documento READY com chunks no índice, busca sem match: diz que há
+    materiais indexados em vez de declarar 'Nenhum documento do acervo'."""
+    from athenai.knowledge.models import DocumentStatus
+
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        _criar_documento(db, status=DocumentStatus.READY, total_chunks=3)
+        r = chat.conversar(
+            db,
+            "pergunta sem correspondência qualquer",
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+    assert r.status == "sem_documentos"  # compatibilidade mantida
+    assert "há materiais indexados" in r.resposta
+    assert "Nenhum documento do seu acervo" not in r.resposta
+
+
+def test_r6_doc_com_erro_nao_conta_como_indexado(sessao, monkeypatch):
+    """Documento com falha de processamento (ERROR, 0 chunks) não está no
+    índice FTS: a mensagem segue sendo de acervo vazio."""
+    from athenai.knowledge.models import DocumentStatus
+
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        _criar_documento(db, status=DocumentStatus.ERROR, total_chunks=0, filename="falho.pdf")
+        r = chat.conversar(
+            db,
+            "pergunta sem correspondência qualquer",
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+    assert r.status == "sem_documentos"
+    assert "Nenhum documento do seu acervo" in r.resposta
+    assert "há materiais indexados" not in r.resposta
+
+
+def test_r6_doc_pendente_sem_chunks_nao_conta_como_indexado(sessao, monkeypatch):
+    """PENDING (nunca indexado) não pode sustentar a afirmação 'há materiais'."""
+    from athenai.knowledge.models import DocumentStatus
+
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        _criar_documento(db, status=DocumentStatus.PENDING, total_chunks=0, filename="pendente.pdf")
+        r = chat.conversar(
+            db,
+            "pergunta sem correspondência qualquer",
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+    assert "Nenhum documento do seu acervo" in r.resposta
+    assert "há materiais indexados" not in r.resposta
+
+
+def test_r6_selecao_de_fontes_com_doc_erro_diz_que_nao_indexado(sessao, monkeypatch):
+    """Seleção de fontes cujos documentos não estão indexados: mensagem de
+    fontes sem documentos indexados, não de 'query sem correspondência'."""
+    from athenai.knowledge.models import DocumentStatus
+
+    _sem_documentos(monkeypatch)
+    with sessao() as db:
+        doc = _criar_documento(db, status=DocumentStatus.ERROR, total_chunks=0, filename="err.pdf")
+        r = chat.conversar(
+            db,
+            "pergunta sem correspondência qualquer",
+            document_ids=[doc.id],
+            gateway_factory=lambda: _gateway({"ok": ProvedorOk()}),
+        )
+    assert r.status == "sem_documentos"
+    assert "não possuem documentos indexados" in r.resposta
+    assert "há materiais indexados" not in r.resposta
+
+
+def test_r6_helper_deriva_escopo_do_professor(sessao):
+    """Sem document_ids explícitos, o helper deriva os ids do professor
+    (ramo morto 'return True' removido — conta só docs READY indexados)."""
+    from athenai.knowledge.models import DocumentStatus
+
+    with sessao() as db:
+        doc_ok = _criar_documento(db, status=DocumentStatus.READY, total_chunks=2, filename="ok.pdf")
+        # professor sem documentos vinculados: escopo vazio, nada indexado
+        assert chat._tem_documentos_no_escopo(db, None, {"document_ids": []}) is False
+        # professor só com documento não indexado
+        assert chat._tem_documentos_no_escopo(db, None, {"document_ids": [doc_ok.id]}) is True
+        doc_err = _criar_documento(db, status=DocumentStatus.ERROR, total_chunks=0, filename="e.pdf")
+        assert chat._tem_documentos_no_escopo(db, None, {"document_ids": [doc_err.id]}) is False
+        # busca global: algum READY com chunks?
+        assert chat._tem_documentos_no_escopo(db, None, None) is True

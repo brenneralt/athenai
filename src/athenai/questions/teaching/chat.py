@@ -247,6 +247,48 @@ def _classificar_falha(erro: Exception) -> tuple[StatusConversa, str]:
     )
 
 
+def _tem_documentos_no_escopo(
+    db: Session,
+    document_ids: list[int] | None,
+    professor: dict | None,
+) -> bool:
+    """Verifica se há documentos **indexados** no escopo atual.
+
+    Returns True se houver, dentro do escopo de busca (document_ids
+    explícitos ou documentos vinculados ao professor), ao menos um
+    documento `READY` com chunks — os únicos presentes no índice FTS.
+    Documento pendente/falho (`PENDING`/`ERROR`) ou sem chunks não conta:
+    dizer "há materiais indexados" sobre ele seria mentira
+    (ADR-006 item 5: honestidade epistêmica).
+
+    Escopo: `document_ids` (explícito, já intersecionado com o professor
+    em `conversar`) prevalece; sem ele, os `document_ids` do professor;
+    sem nenhum dos dois, busca global.
+    """
+    from sqlalchemy import select, func
+
+    from athenai.knowledge.models import Document, DocumentStatus
+
+    ids = document_ids
+    if ids is None and professor is not None:
+        ids = list(professor.get("document_ids") or [])
+
+    # Só READY com chunks: fora isso o documento não está no índice FTS.
+    indexado = (Document.status == DocumentStatus.READY) & (Document.total_chunks > 0)
+
+    if ids is not None:
+        # Lista vazia já é tratada antes (document_ids sem documento),
+        # mas garante segurança aqui também.
+        if not ids:
+            return False
+        stmt = select(func.count(Document.id)).where(indexado, Document.id.in_(ids))
+    else:
+        stmt = select(func.count(Document.id)).where(indexado)
+
+    total = db.execute(stmt).scalar() or 0
+    return total > 0
+
+
 def conversar(
     db: Session,
     pergunta: str,
@@ -503,6 +545,9 @@ def conversar(
         # de onde veio a restrição — nunca sugere que o acervo foi varrido
         # (ADR-006 item 5: honestidade epistêmica; ADR-007: sem fallback
         # global). Toda variante traz motivo + ação de recuperação.
+        # R6 (pós-freeze 20/12/2026): se o índice FTS tem documentos, não
+        # declarar "fora dos documentos". Usar _tem_documentos_no_escopo para
+        # distinguir "nenhum documento indexado" de "query não corresponde".
         if busca_falhou:
             # Etapa falhou (busca no acervo): motivo nos logs; aqui, só a
             # mensagem amigável com o que o aluno pode fazer.
@@ -521,19 +566,44 @@ def conversar(
                 f"\n\n{resposta.texto}"
             )
         elif document_ids is not None:
-            texto = (
-                "Sem trechos na seleção: as fontes mencionadas não retornaram "
-                "trechos no acervo; a resposta abaixo vem do modelo, sem "
-                "citação de fonte. Confira as fontes mencionadas ou remova "
-                "a seleção para buscar no acervo.\n\n"
-                f"{resposta.texto}"
-            )
-        else:
+            # As fontes foram selecionadas mas não retornaram trechos.
+            # R6: se há documentos no índice (mesmo que esta query não
+            # tenha correspondido), indicar que materiais existem.
+            if _tem_documentos_no_escopo(db, document_ids, professor):
+                texto = (
+                    "A busca não retornou trechos para esta pergunta no "
+                    "acervo atual — há materiais indexados, mas a consulta "
+                    "não encontrou correspondência. Reformule a pergunta "
+                    "com outras palavras ou ajuste os filtros de busca.\n\n"
+                    f"{resposta.texto}"
+                )
+            else:
+                texto = (
+                    "Sem trechos na seleção: as fontes mencionadas não possuem "
+                    "documentos indexados no acervo. Confira os IDs das fontes "
+                    "mencionadas ou remova a seleção para buscar no acervo do "
+                    "professor ativo.\n\n"
+                    f"{resposta.texto}"
+                )
+        elif not _tem_documentos_no_escopo(db, document_ids, professor):
+            # Nenhum documento no escopo global: mensagem honesta de
+            # ausência de acervo.
             texto = (
                 "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
                 "a resposta abaixo vem do modelo, sem citação de fonte. "
                 "Reformule a pergunta com outras palavras ou indexe mais "
                 "documentos na área de Conhecimento.\n\n"
+                f"{resposta.texto}"
+            )
+        else:
+            # Há documentos no escopo global, mas a query não correspondeu.
+            # R6: não declare "fora dos documentos". Indique que materiais
+            # existem mas a correspondência não foi encontrada.
+            texto = (
+                "A busca não retornou trechos para esta pergunta no "
+                "acervo atual — há materiais indexados, mas a consulta "
+                "não encontrou correspondência. Reformule a pergunta "
+                "com outras palavras ou ajuste os filtros de busca.\n\n"
                 f"{resposta.texto}"
             )
         status: StatusConversa = "sem_documentos"
