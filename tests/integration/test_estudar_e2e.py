@@ -356,7 +356,8 @@ def test_cenario10_foco_automatico_guarda_sessao_de_estudo(cena, monkeypatch):
         assert foco.study_block_id == sessao.block_id
 
 
-# ===== Cenários 11–12: interromper (não avança) e concluir (avança) =====
+# ===== Cenários 11–13: interromper (não avança), concluir (avança) e
+# gate de evidência da ADR-015 (conclusão convertida em interrupção) =====
 
 
 def test_cenario11_interromper_nao_avanca_e_resume(cena):
@@ -387,17 +388,48 @@ def test_cenario12_retomar_e_concluir_avanca_com_resumo(cena):
     cliente.post("/estudar/sessao/iniciar")
     sessao2 = cena["sessao_aberta"]()
     with cena["Sessao"]() as db:
-        registrar_tentativa(db, cena["ids"]["praticavel"], "A",
-                            study_session_id=sessao2.id)  # acerto na retomada
+        # Etapa 1 da ADR-015: concluir exige >= 3 tentativas independentes
+        # no tópico — a retomada pratica o suficiente para concluir.
+        for _ in range(3):
+            registrar_tentativa(db, cena["ids"]["praticavel"], "A",
+                                study_session_id=sessao2.id)
         db.commit()
 
     html = cliente.post("/estudar/sessao/encerrar",
                         data={"resultado": "concluido"}).text
     assert "Resumo da sessão encerrada" in html
-    assert "1 tentativa(s) vinculada(s)" in html
-    assert "1 acerto(s)" in html
+    assert "3 tentativa(s) vinculada(s)" in html
+    assert "3 acerto(s)" in html
 
     depois = cena["estado"]()
     assert depois["ciclo"]["concluidos"] == 1
     assert depois["proximo"]["id"] != antes["id"]  # avançou na sequência
     assert "block_id" not in html and "session_id" not in html
+
+
+def test_cenario13_concluir_sem_evidencia_vira_interrompido_com_aviso(cena):
+    """Etapa 1 da ADR-015: conclusão sem evidência mínima é convertida em
+    interrupção com aviso honesto — não avança em silêncio."""
+    cena["criar_ciclo"]()
+    cliente = cena["cliente"]
+    antes = cena["estado"]()["proximo"]["id"]
+
+    cliente.post("/estudar/sessao/iniciar")
+    sessao = cena["sessao_aberta"]()
+    with cena["Sessao"]() as db:
+        # 1 tentativa independente (< 3) no tópico com questões praticáveis
+        registrar_tentativa(db, cena["ids"]["praticavel"], "A",
+                            study_session_id=sessao.id)
+        db.commit()
+
+    html = cliente.post("/estudar/sessao/encerrar",
+                        data={"resultado": "concluido"}).text
+    # mensagem da ação + aviso detalhado com os números (chip de alerta)
+    assert "Sem evidência mínima para concluir" in html
+    assert "interrompido" in html
+    assert "evidência mínima" in html and "mínimo 3" in html
+
+    depois = cena["estado"]()
+    assert depois["ciclo"]["concluidos"] == 0
+    assert depois["sessao_em_andamento"] is None
+    assert depois["proximo"]["id"] == antes  # ciclo no mesmo bloco

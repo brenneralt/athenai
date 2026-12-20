@@ -24,9 +24,9 @@ Regras em código, não em prompts (GEMINI 4.3); sem LLM em nenhum ponto.
 from __future__ import annotations
 
 import unicodedata
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from athenai.contests.models import Discipline, NoticeVersion, Position, Topic
@@ -49,6 +49,15 @@ from athenai.questions.models import (
 
 # Duração padrão de um bloco quando o usuário não informa outra.
 DURACAO_PADRAO_MIN = 45
+
+# --- Etapa 1 da ADR-015: progressão por evidência (conclusão de bloco) ---
+# Parâmetros nomeados do código (nunca número mágico em prompt — GEMINI 4.3).
+# Bloco de conteúdo só conclui com prática independente: >= estas tentativas
+# independentes no tópico, OU tópico em desenvolvimento com >= 1 acerto
+# independente recente. Bloco SEM questões praticáveis no banco mantém a
+# regra mínima do R8 (impossível praticar o que não existe).
+_MIN_TENTATIVAS_CONCLUSAO = 3
+_DIAS_ACERTO_RECENTE = 30
 
 # Prioridade de recomendação: onde o estudante parou vem primeiro; o que foi
 # adiado entra depois de tudo que está pendente; pulado/concluído nunca.
@@ -444,6 +453,78 @@ def iniciar_bloco(
     return sessao
 
 
+# --- Etapa 1 da ADR-015: progressão por evidência (gate de conclusão) ---
+
+
+def _questoes_praticaveis_topico(db: Session, topico: Topic) -> int:
+    """Quantas questões com gabarito existem para praticar o tópico.
+
+    O gate de conclusão só pode exigir tentativas quando o banco permite
+    praticar: tópico sem questões praticáveis fica pela regra mínima do R8
+    (exigir tentativas impossíveis de fazer seria mentir sobre o que o
+    sistema consegue medir).
+    """
+    stmt = (
+        select(func.count())
+        .select_from(Question)
+        .where(Question.assunto == topico.texto)
+        .where(Question.gabarito.is_not(None))
+    )
+    disciplina = topico.disciplina.nome if topico.disciplina is not None else None
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+    return int(db.execute(stmt).scalar_one())
+
+
+def aviso_conclusao_sem_evidencia(
+    db: Session, bloco: StudyBlock, *, agora: datetime | None = None
+) -> str | None:
+    """Etapa 1 da ADR-015 — progressão por evidência.
+
+    Concluir um bloco de conteúdo exige:
+
+    - >= `_MIN_TENTATIVAS_CONCLUSAO` tentativas independentes no tópico, OU
+    - tópico `em_desenvolvimento` com >= 1 acerto independente nos últimos
+      `_DIAS_ACERTO_RECENTE` dias.
+
+    Devolve o aviso honesto (com os números) quando a conclusão não tem
+    essa evidência, ou `None` quando é permitida. Acerto com assistência
+    nunca conta (nível `independente`/`avaliacao` apenas). Tópico sem
+    questões praticáveis no banco fica pela regra mínima do R8.
+    """
+    if bloco.topico_id is None:
+        return None
+    topico = db.get(Topic, bloco.topico_id)
+    if topico is None:
+        return None
+    if _questoes_praticaveis_topico(db, topico) == 0:
+        return None
+
+    independentes = _tentativas_independentes_topico(db, topico.id)
+    if len(independentes) >= _MIN_TENTATIVAS_CONCLUSAO:
+        return None
+
+    if topico.estado_pedagogico == "em_desenvolvimento":
+        limite = _como_utc(agora or _utcnow()) - timedelta(
+            days=_DIAS_ACERTO_RECENTE
+        )
+        if any(
+            t.acerto is True and _como_utc(t.data) >= limite
+            for t in independentes
+        ):
+            return None
+
+    return (
+        f"conclusão sem evidência mínima no tópico '{topico.texto}': "
+        f"{len(independentes)} tentativa(s) independente(s) "
+        f"(mínimo {_MIN_TENTATIVAS_CONCLUSAO}) e nenhum acerto "
+        f"independente nos últimos {_DIAS_ACERTO_RECENTE} dias com o tópico "
+        f"em desenvolvimento (estado atual: '{topico.estado_pedagogico}'). "
+        "Pratique mais questões do assunto neste bloco ou interrompa; "
+        "para seguir mesmo assim, pule o bloco com justificativa."
+    )
+
+
 def encerrar_bloco(
     db: Session,
     block_id: int | None = None,
@@ -454,7 +535,9 @@ def encerrar_bloco(
 ) -> StudyBlock:
     """Encerra a atividade do bloco.
 
-    - `concluido`: fecha a sessão (se houver) e AVANÇA para o próximo;
+    - `concluido`: fecha a sessão (se houver) e AVANÇA para o próximo —
+      exceto sem a evidência mínima do tópico (Etapa 1 da ADR-015): nesse
+      caso vira `interrompido` com aviso honesto em `justificativa`;
     - `interrompido`: fecha a sessão e NÃO avança — o ciclo volta exatamente
       a este bloco. Exige sessão aberta.
     """
@@ -520,6 +603,15 @@ def encerrar_bloco(
                 "registre uma dificuldade (passo 3); para sair sem avançar, "
                 "interrompa."
             )
+
+        # Etapa 1 da ADR-015 — progressão por evidência: sem a evidência
+        # mínima do tópico, `concluido` VIRA `interrompido` com aviso
+        # honesto (não avança em silêncio sobre conteúdo não praticado;
+        # o estudante pode pular com justificativa se quiser seguir).
+        aviso = aviso_conclusao_sem_evidencia(db, bloco, agora=fim)
+        if aviso is not None:
+            resultado = "interrompido"
+            motivo = f"{motivo} — {aviso}" if motivo else aviso
 
     if sessao is not None:
         sessao.fim = fim

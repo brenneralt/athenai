@@ -2140,3 +2140,228 @@ def test_dificuldade_exibe_mesmo_relogio_local_da_sessao(db):
     local = inicio.astimezone()
     assert info["inicio"] == local.strftime("%d/%m %H:%M")
     assert info["dificuldades"][0]["criado_em"] == local.strftime("%d/%m/%Y %H:%M")
+
+
+# ---------- Etapa 1 da ADR-015: progressão por evidência ----------
+
+
+class TestProgressaoPorEvidencia:
+    """Etapa 1 da ADR-015 — concluir bloco exige evidência mínima.
+
+    Gate (parâmetros nomeados em `ciclo.py`, nunca número mágico):
+    >= `_MIN_TENTATIVAS_CONCLUSAO` tentativas independentes no tópico, OU
+    tópico `em_desenvolvimento` com >= 1 acerto independente nos últimos
+    `_DIAS_ACERTO_RECENTE` dias. Sem isso, `concluido` vira `interrompido`
+    com aviso honesto (o estudante pode pular com justificativa).
+    Tópico sem questões praticáveis fica pela regra mínima do R8.
+    """
+
+    @staticmethod
+    def _questao_praticavel(db, bloco, **trocas) -> Question:
+        """Questão com gabarito no mesmo tópico do bloco (praticável)."""
+        dados = dict(
+            banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina=bloco.disciplina_nome, assunto=bloco.topico_texto,
+            enunciado="Questão prática do gate de conclusão?",
+            gabarito="A", origem="importado",
+        )
+        dados.update(trocas)
+        questao = Question(**dados)
+        db.add(questao)
+        db.commit()
+        return questao
+
+    @staticmethod
+    def _tentar(db, questao, sessao, *, acerto=True, nivel="independente",
+                data=None) -> Attempt:
+        tentativa = Attempt(
+            question_id=questao.id,
+            resposta="A" if acerto else "B",
+            acerto=acerto,
+            nivel_assistencia=nivel,
+            tipo_sessao="estudo",
+            study_session_id=sessao.id,
+        )
+        if data is not None:
+            tentativa.data = data
+        db.add(tentativa)
+        db.commit()
+        return tentativa
+
+    def test_conclusao_com_uma_tentativa_vira_interrompido_com_aviso(self, db):
+        """1 tentativa independente (< 3) → conclusão convertida, sem avanço."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        questao = self._questao_praticavel(db, primeiro)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+        db.commit()
+        self._tentar(db, questao, sessao)
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        # convertido: registrado como interrompido, ponteiro parado
+        assert bloco.estado == "interrompido"
+        assert plano.bloco_atual_id == primeiro.id
+        assert _sessoes(db)[0].resultado == "interrompido"
+        # aviso honesto com os números, persistido em justificativa
+        assert "evidência mínima" in bloco.justificativa
+        assert "1 tentativa(s) independente(s)" in bloco.justificativa
+        assert f"mínimo {ciclo._MIN_TENTATIVAS_CONCLUSAO}" in bloco.justificativa
+        # estudar sem concluir não promove o estado pedagógico
+        topico = db.get(Topic, primeiro.topico_id)
+        assert topico.estado_pedagogico == "novo"
+
+    def test_tres_tentativas_independentes_concluem_e_avancam(self, db):
+        """Amostra mínima de tentativas independentes → conclusão avança."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        questao = self._questao_praticavel(db, primeiro)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+        db.commit()
+        # 2 acertos + 1 erro: conta tentativa independente, não acerto
+        self._tentar(db, questao, sessao, acerto=True)
+        self._tentar(db, questao, sessao, acerto=False)
+        self._tentar(db, questao, sessao, acerto=True)
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        assert bloco.estado == "concluido"
+        db.refresh(plano)
+        assert plano.bloco_atual_id != primeiro.id  # ponteiro avançou
+        assert _sessoes(db)[0].resultado == "concluido"
+        # concluir promove o tópico estudado (Etapa 2 do ADR-010)
+        topico = db.get(Topic, primeiro.topico_id)
+        assert topico.estado_pedagogico == "em_desenvolvimento"
+
+    def test_tentativas_assistidas_nao_contam_para_o_gate(self, db):
+        """Acerto com ajuda (pistas) nunca conta como prática independente."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        questao = self._questao_praticavel(db, primeiro)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+        db.commit()
+        for _ in range(ciclo._MIN_TENTATIVAS_CONCLUSAO):
+            self._tentar(db, questao, sessao, nivel="pistas")
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        assert bloco.estado == "interrompido"
+        assert "0 tentativa(s) independente(s)" in bloco.justificativa
+
+    def test_em_desenvolvimento_com_acerto_recente_conclui(self, db):
+        """Tópico em desenvolvimento + 1 acerto independente recente basta."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        questao = self._questao_praticavel(db, primeiro)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+        db.commit()
+        # dificuldade registrada move `novo` → `em_desenvolvimento`
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="travei na fórmula")
+        self._tentar(db, questao, sessao)  # 1 acerto independente recente
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        assert bloco.estado == "concluido"
+        db.refresh(plano)
+        assert plano.bloco_atual_id != primeiro.id
+
+    def test_acerto_no_limiar_de_recente_conta(self, db):
+        """Acerto exatamente `_DIAS_ACERTO_RECENTE` dias atrás é recente."""
+        agora = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        questao = self._questao_praticavel(db, primeiro)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id, agora=agora)
+        db.commit()
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="lembrei depois")
+        self._tentar(
+            db, questao, sessao,
+            data=agora - timedelta(days=ciclo._DIAS_ACERTO_RECENTE),
+        )
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=agora
+        )
+        db.commit()
+
+        assert bloco.estado == "concluido"
+
+    def test_acerto_fora_do_limiar_de_recente_nao_conclui(self, db):
+        """1 s além do limiar deixa de ser recente → conversão com aviso."""
+        agora = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        questao = self._questao_praticavel(db, primeiro)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id, agora=agora)
+        db.commit()
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="lembrei depois")
+        self._tentar(
+            db, questao, sessao,
+            data=agora
+            - timedelta(days=ciclo._DIAS_ACERTO_RECENTE, seconds=1),
+        )
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=agora
+        )
+        db.commit()
+
+        assert bloco.estado == "interrompido"
+        assert "nenhum acerto" in bloco.justificativa
+
+    def test_topico_sem_questoes_praticaveis_pela_regra_minima_r8(self, db):
+        """Sem questões no banco não há o que praticar: vale o R8 mínimo.
+
+        Exigir tentativas impossíveis de fazer seria mentir sobre o que o
+        sistema consegue medir — o gate só atua onde há o que praticar.
+        """
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+        db.commit()
+
+        # sessão sem tentativas, mas com tempo (>= 1 min): evidência do R8
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        assert bloco.estado == "concluido"
+        db.refresh(plano)
+        assert plano.bloco_atual_id != primeiro.id
+
+    def test_questao_sem_gabarito_nao_conta_como_praticavel(self, db):
+        """Questão anulada sem gabarito não habilita o gate (não dá para
+        praticar); a conclusão fica pela regra mínima do R8."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        self._questao_praticavel(db, primeiro, gabarito=None)
+        sessao = ciclo.iniciar_bloco(db, primeiro.id)
+        db.commit()
+
+        bloco = ciclo.encerrar_bloco(
+            db, primeiro.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        assert bloco.estado == "concluido"

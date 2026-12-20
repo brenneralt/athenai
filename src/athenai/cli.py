@@ -1031,15 +1031,22 @@ def _resolver_posicao_ciclo(db, args) -> int:
 
 
 def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None,
-                    resumo_sessao: dict | None = None) -> None:
+                    resumo_sessao: dict | None = None,
+                    aviso: str | None = None) -> None:
     """Mostra o estado do ciclo (JSON para a interface, texto para o terminal).
 
     `resumo_sessao` (lote 7): presente só no bloco-encerrar — no JSON
     vai como chave `resumo_sessao`; no texto vira a linha final.
+    `aviso`: aviso honesto da própria ação (Etapa 1 da ADR-015, ex.:
+    conclusão convertida em interrupção por falta de evidência) — no JSON
+    vira a chave `aviso` (a GUI exibe em chip de alerta); no texto, a
+    linha `Aviso:`.
     """
     from athenai.contests import ciclo as mod_ciclo
 
     estado = mod_ciclo.estado_ciclo(db)
+    if aviso:
+        estado = {"aviso": aviso, **estado}
     if getattr(args, "json", False):
         if mensagem:
             estado = {"mensagem": mensagem, **estado}
@@ -1049,6 +1056,8 @@ def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None,
         return
     if mensagem:
         escrever(mensagem)
+    if aviso:
+        escrever(f"Aviso: {aviso}")
     escrever(mod_ciclo.resumo_texto(estado))
     if resumo_sessao is not None:
         escrever(mod_ciclo.resumo_sessao_texto(resumo_sessao))
@@ -1104,6 +1113,7 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 # consulta usual. Sem sessão aberta, não há resumo.
                 _plano_antes = mod_ciclo.plano_ativo(db)
                 _sessao_antes = None
+                _aviso_conclusao = None
                 if _plano_antes is not None:
                     _alvo_antes = mod_ciclo._bloco_alvo(
                         db, _plano_antes, getattr(args, "bloco", None)
@@ -1111,6 +1121,14 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                     _sessao_antes = mod_ciclo._sessao_aberta_do_bloco(
                         db, _alvo_antes
                     )
+                    if args.resultado == "concluido":
+                        # Etapa 1 da ADR-015: o mesmo gate que
+                        # `encerrar_bloco` aplica — aqui só para exibir o
+                        # aviso honesto quando a conclusão for convertida
+                        # em interrupção por falta de evidência mínima.
+                        _aviso_conclusao = mod_ciclo.aviso_conclusao_sem_evidencia(
+                            db, _alvo_antes
+                        )
                 bloco = mod_ciclo.encerrar_bloco(
                     db,
                     getattr(args, "bloco", None),
@@ -1128,7 +1146,7 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                 from athenai.focus.integracao import _msg_aplicacao, desativar_foco_no_bloco
                 resumo_foco = desativar_foco_no_bloco(db)
                 db.commit()
-                if args.resultado == "concluido":
+                if args.resultado == "concluido" and bloco.estado == "concluido":
                     proximo = mod_ciclo.proximo_bloco(
                         db, mod_ciclo.plano_ativo(db)
                     )
@@ -1137,13 +1155,25 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
                         msg += f" Próximo: {mod_ciclo._rotulo(proximo)}."
                     else:
                         msg += " Não há próximo bloco em aberto."
+                elif args.resultado == "concluido":
+                    # Etapa 1 da ADR-015: o gate converteu `concluido` em
+                    # `interrompido` — o motivo detalhado (com os números)
+                    # está em `justificativa` e chega pelo aviso abaixo.
+                    msg = (
+                        f"Sem evidência mínima para concluir "
+                        f"{mod_ciclo._rotulo(bloco)} — registrado como "
+                        "interrompido; o ciclo continua neste bloco."
+                    )
                 else:
                     msg = (
                         f"Sessão interrompida em {mod_ciclo._rotulo(bloco)} — "
                         "o ciclo continua exatamente neste bloco."
                     )
-                _imprimir_ciclo(db, args, escrever, f"{msg}{_msg_aplicacao(resumo_foco)}",
-                                resumo_sessao=resumo_sessao)
+                _imprimir_ciclo(
+                    db, args, escrever, f"{msg}{_msg_aplicacao(resumo_foco)}",
+                    resumo_sessao=resumo_sessao,
+                    aviso=_aviso_conclusao,
+                )
                 return 0
 
             if sub == "bloco-adiar":

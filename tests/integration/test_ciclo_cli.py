@@ -222,6 +222,56 @@ class TestCenario2FluxoPelaCli:
             db.close()
             engine.dispose()
 
+    def test_concluir_sem_evidencia_converte_em_interrompido_com_aviso(
+        self, banco, capsys
+    ):
+        """Etapa 1 da ADR-015: sem evidência mínima, `concluido` é
+        convertido em `interrompido` com aviso honesto — sem avanço."""
+        _semear(banco)
+        assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0
+        capsys.readouterr()
+        assert main(["ciclo", "bloco-iniciar"]) == 0
+        capsys.readouterr()
+
+        # questão prática no tópico do 1º bloco + 1 tentativa (< 3)
+        from athenai.questions.models import Attempt, Question, StudySession
+        engine = make_engine(banco)
+        factory = make_session_factory(engine)
+        with factory() as db:
+            sessao = db.execute(select(StudySession)).scalar_one()
+            questao = Question(
+                banca="Cebraspe", ano=2027, orgao="IBGE", cargo="Analista",
+                disciplina="Língua Portuguesa", assunto="Interpretação de texto",
+                enunciado="Questão prática do gate?", gabarito="A",
+                origem="oficial", questao_numero=1,
+            )
+            db.add(questao)
+            db.flush()
+            db.add(Attempt(
+                study_session_id=sessao.id,
+                question_id=questao.id,
+                resposta="A", acerto=True,
+                nivel_assistencia="independente", tipo_sessao="estudo",
+                data=datetime.now(timezone.utc),
+            ))
+            db.commit()
+        engine.dispose()
+
+        assert main(["ciclo", "bloco-encerrar", "--resultado", "concluido"]) == 0
+        saida = capsys.readouterr().out
+        assert "Sem evidência mínima para concluir" in saida
+        assert "interrompido" in saida
+        assert "Bloco concluído" not in saida
+        # o aviso detalhado (com os números) vem na linha "Aviso:"
+        assert "Aviso:" in saida and "mínimo 3" in saida
+
+        assert main(["ciclo", "status", "--json"]) == 0
+        dados = json.loads(capsys.readouterr().out)
+        assert dados["ciclo"]["concluidos"] == 0
+        assert dados["proximo"]["ordem"] == 1  # continua no primeiro bloco
+        # o motivo honesto fica persistido no bloco interrompido
+        assert "evidência mínima" in dados["sequencia"][0]["justificativa"]
+
     def test_interromper_nao_avanca_e_permite_retomar(self, banco, capsys):
         _semear(banco)
         assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0

@@ -1702,7 +1702,12 @@ async def _acao_ciclo(request: Request, args: list[str]) -> HTMLResponse:
     if result["success"] and stdout:
         try:
             dados = json.loads(stdout)
-            return _painel_ciclo(request, mensagem=dados.get("mensagem"))
+            return _painel_ciclo(
+                request,
+                mensagem=dados.get("mensagem"),
+                # aviso honesto da ação (Etapa 1 da ADR-015) em chip de alerta
+                erro=dados.get("aviso"),
+            )
         except json.JSONDecodeError:
             pass
     return _painel_ciclo(request, erro=_texto(result))
@@ -1864,6 +1869,9 @@ async def _acao_estudar(request: Request, args: list[str]) -> HTMLResponse:
             dados = json.loads(stdout)
             return _fragmento_estudar(
                 request, mensagem=dados.get("mensagem"),
+                # aviso honesto da ação (Etapa 1 da ADR-015, ex.: conclusão
+                # convertida em interrupção) — chip de alerta, não status ok
+                erro=dados.get("aviso"),
                 resumo_sessao=dados.get("resumo_sessao"),
             )
         except json.JSONDecodeError:
