@@ -94,6 +94,17 @@ def _inicio_legivel(momento: datetime | date | None) -> str | None:
     return momento.strftime("%d/%m")
 
 
+def _data_hora_legivel(momento: datetime | None) -> str:
+    """`dd/mm/aaaa HH:MM` no fuso local — mesmo relógio de `_inicio_legivel`.
+
+    Datas gravadas no SQLite voltam sem fuso (UTC): exibir com `strftime`
+    direto mostrava a dificuldade 3h à frente do início da sessão (B2-002-UI-01).
+    """
+    if momento is None:
+        return ""
+    return _como_utc(momento).astimezone().strftime("%d/%m/%Y %H:%M")
+
+
 # ---------- Consultas ----------
 
 
@@ -662,6 +673,11 @@ def pular_bloco(
 
 
 def _avancar_estado_topico(db: Session, bloco: StudyBlock) -> None:
+    """Avança o tópico do bloco ao estudar/registrar dificuldade (ver abaixo)."""
+    _avancar_estado_do_topico(db, bloco.topico_id)
+
+
+def _avancar_estado_do_topico(db: Session, topico_id: int | None) -> None:
     """`novo` ou `nao_avaliado` → `em_desenvolvimento` quando o tópico é estudado.
 
     `consolidado` **nunca** é definido aqui: estudar não é ter aprendido
@@ -671,13 +687,79 @@ def _avancar_estado_topico(db: Session, bloco: StudyBlock) -> None:
     legado sem evidências no sistema) progridem para `em_desenvolvimento`
     ao registrar estudo ou dificuldade.
     """
-    if bloco.topico_id is None:
+    if topico_id is None:
         return
-    topico = db.get(Topic, bloco.topico_id)
+    topico = db.get(Topic, topico_id)
     if topico is None:
         return
     if topico.estado_pedagogico in ("novo", "nao_avaliado"):
         topico.estado_pedagogico = "em_desenvolvimento"
+
+
+def _resolver_alvo_dificuldade(
+    db: Session,
+    plano: PreparationPlan,
+    bloco: StudyBlock,
+    disciplina: str | None,
+    topico: str | None,
+) -> tuple[str, str | None, int | None]:
+    """Resolve a disciplina/tópico da dificuldade (padrão: os do bloco).
+
+    Quando o estudante informa outro alvo (ex.: dificuldade de Raciocínio
+    percebida durante um bloco de Informática), o alvo precisa existir no
+    cargo do ciclo; nunca inventa tópico fora do edital.
+    """
+    disc_informada = disciplina.strip() if isinstance(disciplina, str) else ""
+    top_informado = topico.strip() if isinstance(topico, str) else ""
+    if not disc_informada and not top_informado:
+        return bloco.disciplina_nome, bloco.topico_texto, bloco.topico_id
+
+    pos = db.get(Position, plano.position_id)
+    if pos is None:
+        raise ErroCiclo("cargo do ciclo não encontrado para resolver a dificuldade")
+
+    alvo_disc = _normalizar(disc_informada) if disc_informada else None
+    alvo_top = _normalizar(top_informado) if top_informado else None
+
+    disciplinas = [
+        d for d in pos.disciplinas
+        if alvo_disc is None or _normalizar(d.nome) == alvo_disc
+    ]
+    if alvo_disc is not None and not disciplinas:
+        raise ErroCiclo(
+            f"disciplina «{disc_informada}» não pertence ao edital deste ciclo"
+        )
+
+    if alvo_top is not None:
+        candidatos = [
+            (disc, top)
+            for disc in disciplinas
+            for top in disc.topicos
+            if _normalizar(top.texto) == alvo_top
+        ]
+        if not candidatos:
+            onde = f" na disciplina «{disc_informada}»" if disc_informada else ""
+            raise ErroCiclo(
+                f"tópico «{top_informado}» não encontrado{onde} neste ciclo"
+            )
+        nomes = {(disc.nome, top.texto) for disc, top in candidatos}
+        if len(nomes) > 1:
+            raise ErroCiclo(
+                f"tópico «{top_informado}» existe em mais de uma disciplina — "
+                "informe também a disciplina da dificuldade"
+            )
+        disc, top = candidatos[0]
+        return disc.nome, top.texto, top.id
+
+    if len(disciplinas) > 1:
+        raise ErroCiclo(f"disciplina «{disc_informada}» ambígua no edital")
+    disc = disciplinas[0]
+    # Disciplina do próprio bloco sem tópico informado: mantém o tópico atual.
+    if _normalizar(bloco.disciplina_nome) == _normalizar(disc.nome):
+        top = db.get(Topic, bloco.topico_id) if bloco.topico_id is not None else None
+        if top is not None and top.discipline_id == disc.id:
+            return disc.nome, top.texto, top.id
+    return disc.nome, None, None
 
 
 def registrar_dificuldade(
@@ -685,12 +767,15 @@ def registrar_dificuldade(
     block_id: int | None = None,
     *,
     motivo: str,
+    disciplina: str | None = None,
+    topico: str | None = None,
 ) -> StudyDifficulty:
     """Registra dificuldade na sessão aberta do bloco (cenário 7).
 
-    A dificuldade fica ligada ao bloco, à sessão e ao tópico; é histórico
-    preservado (retomadas não apagam registros anteriores) e move o tópico
-    de `novo` ou `nao_avaliado` para `em_desenvolvimento` — nunca para
+    A dificuldade fica ligada ao bloco, à sessão e ao alvo informado
+    (`disciplina`/`topico`; padrão: os do bloco). É histórico preservado
+    (retomadas não apagam registros anteriores) e move o tópico do alvo de
+    `novo` ou `nao_avaliado` para `em_desenvolvimento` — nunca para
     `consolidado`.
     """
     if not motivo or not motivo.strip():
@@ -708,16 +793,19 @@ def registrar_dificuldade(
             "inicie uma sessão antes de registrar dificuldade neste bloco"
         )
 
+    disciplina_nome, topico_texto, topico_id = _resolver_alvo_dificuldade(
+        db, plano, bloco, disciplina, topico
+    )
     dificuldade = StudyDifficulty(
         block_id=bloco.id,
         session_id=sessao.id,
-        topico_id=bloco.topico_id,
-        disciplina_nome=bloco.disciplina_nome,
-        topico_texto=bloco.topico_texto,
+        topico_id=topico_id,
+        disciplina_nome=disciplina_nome,
+        topico_texto=topico_texto,
         motivo=motivo.strip(),
     )
     db.add(dificuldade)
-    _avancar_estado_topico(db, bloco)
+    _avancar_estado_do_topico(db, topico_id)
     db.flush()
     return dificuldade
 
@@ -739,38 +827,89 @@ def _recomendar_reforco(
     É a "recomendação de retomada ou reforço" do cenário 8: o assunto difícil
     continua pendente (com um bloco próprio), mas o ciclo avança — o
     estudante não é obrigado a permanecer no mesmo assunto.
-    """
-    if not _dificuldades_do_bloco(db, bloco):
-        return None
-    # um reforço em aberto para o mesmo tópico já é a recomendação — não duplica
-    for b in plano.sequencia:
-        if (
-            b.tipo == "reforco"
-            and b.estado not in _ESTADOS_FINALIZADOS
-            and b.topico_texto == bloco.topico_texto
-            and b.disciplina_nome == bloco.disciplina_nome
-        ):
-            return None
 
-    recomendado = StudyBlock(
-        plano=plano,
-        ordem=max((b.ordem for b in plano.sequencia), default=0) + 1,
-        tipo="reforco",
-        disciplina_nome=bloco.disciplina_nome,
-        topico_texto=bloco.topico_texto,
-        discipline_id=bloco.discipline_id,
-        topico_id=bloco.topico_id,
-        duracao_planejada_min=DURACAO_PADRAO_MIN,
-        estado="pendente",
-        justificativa=(
-            "Retomada recomendada: dificuldade registrada em "
-            f"{date.today().isoformat()} em «{bloco.disciplina_nome}»"
-            + (f" — {bloco.topico_texto}" if bloco.topico_texto else "")
-        ),
-    )
-    db.add(recomendado)
-    db.flush()
-    return recomendado
+    O reforço segue o ALVO da dificuldade (`disciplina_nome`/`topico_texto`
+    registrados), não necessariamente a disciplina do bloco em que ela foi
+    relatada. Sem alvo explícito, o alvo é o próprio bloco (comportamento
+    original). Um reforço em aberto para o mesmo alvo não é duplicado.
+    """
+    dificuldades = _dificuldades_do_bloco(db, bloco)
+    if not dificuldades:
+        return None
+
+    abertos = [
+        b for b in db.execute(
+            select(StudyBlock).where(
+                StudyBlock.plano_id == plano.id,
+                StudyBlock.tipo == "reforco",
+                StudyBlock.estado.notin_(_ESTADOS_FINALIZADOS),
+            )
+        ).scalars()
+    ]
+    vistos: set[tuple[str, str | None]] = set()
+    criado: StudyBlock | None = None
+    pos = db.get(Position, plano.position_id)
+    proxima_ordem = max((b.ordem for b in plano.sequencia), default=0) + 1
+
+    for dificuldade in dificuldades:
+        alvo = (
+            _normalizar(dificuldade.disciplina_nome),
+            _normalizar(dificuldade.topico_texto)
+            if dificuldade.topico_texto
+            else None,
+        )
+        if alvo in vistos:
+            continue
+        vistos.add(alvo)
+        ja_existe = any(
+            (
+                _normalizar(b.disciplina_nome),
+                _normalizar(b.topico_texto) if b.topico_texto else None,
+            ) == alvo
+            for b in abertos
+        )
+        if ja_existe:
+            continue
+
+        topico = (
+            db.get(Topic, dificuldade.topico_id)
+            if dificuldade.topico_id is not None
+            else None
+        )
+        discipline_id = topico.discipline_id if topico is not None else None
+        if discipline_id is None and pos is not None:
+            for disc in pos.disciplinas:
+                if _normalizar(disc.nome) == alvo[0]:
+                    discipline_id = disc.id
+                    break
+
+        recomendado = StudyBlock(
+            plano=plano,
+            ordem=proxima_ordem,
+            tipo="reforco",
+            disciplina_nome=dificuldade.disciplina_nome,
+            topico_texto=dificuldade.topico_texto,
+            discipline_id=discipline_id,
+            topico_id=dificuldade.topico_id,
+            duracao_planejada_min=DURACAO_PADRAO_MIN,
+            estado="pendente",
+            justificativa=(
+                "Retomada recomendada: dificuldade registrada em "
+                f"{date.today().isoformat()} em "
+                f"«{dificuldade.disciplina_nome}»"
+                + (
+                    f" — {dificuldade.topico_texto}"
+                    if dificuldade.topico_texto
+                    else ""
+                )
+            ),
+        )
+        db.add(recomendado)
+        db.flush()
+        abertos.append(recomendado)
+        proxima_ordem += 1
+        criado = recomendado
+    return criado
 
 
 def _normalizar(texto: str) -> str:
@@ -1376,11 +1515,7 @@ def estado_ciclo(db: Session) -> dict:
                     "motivo": d.motivo,
                     "disciplina": d.disciplina_nome,
                     "topico": d.topico_texto,
-                    "criado_em": (
-                        d.criado_em.strftime("%d/%m/%Y %H:%M")
-                        if d.criado_em is not None
-                        else ""
-                    ),
+                    "criado_em": _data_hora_legivel(d.criado_em),
                 }
                 for d in reversed(_dificuldades_do_bloco(db, bloco_sessao))
                 if bloco_sessao is not None and d.session_id == sessao.id
