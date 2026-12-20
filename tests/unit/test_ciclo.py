@@ -607,6 +607,125 @@ class TestCenario7DificuldadeNaSessao:
         assert dif.motivo == "não sei montar a equação"
         assert _contar(db, StudyDifficulty) == 1
 
+    def test_dificuldade_pode_apontar_outra_disciplina_e_topico(self, db):
+        """Decisão da auditoria: a dificuldade pode ser de outra disciplina/tópico do ciclo."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        assert primeiro.disciplina_nome == "Língua Portuguesa"
+        ciclo.iniciar_bloco(db, primeiro.id)
+
+        dif = ciclo.registrar_dificuldade(
+            db,
+            primeiro.id,
+            motivo="confundo porcentagem com regra de três",
+            disciplina="Matemática",
+            topico="Porcentagem",
+        )
+        topico_alvo = db.execute(
+            select(Topic).where(Topic.texto == "Porcentagem")
+        ).scalar_one()
+        assert dif.disciplina_nome == "Matemática"
+        assert dif.topico_texto == "Porcentagem"
+        assert dif.topico_id == topico_alvo.id
+        assert dif.block_id == primeiro.id
+        db.refresh(topico_alvo)
+        assert topico_alvo.estado_pedagogico == "em_desenvolvimento"
+        # o tópico do bloco estudado não é avançado pela dificuldade de outro alvo
+        assert db.get(Topic, primeiro.topico_id).estado_pedagogico == "novo"
+
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
+        reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
+        assert len(reforcos) == 1
+        assert reforcos[0].disciplina_nome == "Matemática"
+        assert reforcos[0].topico_texto == "Porcentagem"
+        assert reforcos[0].topico_id == topico_alvo.id
+
+    def test_dificuldade_so_com_disciplina_do_ciclo(self, db):
+        """Informar só a disciplina do ciclo não inventa tópico."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+
+        dif = ciclo.registrar_dificuldade(
+            db, primeiro.id, motivo="base fraca", disciplina="Matemática"
+        )
+        assert dif.disciplina_nome == "Matemática"
+        assert dif.topico_texto is None
+        assert dif.topico_id is None
+
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
+        reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
+        assert len(reforcos) == 1
+        assert reforcos[0].disciplina_nome == "Matemática"
+        assert reforcos[0].topico_texto is None
+        assert reforcos[0].discipline_id is not None
+
+    def test_dificuldade_rejeita_alvo_fora_do_edital(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+
+        with pytest.raises(ciclo.ErroCiclo, match="não pertence ao edital"):
+            ciclo.registrar_dificuldade(
+                db, primeiro.id, motivo="x", disciplina="Direito"
+            )
+        with pytest.raises(ciclo.ErroCiclo, match="não encontrado"):
+            ciclo.registrar_dificuldade(
+                db, primeiro.id, motivo="x", topico="Juros compostos"
+            )
+        with pytest.raises(ciclo.ErroCiclo, match="não encontrado"):
+            ciclo.registrar_dificuldade(
+                db, primeiro.id, motivo="x",
+                disciplina="Matemática", topico="Concordância verbal",
+            )
+        assert _contar(db, StudyDifficulty) == 0
+
+    def test_dificuldade_rejeita_topico_ambiguo_sem_disciplina(self, db):
+        pos = _semear(
+            db,
+            [
+                ("Língua Portuguesa", 5.0, ["Interpretação"]),
+                ("Língua Inglesa", 3.0, ["Interpretação"]),
+            ],
+        )
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+
+        with pytest.raises(ciclo.ErroCiclo, match="mais de uma disciplina"):
+            ciclo.registrar_dificuldade(
+                db, primeiro.id, motivo="x", topico="Interpretação"
+            )
+        assert _contar(db, StudyDifficulty) == 0
+
+    def test_duas_dificuldades_em_alvos_distintos_geram_dois_reforcos(self, db):
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(
+            db, primeiro.id, motivo="a",
+            disciplina="Matemática", topico="Porcentagem",
+        )
+        ciclo.registrar_dificuldade(
+            db, primeiro.id, motivo="b",
+            disciplina="Informática", topico="Sistemas operacionais",
+        )
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
+
+        reforcos = sorted(
+            (b for b in plano.sequencia if b.tipo == "reforco"),
+            key=lambda b: b.ordem,
+        )
+        assert [(b.disciplina_nome, b.topico_texto) for b in reforcos] == [
+            ("Matemática", "Porcentagem"),
+            ("Informática", "Sistemas operacionais"),
+        ]
+        assert [b.ordem for b in reforcos] == [6, 7]
+
     def test_estado_expoe_dificuldades_da_sessao_e_revisoes_pendentes(self, db):
         """Lote 5: estado_ciclo lista dificuldades DA SESSÃO e revisões vencidas."""
         from datetime import date, timedelta
@@ -815,6 +934,35 @@ class TestCenario8RecomendacaoDeRetomada:
         reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
         assert len(reforcos) == 1
         assert _contar(db, StudyDifficulty) == 2  # histórico preservado
+
+    def test_concluir_sem_dificuldade_nao_gera_reforco(self, db):
+        """B2-002-CICLO-02: no HEAD, reforço só existe se houver dificuldade."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        # só tempo de estudo, nenhuma dificuldade registrada
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
+
+        reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
+        assert reforcos == []
+        assert _contar(db, StudyDifficulty) == 0
+
+    def test_concluir_reforco_sem_dificuldade_nao_gera_novo_reforco(self, db):
+        """Concluir o próprio reforço não encadeia outro bloco."""
+        pos = _semear(db)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        primeiro = plano.sequencia[0]
+        ciclo.iniciar_bloco(db, primeiro.id)
+        ciclo.registrar_dificuldade(db, primeiro.id, motivo="refazer")
+        ciclo.encerrar_bloco(db, primeiro.id, resultado="concluido", agora=_em_2min())
+        reforco = next(b for b in plano.sequencia if b.tipo == "reforco")
+
+        ciclo.iniciar_bloco(db, reforco.id)
+        ciclo.encerrar_bloco(db, reforco.id, resultado="concluido", agora=_em_2min())
+
+        reforcos = [b for b in plano.sequencia if b.tipo == "reforco"]
+        assert len(reforcos) == 1
 
     def test_reforco_entra_na_sequencia_e_o_ciclo_so_encerra_com_ele(self, db):
         pos = _semear(db)
@@ -1975,3 +2123,20 @@ def test_inicio_legivel_sem_iso_cru():
     # date puro (caminhos de teste/legacy) devolve só a data
     assert ciclo._inicio_legivel(date(2026, 12, 13)) == "13/12"
     assert ciclo._inicio_legivel(None) is None
+
+
+def test_dificuldade_exibe_mesmo_relogio_local_da_sessao(db):
+    """B2-002-UI-01: `criado_em` da dificuldade usava UTC cru (3h à frente)."""
+    pos = _semear(db, DISCIPLINAS_3)
+    plano = ciclo.criar_ciclo(db, pos.id)
+    primeiro = plano.sequencia[0]
+    inicio = datetime(2026, 12, 17, 13, 22, tzinfo=timezone.utc)
+    ciclo.iniciar_bloco(db, primeiro.id, agora=inicio)
+    dif = ciclo.registrar_dificuldade(db, primeiro.id, motivo="travei")
+    dif.criado_em = inicio
+    db.flush()
+
+    info = ciclo.estado_ciclo(db)["sessao_em_andamento"]
+    local = inicio.astimezone()
+    assert info["inicio"] == local.strftime("%d/%m %H:%M")
+    assert info["dificuldades"][0]["criado_em"] == local.strftime("%d/%m/%Y %H:%M")
