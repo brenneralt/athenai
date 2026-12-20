@@ -201,6 +201,7 @@ def test_situacao_a_sessao_em_andamento(gui, monkeypatch):
     assert 'href="/professor?' in html  # passo 1 com o contexto do bloco
     assert 'href="/questoes"' in html
     assert 'hx-post="/estudar/dificuldade"' in html
+    assert 'name="disciplina"' in html and 'name="topico"' in html
     assert 'hx-post="/estudar/revisoes"' in html
     assert 'hx-post="/estudar/sessao/encerrar"' in html
     # com sessão aberta não se oferece "iniciar"
@@ -333,9 +334,20 @@ def test_dificuldade_e_revisoes_usam_o_cli(gui, monkeypatch):
                                                  proximo=_proximo()))
 
     cliente.post("/estudar/dificuldade", data={"motivo": "não sei usar a fórmula"})
+    cliente.post(
+        "/estudar/dificuldade",
+        data={
+            "motivo": "confundo regra de três",
+            "disciplina": "Matemática",
+            "topico": "Regra de três",
+        },
+    )
     cliente.post("/estudar/revisoes")
 
     assert ["ciclo", "dificuldade", "--motivo", "não sei usar a fórmula",
+            "--json"] in chamadas
+    assert ["ciclo", "dificuldade", "--motivo", "confundo regra de três",
+            "--disciplina", "Matemática", "--topico", "Regra de três",
             "--json"] in chamadas
     assert ["ciclo", "revisoes", "--json"] in chamadas
 
