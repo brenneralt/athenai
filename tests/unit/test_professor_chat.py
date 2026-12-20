@@ -459,6 +459,54 @@ def test_orcamento_do_contexto_e_separado_do_max_tokens():
     assert chat._orcamento_contexto(99999) == 16000  # teto: contexto nunca gigante
 
 
+def test_contexto_nao_corta_trecho_relevante_apos_500_chars():
+    """Trecho recuperado vai inteiro ao prompt; antes cortava fixo em 500 chars."""
+    from athenai.knowledge.qa import build_context
+
+    frase = "A maioria dos candidatos chegou cedo"
+    texto = ("conteúdo inicial. " * 40) + frase
+    assert texto.index(frase) > 500
+
+    contexto, citacoes = build_context([_chunk(1, texto)], max_chars=8000)
+
+    assert frase in contexto
+    assert len(citacoes) == 1
+    assert frase in citacoes[0].text_excerpt
+
+
+def test_contexto_respeita_orcamento_total_de_chars():
+    """O orçamento total continua valendo; chunk maior que ele é truncado."""
+    from athenai.knowledge.qa import build_context
+
+    contexto, citacoes = build_context([_chunk(1, "a" * 2000)], max_chars=300)
+
+    assert len(contexto) <= 300
+    assert len(citacoes) == 1
+    assert citacoes[0].text_excerpt
+    assert len(citacoes[0].text_excerpt) <= 300
+
+
+def test_prompt_do_professor_inclui_trecho_alem_de_500_chars(sessao, monkeypatch):
+    frase = "A maioria dos candidatos chegou cedo"
+    texto = ("conteúdo inicial. " * 40) + frase
+    chunk = _chunk(1, texto)
+    monkeypatch.setattr(
+        chat, "search_chunks", lambda db, q, limit=5, document_ids=None: [chunk]
+    )
+    provedor = ProvedorOk()
+
+    with sessao() as db:
+        r = chat.conversar(
+            db,
+            "maioria chegou cedo",
+            gateway_factory=lambda: _gateway({"ok": provedor}),
+        )
+
+    assert r.status == "ok"
+    assert frase in provedor.sistemas[0]
+    assert frase in r.fontes[0].trecho
+
+
 def test_contexto_com_max_tokens_padrao_cabe_mais_que_5_trechos(sessao, monkeypatch):
     """Antes `max_chars=max_tokens` (3000) cortava os trechos; agora não."""
     chunks = [_chunk(i, f"trecho {i} " + "conteúdo " * 60) for i in range(1, 9)]
