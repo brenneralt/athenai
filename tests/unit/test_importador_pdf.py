@@ -73,6 +73,35 @@ def test_extrair_questoes_pdf_identifica_enunciado_e_alternativas(tmp_path):
     assert q1["pagina_fonte"] == 1
 
 
+def test_extrair_questoes_pdf_ignora_continuacao_numerada_como_questao(tmp_path):
+    """Linha "0)." (continuação quebrada pelo PDF) não vira questão 0 vazia.
+
+    Regressão da auditoria OpenBot de 19/12/2026: um PDF com a questão 1
+    quebrada em duas linhas ("... para valor ?" / "0).") gerava 8 questões
+    para 7 itens, incluindo uma questão de número 0 com enunciado ".".
+    """
+    pymupdf = pytest.importorskip("pymupdf")
+    caminho = tmp_path / "quebra.pdf"
+    doc = pymupdf.open()
+    pagina = doc.new_page()
+    texto = (
+        "1. Determine o domínio de k(x) = raiz(x - 4), definida para valor ?\n"
+        "0).\n"
+        "\n"
+        "2. Quanto é 2 + 2?\n"
+    )
+    pagina.insert_text((72, 72), texto, fontsize=11)
+    doc.save(str(caminho))
+    doc.close()
+
+    questoes = extrair_questoes_pdf(caminho)
+
+    assert len(questoes) == 2
+    assert [q["questao_numero"] for q in questoes] == [1, 2]
+    assert "0)." in questoes[0]["enunciado"]
+    assert all(q["enunciado"].strip() not in ("", ".") for q in questoes)
+
+
 def test_extrair_questoes_pdf_arquivo_inexistente_erro_claro(tmp_path):
     with pytest.raises(ErroImportacao, match="PDF"):
         extrair_questoes_pdf(tmp_path / "nao_existe.pdf")
