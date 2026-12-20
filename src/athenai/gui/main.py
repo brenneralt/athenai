@@ -1758,10 +1758,28 @@ async def ciclo_concluir(request: Request):
     return await _acao_ciclo(request, ["ciclo", "concluir"])
 
 
+def _args_dificuldade(
+    motivo: str, disciplina: str = "", topico: str = ""
+) -> list[str]:
+    args = ["ciclo", "dificuldade", "--motivo", motivo.strip()]
+    if disciplina.strip():
+        args += ["--disciplina", disciplina.strip()]
+    if topico.strip():
+        args += ["--topico", topico.strip()]
+    return args
+
+
 @app.post("/ciclo/dificuldade")
-async def ciclo_dificuldade(request: Request, motivo: str = Form(...)):
+async def ciclo_dificuldade(
+    request: Request,
+    motivo: str = Form(...),
+    disciplina: str = Form(""),
+    topico: str = Form(""),
+):
     """Registra dificuldade na sessão aberta (Etapa 2, cenário 7)."""
-    return await _acao_ciclo(request, ["ciclo", "dificuldade", "--motivo", motivo.strip()])
+    return await _acao_ciclo(
+        request, _args_dificuldade(motivo, disciplina, topico)
+    )
 
 
 @app.post("/ciclo/revisoes")
@@ -1874,10 +1892,15 @@ async def estudar_sessao_encerrar(
 
 
 @app.post("/estudar/dificuldade")
-async def estudar_dificuldade(request: Request, motivo: str = Form(...)):
+async def estudar_dificuldade(
+    request: Request,
+    motivo: str = Form(...),
+    disciplina: str = Form(""),
+    topico: str = Form(""),
+):
     """Registra dificuldade na sessão aberta (passo 3 do fluxo)."""
     return await _acao_estudar(
-        request, ["ciclo", "dificuldade", "--motivo", motivo.strip()]
+        request, _args_dificuldade(motivo, disciplina, topico)
     )
 
 
