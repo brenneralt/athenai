@@ -378,8 +378,13 @@ def extrair_questoes_pdf(
         if not texto.strip():
             continue
 
-        # Divide o texto da página em blocos por questão
-        matches = list(_RE_QUESTAO.finditer(texto))
+        # Divide o texto da página em blocos por questão.
+        # Número 0 não é questão: linhas como "0)." são continuação de uma
+        # questão anterior quebrada pelo PDF (auditoria 19/12/2026). Sem o
+        # filtro, virava uma "questão 0" vazia e truncava o enunciado anterior.
+        matches = [
+            m for m in _RE_QUESTAO.finditer(texto) if int(m.group(1)) >= 1
+        ]
         if not matches:
             continue
 
