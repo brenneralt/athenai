@@ -1183,7 +1183,11 @@ def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> 
 
             if sub == "dificuldade":
                 dificuldade = mod_ciclo.registrar_dificuldade(
-                    db, getattr(args, "bloco", None), motivo=args.motivo
+                    db,
+                    getattr(args, "bloco", None),
+                    motivo=args.motivo,
+                    disciplina=getattr(args, "disciplina", None),
+                    topico=getattr(args, "topico", None),
                 )
                 db.commit()
                 alvo = dificuldade.topico_texto or dificuldade.disciplina_nome
@@ -1756,6 +1760,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     c_dificuldade.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o atual)")
     c_dificuldade.add_argument("--motivo", required=True, help="o que o estudante não entendeu")
+    c_dificuldade.add_argument(
+        "--disciplina", default=None,
+        help="disciplina da dificuldade (padrão: a do bloco atual)",
+    )
+    c_dificuldade.add_argument(
+        "--topico", default=None,
+        help="tópico da dificuldade (padrão: o do bloco atual)",
+    )
     c_dificuldade.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     c_revisoes = sub_ciclo.add_parser(
