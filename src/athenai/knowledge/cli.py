@@ -77,13 +77,20 @@ def cmd_importar(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            kwargs = dict(
+                opportunity_id=args.oportunidade,
+                notice_version_id=args.edital,
+            )
+            # getattr: o subcomando pode ser invocado por API/CLI sem os
+            # flags opcionais (testes usam SimpleNamespace mínimo) — o
+            # contrato programático de ingest_file não muda, só a leitura.
+            if getattr(args, "disciplina", None) is not None:
+                kwargs["disciplina_nome"] = args.disciplina
+            if getattr(args, "assunto", None) is not None:
+                kwargs["assunto_texto"] = args.assunto
+
             if path.is_file():
-                doc = ingest_file(
-                    db,
-                    str(path),
-                    opportunity_id=args.oportunidade,
-                    notice_version_id=args.edital,
-                )
+                doc = ingest_file(db, str(path), **kwargs)
                 print(f"✓ Documento importado: {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
             else:
                 docs = ingest_directory(
@@ -93,6 +100,9 @@ def cmd_importar(args: argparse.Namespace) -> int:
                     notice_version_id=args.edital,
                     recursive=args.recursivo,
                 )
+                for doc in docs:
+                    status = "✓" if doc.status == DocumentStatus.READY else "✗"
+                    print(f"  {status} {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
                 print(f"✓ {len(docs)} documento(s) importado(s):")
                 for doc in docs:
                     status = "✓" if doc.status == DocumentStatus.READY else "✗"
@@ -659,6 +669,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_import.add_argument("caminho", help="Caminho do arquivo ou diretório")
     p_import.add_argument("--oportunidade", type=int, help="ID da oportunidade")
     p_import.add_argument("--edital", type=int, help="ID do edital")
+    p_import.add_argument("--disciplina", type=str, default=None, help="Disciplina associada ao material (opcional)")
+    p_import.add_argument("--assunto", type=str, default=None, help="Assunto/tópico do material (opcional)")
     p_import.add_argument("--recursivo", action="store_true", default=True, help="Buscar recursivamente (diretórios)")
     p_import.set_defaults(func=cmd_importar)
 
