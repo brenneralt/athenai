@@ -66,22 +66,36 @@ def build_context(chunks: list[SearchResult], max_chars: int = 8000) -> tuple[st
     """
     Constrói contexto para o LLM a partir dos chunks de busca.
     Retorna (contexto_formatado, lista_de_citações).
+
+    O limite é o orçamento TOTAL (`max_chars`), aplicado ao contexto já
+    formatado (cabeçalhos + separadores + trechos). Um chunk de ~800 chars
+    tinha metade final descartada (corte fixo em 500 por chunk), então o
+    modelo respondia "não consta nos trechos" mesmo com o documento
+    recuperado. Agora nenhum chunk é truncado a menos que o orçamento
+    total se esgotar.
     """
-    context_parts = []
-    citations = []
-    total_chars = 0
+    context_parts: list[str] = []
+    citations: list[Citation] = []
+
+    def contexto_total() -> int:
+        return len("\n\n---\n\n".join(context_parts))
 
     for i, chunk in enumerate(chunks):
-        # Formata trecho para o LLM
-        excerpt = chunk.text_clean[:500]  # limita trecho por chunk
-        chunk_header = f"[Trecho {i+1}] Doc: {chunk.document_filename}, Pág: {chunk.page_start}-{chunk.page_end}"
-        chunk_text = f"{chunk_header}\n{excerpt}"
-
-        if total_chars + len(chunk_text) > max_chars:
+        chunk_header = (
+            f"[Trecho {i+1}] Doc: {chunk.document_filename}, "
+            f"Pág: {chunk.page_start}-{chunk.page_end}"
+        )
+        separador = "\n\n---\n\n" if context_parts else ""
+        # Cabeçalho do chunk + separador + quebra de linha após o cabeçalho
+        base = len(separador) + len(chunk_header) + 1
+        total = contexto_total()
+        if total + base > max_chars:
             break
-
+        disponivel = max_chars - total - base
+        texto = chunk.text_clean or ""
+        excerpt = texto[:disponivel]
+        chunk_text = f"{chunk_header}\n{excerpt}"
         context_parts.append(chunk_text)
-        total_chars += len(chunk_text)
 
         # Cria citação
         citations.append(Citation(
