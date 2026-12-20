@@ -3910,14 +3910,25 @@ def cmd_diagnostico(
             from athenai.contests.models import Discipline
 
             if args.disciplinas is None:
-                # Buscar todas as disciplinas do edital
+                # Mesma regra de versão de iniciar_diagnostico: explícita
+                # (--versao) ou a última "conferido" — as disciplinas do plano
+                # não podem vir de outra versão que a da sessão.
                 from athenai.contests.models import NoticeVersion
 
+                q = select(NoticeVersion).where(NoticeVersion.chave == args.chave)
+                if args.versao is not None:
+                    q = q.where(NoticeVersion.versao == args.versao)
+                else:
+                    q = q.where(NoticeVersion.extracao_estado == "conferido")
                 nv = db.execute(
-                    select(NoticeVersion).where(NoticeVersion.chave == args.chave).order_by(NoticeVersion.versao.desc())
+                    q.order_by(NoticeVersion.versao.desc()).limit(1)
                 ).scalar_one_or_none()
                 if nv is None:
-                    escrever(f"Edital {args.chave} não encontrado")
+                    escrever(
+                        f"Edital {args.chave}"
+                        + (f" versão {args.versao}" if args.versao is not None else "")
+                        + " não encontrado (ou sem extração 'conferido')"
+                    )
                     return 2
                 disciplinas = [d.nome for d in nv.posicoes[0].disciplinas] if nv.posicoes else []
             else:
@@ -3931,11 +3942,20 @@ def cmd_diagnostico(
             )
             db.commit()
 
+            avisos_criacao = list(getattr(sessao, "avisos", None) or [])
             if args.json:
                 import json
-                escrever(json.dumps({"sessao_id": sessao.id, "edital_chave": sessao.edital_chave, "disciplinas": disciplinas}, ensure_ascii=False))
+                escrever(json.dumps({
+                    "sessao_id": sessao.id,
+                    "edital_chave": sessao.edital_chave,
+                    "disciplinas": disciplinas,
+                    "itens_criados": len(sessao.itens) if modo_nao_interativo else None,
+                    "avisos": avisos_criacao,
+                }, ensure_ascii=False))
             else:
                 escrever(f"Sessão #{sessao.id} iniciada para {args.chave} — disciplinas: {', '.join(disciplinas)}")
+                for aviso in avisos_criacao:
+                    escrever(f"Aviso: {aviso}")
 
             if modo_nao_interativo:
                 return 0

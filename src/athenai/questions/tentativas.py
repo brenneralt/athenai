@@ -490,17 +490,38 @@ def iniciar_diagnostico(
     edital_chave: str,
     disciplinas: list[str],
     questoes_por_disciplina: int = 5,
+    versao: int | None = None,
+    *,
+    criar_itens: bool = False,
 ) -> DiagnosticSession:
-    """Cria uma sessão de diagnóstico de entrada."""
+    """Cria uma sessão de diagnóstico de entrada.
+
+    Args:
+        criar_itens: Se True, cria os DiagnosticItem para todas as questões encontradas
+                     (útil para modo não-interativo/GUI).
+    """
     from athenai.contests.models import NoticeVersion
 
-    nv = db.execute(
-        select(NoticeVersion).where(NoticeVersion.chave == edital_chave).order_by(NoticeVersion.versao.desc())
-    ).scalar_one_or_none()
+    # Versão explícita: mesma exigência de extração "conferido" da busca
+    # automática — nunca pula a revisão humana por atalho de `--versao`.
+    query = select(NoticeVersion).where(NoticeVersion.chave == edital_chave)
+    if versao is not None:
+        query = query.where(NoticeVersion.versao == versao)
+    else:
+        query = query.where(NoticeVersion.extracao_estado == "conferido")
+    query = query.order_by(NoticeVersion.versao.desc())
+    nv = db.execute(query.limit(1)).scalar_one_or_none()
     if nv is None:
-        raise ErroDiagnostico(f"Edital {edital_chave} não encontrado")
+        if versao is not None:
+            raise ErroDiagnostico(
+                f"Edital {edital_chave} versão {versao} não encontrado "
+                "(ou sem extração 'conferido')"
+            )
+        raise ErroDiagnostico(f"Edital {edital_chave} não possui versão 'conferido'")
     if nv.extracao_estado != "conferido":
-        raise ErroDiagnostico(f"Edital deve estar 'conferido' (atual: {nv.extracao_estado})")
+        raise ErroDiagnostico(
+            f"Edital deve estar 'conferido' (atual: {nv.extracao_estado})"
+        )
 
     sessao = DiagnosticSession(
         edital_chave=edital_chave,
@@ -510,6 +531,27 @@ def iniciar_diagnostico(
     )
     db.add(sessao)
     db.flush()
+
+    if criar_itens:
+        questoes, avisos = buscar_questoes_para_diagnostico(
+            db, disciplinas, questoes_por_disciplina
+        )
+        for q in questoes:
+            item = DiagnosticItem(
+                sessao_id=sessao.id,
+                question_id=q.id,
+                disciplina=q.disciplina,
+                resposta=None,
+                acerto=None,
+                tempo_segundos=None,
+                confianca_declarada=None,
+            )
+            db.add(item)
+        # Déficit por disciplina não é silenciado: atributo transitório
+        # (mesmo padrão de `simulado.avisos`), exibido pelo CLI/JSON.
+        sessao.avisos = avisos
+        db.flush()
+
     return sessao
 
 
@@ -564,7 +606,12 @@ def registrar_item_diagnostico(
     tempo_segundos: int | None = None,
     confianca_declarada: int | None = None,
 ) -> DiagnosticItem:
-    """Registra resposta de um item do diagnóstico."""
+    """Registra resposta de um item do diagnóstico.
+
+    Se o item já existir (pré-criado), atualiza; caso contrário, cria novo.
+    """
+    from sqlalchemy import select
+
     sessao = db.get(DiagnosticSession, sessao_id)
     if sessao is None:
         raise ErroDiagnostico(f"Sessão {sessao_id} não encontrada")
@@ -573,21 +620,42 @@ def registrar_item_diagnostico(
     if questao is None:
         raise ErroDiagnostico(f"Questão {question_id} não encontrada")
 
+    # Buscar item existente para esta questão nesta sessão. Ordena por id e
+    # usa first() (não scalar_one_or_none) para não explodir com duplicatas
+    # legadas — o mais recente prevalece.
+    item = db.execute(
+        select(DiagnosticItem)
+        .where(
+            DiagnosticItem.sessao_id == sessao_id,
+            DiagnosticItem.question_id == question_id,
+        )
+        .order_by(DiagnosticItem.id.desc())
+    ).scalars().first()
+
     resposta_norm = resposta.upper().strip()
     acerto = None
     if resposta_norm != "PULEI":
         acerto = (resposta_norm == questao.gabarito.upper().strip())
 
-    item = DiagnosticItem(
-        sessao_id=sessao_id,
-        question_id=question_id,
-        disciplina=questao.disciplina,
-        resposta=resposta_norm,
-        acerto=acerto,
-        tempo_segundos=tempo_segundos,
-        confianca_declarada=confianca_declarada,
-    )
-    db.add(item)
+    if item is None:
+        # Criar novo item (modo legado interativo)
+        item = DiagnosticItem(
+            sessao_id=sessao_id,
+            question_id=question_id,
+            disciplina=questao.disciplina,
+            resposta=resposta_norm,
+            acerto=acerto,
+            tempo_segundos=tempo_segundos,
+            confianca_declarada=confianca_declarada,
+        )
+        db.add(item)
+    else:
+        # Atualizar item existente (modo não-interativo/GUI)
+        item.resposta = resposta_norm
+        item.acerto = acerto
+        item.tempo_segundos = tempo_segundos
+        item.confianca_declarada = confianca_declarada
+
     db.flush()
     return item
 
@@ -604,13 +672,17 @@ def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
 
 
 def obter_item_diagnostico(db: Session, sessao_id: int, ordem: int):
-    """Obtém um item específico do diagnóstico pela ordem (1-based)."""
+    """Obtém um item específico do diagnóstico pela ordem (1-based, baseado na ordem de criação)."""
     from sqlalchemy import select
+    if ordem is None or ordem < 1:
+        raise ErroDiagnostico(f"ordem inválida: {ordem} (use 1-based)")
+    # Ordenar por ID (ordem de criação) e pegar o n-ésimo
     return db.execute(
-        select(DiagnosticItem).where(
-            DiagnosticItem.sessao_id == sessao_id,
-            DiagnosticItem.id == ordem  # DiagnosticItem.id é autoincrement, serve como ordem
-        )
+        select(DiagnosticItem)
+        .where(DiagnosticItem.sessao_id == sessao_id)
+        .order_by(DiagnosticItem.id)
+        .offset(ordem - 1)
+        .limit(1)
     ).scalar_one_or_none()
 
 

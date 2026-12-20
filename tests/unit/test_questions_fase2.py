@@ -864,6 +864,90 @@ class TestDiagnostico:
             questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir"], 1)
             assert len(questoes) >= 0  # Serviço permite, CLI bloqueia
 
+    def test_iniciar_diagnostico_versao_expligita_exige_conferido(self):
+        """--versao não pula a revisão humana: versão sem 'conferido' é recusada."""
+        from athenai.contests.models import NoticeVersion
+        from athenai.questions.tentativas import ErroDiagnostico
+
+        with self.Sessao() as db:
+            db.add(
+                NoticeVersion(
+                    chave="tc-2023",
+                    versao=2,
+                    arquivo="v2.pdf",
+                    hash_sha256="abc124",
+                    extracao_estado="pendente",
+                    texto_por_pagina=[],
+                )
+            )
+            db.commit()
+
+            with pytest.raises(ErroDiagnostico, match="conferido"):
+                iniciar_diagnostico(
+                    db, "tc-2023", ["Dir"], 1, versao=2, criar_itens=False
+                )
+
+            # Versão 1 segue utilizável por explícita
+            sessao = iniciar_diagnostico(
+                db, "tc-2023", ["Dir"], 1, versao=1, criar_itens=True
+            )
+            assert sessao.id is not None
+            assert len(sessao.itens) == 1
+            assert getattr(sessao, "avisos", []) == []
+
+    def test_iniciar_diagnostico_criar_itens_expoe_avisos_de_deficit(self):
+        """Déficit de questões não é silenciado no modo não-interativo."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(
+                db, "tc-2023", ["Dir", "Mat"], 5, criar_itens=True
+            )
+            # Dir tem 2 e Mat tem 1 — ambos com déficit de 5 pedidos
+            assert len(sessao.itens) == 3
+            avisos = getattr(sessao, "avisos", None)
+            assert avisos, "avisos de déficit devem estar expostos"
+            assert any("Dir" in a for a in avisos)
+            assert any("Mat" in a for a in avisos)
+
+    def test_registrar_item_diagnostico_duplicata_legada_nao_explode(self):
+        """Duplicatas legadas (mesma questão 2x na sessão) não derrubam o registro."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1, criar_itens=False)
+            q = db.query(Question).filter_by(disciplina="Dir").first()
+            # Simula duplicata legada: dois itens para a mesma questão
+            from athenai.questions.models import DiagnosticItem
+
+            for _ in range(2):
+                db.add(
+                    DiagnosticItem(
+                        sessao_id=sessao.id, question_id=q.id, disciplina="Dir"
+                    )
+                )
+            db.commit()
+
+            item = registrar_item_diagnostico(db, sessao.id, q.id, "A")
+            assert item.acerto is True
+            # O mais recente foi atualizado; o legado permanece intacto
+            # (nada é apagado — só o registro corrente é reescrito).
+            restantes = (
+                db.query(DiagnosticItem)
+                .filter_by(sessao_id=sessao.id, question_id=q.id)
+                .order_by(DiagnosticItem.id)
+                .all()
+            )
+            assert len(restantes) == 2
+            assert restantes[-1].resposta == "A"
+            assert restantes[-1].acerto is True
+            assert restantes[0].resposta is None
+
+    def test_obter_item_diagnostico_ordem_invalida(self):
+        """ordem < 1 é erro claro, nunca OFFSET negativo no SQL."""
+        from athenai.questions.tentativas import ErroDiagnostico, obter_item_diagnostico
+
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1, criar_itens=False)
+            with pytest.raises(ErroDiagnostico, match="ordem inválida"):
+                obter_item_diagnostico(db, sessao.id, 0)
+
     def test_buscar_questoes_aviso_amostra_insuficiente(self):
         """B7: Deve avisar quando há menos questões que o solicitado por disciplina."""
         with self.Sessao() as db:
