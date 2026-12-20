@@ -29,7 +29,13 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from athenai.contests.models import Discipline, NoticeVersion, Position, Topic
+from athenai.contests.models import (
+    Discipline,
+    NoticeVersion,
+    Position,
+    Topic,
+    TopicPreRequisito,
+)
 from athenai.contests.planejamento import (
     ParametrosPlanejamento,
     _extrair_datas_edital,
@@ -151,6 +157,12 @@ def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
        Etapa 3: maior lacuna medida primeiro; sem medição, por último) e
        então a posição original (`ordem`).
 
+    Etapa 1 da ADR-015 (correção da B2b/B2): conteúdo dependente de
+    pré-requisito não consolidado NÃO ultrapassa a fila — candidatos com
+    aresta pendente ficam atrás de todos os demais do grupo 3 (estudar
+    continua livre: sessão aberta e interrompido mais antigo não são
+    afetados; o bloqueado só é recomendado quando não há outro candidato).
+
     A evidência NUNCA desempata dentro dos grupos 1–2 (auditoria QA do
     prompt 01: com os dois no mesmo grupo, um interrompido de maior
     lacuna vencia a sessão aberta e o ponteiro divergia da sessão).
@@ -178,9 +190,19 @@ def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
     if interrompidos:
         return min(interrompidos, key=lambda b: b.ordem)
 
-    def chave(bloco: StudyBlock) -> tuple[int, float, int]:
+    # Pré-requisito pendente (ADR-015): resolvido UMA vez por candidato —
+    # a chave do sort só consulta o conjunto (não refaz as queries).
+    bloqueados = {
+        b.topico_id
+        for b in candidatos
+        if b.topico_id is not None
+        and pre_requisitos_pendentes(db, b.topico_id)
+    }
+
+    def chave(bloco: StudyBlock) -> tuple[int, int, float, int]:
         pri_ev = bloco.topico.prioridade_evidencia if bloco.topico else None
         return (
+            1 if bloco.topico_id in bloqueados else 0,
             _PRIORIDADE_BLOCO[bloco.estado],
             -(pri_ev if pri_ev is not None else -1.0),
             bloco.ordem,
@@ -525,6 +547,49 @@ def aviso_conclusao_sem_evidencia(
     )
 
 
+def _pre_requisito_consolidado(db: Session, topico: Topic) -> bool:
+    """O pré-requisito atingiu o critério (ADR-015, mantém o ADR-010).
+
+    Critério: base de `_MIN_TENTATIVAS_INDEPENDENTES` tentativas
+    independentes + uma segunda evidência medida (retenção ou
+    transferência). Não há limiar de VALOR aprovado para `consolidado`
+    (ADR-010 §6) — o critério é de evidência completa, não de nota.
+    """
+    tentativas = _tentativas_independentes_topico(db, topico.id)
+    if len(tentativas) < _MIN_TENTATIVAS_INDEPENDENTES:
+        return False
+    return (
+        _calcular_retencao(tentativas) is not None
+        or _calcular_transferencia(db, topico.id) is not None
+    )
+
+
+def pre_requisitos_pendentes(db: Session, topico_id: int | None) -> list[str]:
+    """Pré-requisitos do tópico que ainda NÃO atingiram o critério.
+
+    Etapa 1 da ADR-015 (correção da B2b/B2 — `proximo_bloco` ignorava
+    `TopicPreRequisito`): devolve os rótulos dos pré-requisitos pendentes
+    (`[]` = nada pendente, tópico sem aresta ou sem bloco). Estudar o
+    conteúdo dependente continua livre; o que fica retido é a
+    consolidação (`encerrar_bloco`) e a ultrapassagem na fila
+    (`proximo_bloco`). Aresta vale pelo que está declarado (mesma leitura
+    de `questions/grafo.py` — sem filtro de `estado`).
+    """
+    if topico_id is None:
+        return []
+    arestas = db.execute(
+        select(TopicPreRequisito).where(
+            TopicPreRequisito.topico_id == topico_id
+        )
+    ).scalars()
+    pendentes: list[str] = []
+    for aresta in arestas:
+        pre = db.get(Topic, aresta.pre_requisito_id)
+        if pre is not None and not _pre_requisito_consolidado(db, pre):
+            pendentes.append(pre.texto)
+    return pendentes
+
+
 def encerrar_bloco(
     db: Session,
     block_id: int | None = None,
@@ -629,7 +694,13 @@ def encerrar_bloco(
     if resultado == "concluido":
         # Etapa 2: estudar move o tópico de `novo` para `em_desenvolvimento`
         # — nunca para `consolidado` (aprender não é ter estudado).
-        _avancar_estado_topico(db, bloco)
+        # Etapa 1 da ADR-015 — pré-requisito: a conclusão NÃO promove o
+        # estado pedagógico do tópico dependente enquanto o pré-requisito
+        # não atingir o critério. Estudar continua livre (sessão,
+        # tentativas e dificuldade funcionam); só a consolidação fica
+        # retida até a base + segunda evidência do pré-requisito.
+        if not pre_requisitos_pendentes(db, bloco.topico_id):
+            _avancar_estado_topico(db, bloco)
         # Dificuldade registrada aqui vira recomendação de retomada/reforço
         # no fim da sequência (cenário 8), sem travar o ciclo no assunto.
         _recomendar_reforco(db, plano, bloco)
@@ -1648,6 +1719,27 @@ def estado_ciclo(db: Session) -> dict:
     if proximo is None:
         avisos.append(
             "Todos os blocos foram resolvidos — encerre o ciclo quando quiser."
+        )
+
+    # Aviso honesto (Etapa 1 da ADR-015): conteúdo dependente com
+    # pré-requisito pendente fica no fim da fila — o estudante vê o
+    # porquê em vez de só a ordem mudada.
+    dependentes = [
+        b
+        for b in plano.sequencia
+        if b.estado in _PRIORIDADE_BLOCO
+        and b.topico_id is not None
+        and pre_requisitos_pendentes(db, b.topico_id)
+    ]
+    if dependentes:
+        rotulos = ", ".join(_rotulo(b) for b in dependentes[:3])
+        resto = (
+            f" e mais {len(dependentes) - 3}" if len(dependentes) > 3 else ""
+        )
+        avisos.append(
+            f"Pré-requisito não consolidado em {len(dependentes)} bloco(s): "
+            f"{rotulos}{resto} — estudar é permitido, mas não consolida nem "
+            "ultrapassa a fila até o pré-requisito atingir o critério."
         )
 
     # Revisões vencidas para o passo 4 da sessão (prompt 02, lote 5):

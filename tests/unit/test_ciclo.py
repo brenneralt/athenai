@@ -29,7 +29,13 @@ import pytest
 from sqlalchemy import func, select
 
 from athenai.contests import ciclo
-from athenai.contests.models import Discipline, NoticeVersion, Position, Topic
+from athenai.contests.models import (
+    Discipline,
+    NoticeVersion,
+    Position,
+    Topic,
+    TopicPreRequisito,
+)
 from athenai.core.database import Base, make_engine, make_session_factory
 import athenai.core.models  # noqa: F401  (registra as tabelas na Base)
 import athenai.profile.models  # noqa: F401
@@ -2365,3 +2371,173 @@ class TestProgressaoPorEvidencia:
         db.commit()
 
         assert bloco.estado == "concluido"
+
+
+# ---------- Etapa 1 da ADR-015: pré-requisito bloqueia dependente ----------
+
+
+class TestPreRequisitoBloqueiaDependente:
+    """Etapa 1 da ADR-015 (correção da B2b/B2) — `TopicPreRequisito`
+    governa fila e consolidação:
+
+    - estudar o conteúdo dependente é livre;
+    - concluir NÃO promove o estado pedagógico enquanto o pré-requisito
+      não atingir o critério (base de independentes + 2ª evidência);
+    - o dependente NÃO ultrapassa a fila (fim do grupo de candidatos);
+    - com o pré-requisito consolidado, tudo volta ao normal;
+    - o `estado_ciclo` avisa honestamente por quê.
+    """
+
+    @staticmethod
+    def _aresta(db, dependente: Topic, pre_requisito: Topic) -> None:
+        db.add(TopicPreRequisito(
+            topico_id=dependente.id,
+            pre_requisito_id=pre_requisito.id,
+            origem="edital",
+            estado="confirmado",
+        ))
+        db.commit()
+
+    @staticmethod
+    def _medir(db, topico: Topic, respostas: list[tuple[int, bool]]) -> None:
+        """Prática independente SEM sessão (mesmo formato da auditoria B2).
+
+        `respostas` = [(índice da questão, acerto)] — questões distintas
+        do mesmo assunto, tentativas `independente`.
+        """
+        disciplina = topico.disciplina.nome
+        questoes: dict[int, Question] = {}
+        for idx in sorted({i for i, _ in respostas}):
+            questao = Question(
+                banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
+                disciplina=disciplina, assunto=topico.texto,
+                enunciado=f"Variação {idx} — {topico.texto}",
+                gabarito="A", origem="oficial",
+            )
+            db.add(questao)
+            db.flush()
+            questoes[idx] = questao
+        for idx, acerto in respostas:
+            db.add(Attempt(
+                question_id=questoes[idx].id,
+                resposta="A" if acerto else "B",
+                acerto=acerto,
+                nivel_assistencia="independente",
+                tipo_sessao="estudo",
+            ))
+        db.commit()
+
+    @staticmethod
+    def _refazer_evidencia(db, plano) -> None:
+        ciclo.atualizar_dominio_todos_topicos(db, plano)
+        ciclo.recalcular_prioridades_evidencia(db, plano)
+        db.commit()
+
+    def test_dependente_medido_nao_ultrapassa_a_fila(self, db):
+        """B2b com aresta: o dependente medido fica no fim da fila e só
+        volta a disputar quando o pré-requisito atinge o critério."""
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        # DISCIPLINAS_PADRAO em round-robin por peso: 0 LP/Interpretação,
+        # 1 Mat/Porcentagem, 2 Inf/Sistemas, 3 LP/Concordância,
+        # 4 Mat/Regra de três
+        dependente = blocos[4]
+        assert dependente.topico_texto == "Regra de três"
+        topico_dep = db.get(Topic, dependente.topico_id)
+        topico_pre = db.get(Topic, blocos[1].topico_id)
+        assert topico_pre.texto == "Porcentagem"
+
+        # B2b reproduzido: prática independente fraca mede o dependente e,
+        # sem a aresta, ele vence os não medidos (peso menor, maior lacuna)
+        self._medir(db, topico_dep, [(0, True), (1, False), (2, False)])
+        self._refazer_evidencia(db, plano)
+        assert topico_dep.dominio is not None
+        assert ciclo.proximo_bloco(db, plano).id == dependente.id
+
+        # com a aresta (Regra de três ← Porcentagem), ele para de passar
+        self._aresta(db, topico_dep, topico_pre)
+        assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == ["Porcentagem"]
+        proximo = ciclo.proximo_bloco(db, plano)
+        assert proximo.id != dependente.id
+        assert proximo.id == blocos[0].id  # ordem original entre os elegíveis
+
+        # consolidado o pré-requisito (base de3 + 2ª evidência), o
+        # dependente volta a disputar — e vence por maior lacuna medida
+        self._medir(db, topico_pre, [(0, True), (1, True), (0, True)])
+        self._refazer_evidencia(db, plano)
+        assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == []
+        assert ciclo.proximo_bloco(db, plano).id == dependente.id
+
+    def test_concluir_dependente_avanca_sem_promover_estado(self, db):
+        """Estudar/encerrar é livre; o que não acontece é a promoção do
+        estado pedagógico do tópico dependente (não consolida)."""
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        dependente = blocos[4]
+        topico_dep = db.get(Topic, dependente.topico_id)
+        topico_pre = db.get(Topic, blocos[1].topico_id)
+        self._aresta(db, topico_dep, topico_pre)
+
+        ciclo.iniciar_bloco(db, dependente.id)
+        db.commit()
+        bloco = ciclo.encerrar_bloco(
+            db, dependente.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        # a conclusão segue (R8 por tempo — sem questões praticáveis no
+        # banco para o tópico; estudar é livre)…
+        assert bloco.estado == "concluido"
+        db.refresh(plano)
+        assert plano.bloco_atual_id != dependente.id
+        # …mas o conteúdo dependente NÃO consolida: o estado pedagógico
+        # fica `novo` até o pré-requisito atingir o critério
+        assert topico_dep.estado_pedagogico == "novo"
+
+    def test_concluir_dependente_com_pre_requisito_consolidado_promove(self, db):
+        """Com o pré-requisito no critério (base + 2ª evidência), a
+        conclusão promove o estado normalmente."""
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        dependente = blocos[4]
+        topico_dep = db.get(Topic, dependente.topico_id)
+        topico_pre = db.get(Topic, blocos[1].topico_id)
+        self._aresta(db, topico_dep, topico_pre)
+        # pré-requisito atinge o critério: 3 independentes em 2 questões
+        # distintas (base + transferência como 2ª evidência)
+        self._medir(db, topico_pre, [(0, True), (1, True), (0, True)])
+        assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == []
+
+        ciclo.iniciar_bloco(db, dependente.id)
+        db.commit()
+        bloco = ciclo.encerrar_bloco(
+            db, dependente.id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+
+        assert bloco.estado == "concluido"
+        assert topico_dep.estado_pedagogico == "em_desenvolvimento"
+
+    def test_estado_ciclo_avisa_dependente_sem_pre_requisito(self, db):
+        """O aviso honesto aparece enquanto houver dependente retido e
+        some quando o pré-requisito atinge o critério."""
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        topico_dep = db.get(Topic, blocos[4].topico_id)
+        topico_pre = db.get(Topic, blocos[1].topico_id)
+        self._aresta(db, topico_dep, topico_pre)
+
+        estado = ciclo.estado_ciclo(db)
+        avisos = [a for a in estado["avisos"] if "Pré-requisito" in a]
+        assert avisos, estado["avisos"]
+        assert "Regra de três" in avisos[0]
+        assert "não consolida nem ultrapassa a fila" in avisos[0]
+
+        # com o pré-requisito consolidado, o aviso some (medição ao vivo)
+        self._medir(db, topico_pre, [(0, True), (1, True), (0, True)])
+        depois = ciclo.estado_ciclo(db)
+        assert not any("Pré-requisito" in a for a in depois["avisos"])
