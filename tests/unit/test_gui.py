@@ -845,6 +845,24 @@ def test_ciclo_acoes_etapa2_dificuldade_e_revisoes(gui, monkeypatch):
     assert ["ciclo", "dificuldade", "--motivo", "não entendi", "--json"] in chamadas
     assert all(c[-1] == "--json" for c in chamadas)
 
+    # alvo explícito (disciplina/tópico) é repassado ao CLI
+    alvo = _falso_cli(
+        monkeypatch, gui[0],
+        _payload_ciclo(mensagem="Dificuldade registrada em «Porcentagem»."),
+    )
+    resposta = client.post(
+        "/ciclo/dificuldade",
+        data={
+            "motivo": "não entendi",
+            "disciplina": "Matemática",
+            "topico": "Porcentagem",
+        },
+    )
+    assert resposta.status_code == 200
+    assert ["ciclo", "dificuldade", "--motivo", "não entendi",
+            "--disciplina", "Matemática", "--topico", "Porcentagem",
+            "--json"] in alvo
+
     segunda = _falso_cli(
         monkeypatch, gui[0],
         _payload_ciclo(mensagem="1 revisão(ões) SM-2 vencida(s) incluída(s) no ciclo."),
