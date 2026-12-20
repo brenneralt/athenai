@@ -748,3 +748,16 @@ Análise consolidada do C1 (leitura de código, ADRs e rodadas A1-003/004/005) �
 **Ordem sugerida pós-freeze:** R8 → R11 → R10, com R7/R6 como correções de confiabilidade em paralelo.
 
 **Resumo em uma linha (C1):** a base de entrada (P0s da ADR-012/013) está saudável e validada ao vivo; o elo fraco migrou para o miolo pedagógico (checagem de domínio, diagnóstico, ordem por desempenho) e para a confiabilidade do conteúdo (trechos recuperados, campos de edital).
+
+## Etapa 0 — Auditoria de aprendizagem + ADR-015 (20/12/2026, docs-only)
+
+**Entregue (docs-only, nenhum código alterado, nenhum migration executado):**
+
+1. **`docs/auditoria-etapa0-jornadas.md`** — matriz existe/parcial/falta (15 linhas, cada uma com arquivo+função+teste); reprodução do cenário **B2 em bancos temporários** (`/tmp/opencode/auditoria_b2_*.db`, script descartável — `storage/athenai.db` nunca aberto); inventário de consumidores de `plano_ativo` (22), `position_id` (39), `edital_chave` (91), `banca` (181).
+2. **`docs/decisions/ADR-015-jornadas-de-aprendizagem.md`** — **status Proposto**, padrão Apêndice F. Entidade nova `learning_journey` (alternativa C escolhida pelo usuário em 20/12/2026), evidência comum vista por jornada, ordem: **Etapa 1 fecha o ciclo no IBGE primeiro** (prioridade GEMINI §2 preservada), casca multi-jornadas na Etapa 2, depois camada estratégica, pedagógica, avaliações e capacidade.
+
+**Achados-chave da reprodução B2:** desempenho desigual muda o próximo bloco **só entre pendentes já medidos**; 3 tentativas independentes bastam para um tópico de peso 2 ultrapassar tópicos de peso 5/4 sem medição (B2b); `proximo_bloco` não atravessa `TopicPreRequisito`; `concluido` sempre avança (R8 exige só 1 tentativa/dificuldade/1 min).
+
+**Verificação:** validação de consistência documental (referências, links, status); testes de código não se aplicam (tarefa documental — AGENTS §5). Banco real com hash preservado; backups intactos.
+
+**Próxima tarefa:** aprovação expressa do usuário sobre a **ADR-015** (e ordem Etapa 1 = IBGE). Nada de código antes disso — congelamento 20/12/2026 vigente e ADR em status Proposto.
