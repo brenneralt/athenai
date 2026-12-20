@@ -113,7 +113,7 @@
         <div class="kpi-nota">{{ d.acertos|default(0) }} de {{ d.avaliadas|default(0) }} tentativas avaliadas</div>
         {% else %}
         <div class="kpi-valor">—</div>
-        <div class="kpi-nota">nenhuma tentativa avaliada ainda</div>
+        <div class="kpi-nota">nenhuma tentativa avaliada ainda · só questões do banco com gabarito contam (conversa com o Professor não vira tentativa)</div>
         {% endif %}
     </div>
 
@@ -167,7 +167,12 @@
             <div class="vazio">
                 <i class="bi bi-inbox"></i>
                 <strong>Nenhuma tentativa registrada</strong>
-                <p>Importe questões e responda algumas para ver o desempenho por disciplina.</p>
+                <p>
+                    Importe questões com gabarito e responda no banco para ver o
+                    desempenho por disciplina. Exercícios resolvidos apenas na
+                    conversa com o Professor não viram tentativa formal nem
+                    entram aqui.
+                </p>
                 <a class="btn btn-outline-primary btn-sm" href="/questoes">Abrir banco de questões</a>
             </div>
             {% endif %}
@@ -228,7 +233,9 @@
                 <strong>Sem base para sugerir foco</strong>
                 <p>
                     Ainda não há revisões pendentes, plano semanal nem tentativas
-                    registradas. Quando houver dado, o foco aparece aqui.
+                    registradas no banco de questões. Exercícios conversados com
+                    o Professor não contam como tentativa formal. Quando houver
+                    dado, o foco aparece aqui.
                 </p>
                 <a class="btn btn-outline-primary btn-sm" href="/plano">Gerar plano semanal</a>
             </div>
