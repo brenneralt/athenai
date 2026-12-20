@@ -2376,6 +2376,42 @@ class TestProgressaoPorEvidencia:
 # ---------- Etapa 1 da ADR-015: pré-requisito bloqueia dependente ----------
 
 
+def _medir(db, topico: Topic, respostas: list[tuple[int, bool]]) -> None:
+    """Prática independente SEM sessão (mesmo formato da auditoria B2).
+
+    `respostas` = [(índice da questão, acerto)] — questões distintas do
+    mesmo assunto, tentativas `independente`. Compartilhado entre as
+    classes da Etapa 1 da ADR-015 (pré-requisito e evidência fraca).
+    """
+    disciplina = topico.disciplina.nome
+    questoes: dict[int, Question] = {}
+    for idx in sorted({i for i, _ in respostas}):
+        questao = Question(
+            banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina=disciplina, assunto=topico.texto,
+            enunciado=f"Variação {idx} — {topico.texto}",
+            gabarito="A", origem="oficial",
+        )
+        db.add(questao)
+        db.flush()
+        questoes[idx] = questao
+    for idx, acerto in respostas:
+        db.add(Attempt(
+            question_id=questoes[idx].id,
+            resposta="A" if acerto else "B",
+            acerto=acerto,
+            nivel_assistencia="independente",
+            tipo_sessao="estudo",
+        ))
+    db.commit()
+
+
+def _refazer_evidencia(db, plano) -> None:
+    ciclo.atualizar_dominio_todos_topicos(db, plano)
+    ciclo.recalcular_prioridades_evidencia(db, plano)
+    db.commit()
+
+
 class TestPreRequisitoBloqueiaDependente:
     """Etapa 1 da ADR-015 (correção da B2b/B2) — `TopicPreRequisito`
     governa fila e consolidação:
@@ -2398,41 +2434,6 @@ class TestPreRequisitoBloqueiaDependente:
         ))
         db.commit()
 
-    @staticmethod
-    def _medir(db, topico: Topic, respostas: list[tuple[int, bool]]) -> None:
-        """Prática independente SEM sessão (mesmo formato da auditoria B2).
-
-        `respostas` = [(índice da questão, acerto)] — questões distintas
-        do mesmo assunto, tentativas `independente`.
-        """
-        disciplina = topico.disciplina.nome
-        questoes: dict[int, Question] = {}
-        for idx in sorted({i for i, _ in respostas}):
-            questao = Question(
-                banca="Cebraspe", ano=2026, orgao="IBGE", cargo="Recenseador",
-                disciplina=disciplina, assunto=topico.texto,
-                enunciado=f"Variação {idx} — {topico.texto}",
-                gabarito="A", origem="oficial",
-            )
-            db.add(questao)
-            db.flush()
-            questoes[idx] = questao
-        for idx, acerto in respostas:
-            db.add(Attempt(
-                question_id=questoes[idx].id,
-                resposta="A" if acerto else "B",
-                acerto=acerto,
-                nivel_assistencia="independente",
-                tipo_sessao="estudo",
-            ))
-        db.commit()
-
-    @staticmethod
-    def _refazer_evidencia(db, plano) -> None:
-        ciclo.atualizar_dominio_todos_topicos(db, plano)
-        ciclo.recalcular_prioridades_evidencia(db, plano)
-        db.commit()
-
     def test_dependente_medido_nao_ultrapassa_a_fila(self, db):
         """B2b com aresta: o dependente medido fica no fim da fila e só
         volta a disputar quando o pré-requisito atinge o critério."""
@@ -2450,8 +2451,8 @@ class TestPreRequisitoBloqueiaDependente:
 
         # B2b reproduzido: prática independente fraca mede o dependente e,
         # sem a aresta, ele vence os não medidos (peso menor, maior lacuna)
-        self._medir(db, topico_dep, [(0, True), (1, False), (2, False)])
-        self._refazer_evidencia(db, plano)
+        _medir(db, topico_dep, [(0, True), (1, False), (2, False)])
+        _refazer_evidencia(db, plano)
         assert topico_dep.dominio is not None
         assert ciclo.proximo_bloco(db, plano).id == dependente.id
 
@@ -2464,8 +2465,8 @@ class TestPreRequisitoBloqueiaDependente:
 
         # consolidado o pré-requisito (base de3 + 2ª evidência), o
         # dependente volta a disputar — e vence por maior lacuna medida
-        self._medir(db, topico_pre, [(0, True), (1, True), (0, True)])
-        self._refazer_evidencia(db, plano)
+        _medir(db, topico_pre, [(0, True), (1, True), (0, True)])
+        _refazer_evidencia(db, plano)
         assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == []
         assert ciclo.proximo_bloco(db, plano).id == dependente.id
 
@@ -2508,7 +2509,7 @@ class TestPreRequisitoBloqueiaDependente:
         self._aresta(db, topico_dep, topico_pre)
         # pré-requisito atinge o critério: 3 independentes em 2 questões
         # distintas (base + transferência como 2ª evidência)
-        self._medir(db, topico_pre, [(0, True), (1, True), (0, True)])
+        _medir(db, topico_pre, [(0, True), (1, True), (0, True)])
         assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == []
 
         ciclo.iniciar_bloco(db, dependente.id)
@@ -2538,6 +2539,98 @@ class TestPreRequisitoBloqueiaDependente:
         assert "não consolida nem ultrapassa a fila" in avisos[0]
 
         # com o pré-requisito consolidado, o aviso some (medição ao vivo)
-        self._medir(db, topico_pre, [(0, True), (1, True), (0, True)])
+        _medir(db, topico_pre, [(0, True), (1, True), (0, True)])
         depois = ciclo.estado_ciclo(db)
         assert not any("Pré-requisito" in a for a in depois["avisos"])
+
+
+# ---------- Etapa 1 da ADR-015: amostra mínima × peso (B2b/B2c) ----------
+
+
+class TestAmostraMinimaXPeso:
+    """Etapa 1 da ADR-015 (correção da lacuna #1/B2b) — aviso de evidência
+    fraca no recomendado, SEM mudar a ordem (B2c preservado):
+
+    - B2b: medida fraca (amostra mínima) vence os não medidos e o aviso
+      denuncia "amostra mínima" + "ultrapassou maior-peso";
+    - B2c: dois medidos disputam por lacuna — sem aviso, ordem adaptativa
+      intacta;
+    - fronteira do limiar: 4 tentativas (> 3) → só o aviso de peso;
+    - com sessão aberta não há aviso (é de lá que o estudante continua).
+    """
+
+    @staticmethod
+    def _avisos_evidencia_fraca(db) -> list[str]:
+        return [
+            a for a in ciclo.estado_ciclo(db)["avisos"]
+            if "Evidência fraca" in a
+        ]
+
+    def test_b2b_avisa_amostra_e_peso_sem_mudar_a_ordem(self, db):
+        """B2b: o recomendado é a medida fraca (3 tentativas); o aviso
+        aparece e a ordem do ciclo NÃO muda."""
+        pos = _semear(db, DISCIPLINAS_3)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        recomendado = blocos[2]  # Informática/Sistemas — peso 2
+        assert recomendado.topico_texto == "Sistemas operacionais"
+        topico = db.get(Topic, recomendado.topico_id)
+
+        # B2b reproduzido: prática independente fraca com amostra mínima
+        _medir(db, topico, [(0, True), (1, False), (2, False)])
+        _refazer_evidencia(db, plano)
+        assert topico.dominio is not None
+
+        # ordem preservada (B2c): qualquer medição vence não medido
+        assert ciclo.proximo_bloco(db, plano).id == recomendado.id
+
+        avisos = self._avisos_evidencia_fraca(db)
+        assert avisos, ciclo.estado_ciclo(db)["avisos"]
+        assert "Sistemas operacionais" in avisos[0]
+        assert "amostra mínima" in avisos[0]
+        # maior-peso sem medição ultrapassado: LP (peso 5, ordem 0)
+        assert "ultrapassou" in avisos[0]
+        assert "Interpretação de texto" in avisos[0]
+
+        # com sessão aberta no próprio bloco, não há aviso — a continuidade
+        # da sessão é o que importa, não a fraqueza da amostra
+        ciclo.iniciar_bloco(db, recomendado.id)
+        db.commit()
+        assert self._avisos_evidencia_fraca(db) == []
+
+    def test_b2c_dois_medidos_disputam_sem_aviso(self, db):
+        """B2c: forte (5/5) vs fraco (1/5) — a ordem adaptativa fica e o
+        aviso não aparece (não há fraqueza a denunciar no recomendado)."""
+        pos = _semear(db, DISCIPLINAS_3)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        forte = db.get(Topic, blocos[0].topico_id)   # LP, peso 5
+        fraco = db.get(Topic, blocos[1].topico_id)   # Mat, peso 4
+
+        _medir(db, forte, [(0, True), (1, True), (2, True), (3, True),
+                           (4, True)])
+        _medir(db, fraco, [(0, True), (1, False), (2, False), (3, False),
+                           (4, False)])
+        _refazer_evidencia(db, plano)
+
+        # ordem adaptativa preservada (B2c): maior lacuna vence dentro do
+        # mesmo estado — o fraco (1/5) disputa antes do forte (5/5)
+        assert ciclo.proximo_bloco(db, plano).id == blocos[1].id
+        assert self._avisos_evidencia_fraca(db) == []
+
+    def test_fronteira_do_limiar_so_aviso_de_peso(self, db):
+        """4 tentativas (> limiar 3): a amostra NÃO é mínima, mas o
+        aviso de maior-peso ultrapassado continua — gatilhos separados."""
+        pos = _semear(db, DISCIPLINAS_3)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        topico = db.get(Topic, blocos[2].topico_id)
+
+        _medir(db, topico, [(0, True), (1, False), (2, False), (3, False)])
+        _refazer_evidencia(db, plano)
+        assert ciclo.proximo_bloco(db, plano).id == blocos[2].id
+
+        avisos = self._avisos_evidencia_fraca(db)
+        assert avisos, ciclo.estado_ciclo(db)["avisos"]
+        assert "amostra mínima" not in avisos[0]
+        assert "ultrapassou" in avisos[0]

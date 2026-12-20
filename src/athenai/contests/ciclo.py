@@ -547,6 +547,76 @@ def aviso_conclusao_sem_evidencia(
     )
 
 
+def aviso_evidencia_fraca(
+    db: Session,
+    plano: PreparationPlan,
+    proximo: StudyBlock,
+    sessao: StudySession | None,
+) -> str | None:
+    """Aviso honesto de evidência fraca no tópico recomendado (Etapa 1 da
+    ADR-015 — correção da lacuna #1/B2b da auditoria: "3 tentativas bastam
+    para criar domínio e pôr o tópico na frente de todos os não medidos").
+
+    O ranking é por lacuna medida e qualquer medição vence não medido —
+    mudança de ordem não é o remédio (mataria o B2c, onde a ordem
+    adaptativa está certa). O remédio é dizer na cara, com dois gatilhos:
+
+    1. **amostra mínima**: até `_AMOSTRA_MINIMA_EVIDENCIA_FRACA`
+       tentativas independentes no tópico recomendado;
+    2. **ultrapassou maior-peso não medido**: algum bloco do MESMO estado,
+       de disciplina de MAIOR peso, com `ordem` menor e sem medição — o
+       recomendado passou na frente dele só porque mediu primeiro.
+
+    Só faz sentido sem sessão aberta e para estado que disputa a fila
+    (pendente/adiado/em_andamento — nunca para onde o estudante já parou).
+    `None` = nada a avisar; a ordem do ciclo NUNCA muda aqui.
+    """
+    if sessao is not None:
+        return None
+    if proximo.estado not in ("pendente", "adiado", "em_andamento"):
+        return None
+    topico = proximo.topico
+    if topico is None:
+        return None
+
+    gatilhos: list[str] = []
+    amostra = len(_tentativas_independentes_topico(db, proximo.topico_id))
+    if amostra <= _AMOSTRA_MINIMA_EVIDENCIA_FRACA:
+        gatilhos.append(
+            f"amostra mínima: {amostra} tentativa(s) independente(s) "
+            f"(até {_AMOSTRA_MINIMA_EVIDENCIA_FRACA} não sustenta domínio)"
+        )
+
+    peso = topico.disciplina.peso if topico.disciplina else 0.0
+    maiores_nao_medidos = [
+        b
+        for b in plano.sequencia
+        if b.estado == proximo.estado
+        and b.ordem < proximo.ordem
+        and b.topico is not None
+        and b.topico.disciplina is not None
+        and b.topico.disciplina.peso > peso
+        and b.topico.dominio is None  # não medido = nunca valorado
+    ]
+    if maiores_nao_medidos:
+        # menor `ordem` primeiro: o que foi ultrapassado mais cedo
+        ultrapassado = min(maiores_nao_medidos, key=lambda b: b.ordem)
+        gatilhos.append(
+            f"ultrapassou '{_rotulo(ultrapassado)}' (maior peso, sem "
+            "medição — qualquer medição vence não medido)"
+        )
+
+    if not gatilhos:
+        return None
+    return (
+        f"Evidência fraca no recomendado: {_rotulo(proximo)} — "
+        + "; ".join(gatilhos)
+        + ". A ordem segue a lacuna medida (a mais forte disputa primeiro), "
+        "mas esta amostra ainda não sustenta domínio: pratique mais antes "
+        "de concluir."
+    )
+
+
 def _pre_requisito_consolidado(db: Session, topico: Topic) -> bool:
     """O pré-requisito atingiu o critério (ADR-015, mantém o ADR-010).
 
@@ -1221,6 +1291,10 @@ def concluir_ciclo(db: Session) -> PreparationPlan:
 
 # Limiares de evidência (configuráveis, mas em código — não em prompt)
 _MIN_TENTATIVAS_INDEPENDENTES = 3      # mínimo para considerar domínio por acertos
+# Amostra mínima para o aviso de "evidência fraca" no ranking (Etapa 1 da
+# ADR-015, correção da lacuna #1/B2b da auditoria): abaixo disso a lacuna
+# medida é ruído — o aviso é de transparência, a ordem não muda (B2c).
+_AMOSTRA_MINIMA_EVIDENCIA_FRACA = _MIN_TENTATIVAS_INDEPENDENTES
 _MIN_TENTATIVAS_RETENCAO = 2           # mínimo de pares (antes/depois) para retenção
 _MIN_TENTATIVAS_TRANSFERENCIA = 2      # mínimo de questões diferentes para transferência
 _INTERVALO_MINIMO_RETENCAO_DIAS = 3    # intervalo mínimo entre tentativas para contar como retenção
@@ -1741,6 +1815,13 @@ def estado_ciclo(db: Session) -> dict:
             f"{rotulos}{resto} — estudar é permitido, mas não consolida nem "
             "ultrapassa a fila até o pré-requisito atingir o critério."
         )
+
+    # Etapa 1 da ADR-015 (C3): evidência fraca no recomendado — o aviso
+    # explica por que a ordem é frágil SEM mudá-la (B2c preservado).
+    if proximo is not None:
+        aviso_fraco = aviso_evidencia_fraca(db, plano, proximo, sessao)
+        if aviso_fraco:
+            avisos.append(aviso_fraco)
 
     # Revisões vencidas para o passo 4 da sessão (prompt 02, lote 5):
     # total real + teto de exibição — a lista completa continua no
