@@ -23,7 +23,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.orm import Mapped, deferred, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from athenai.core.database import Base
 
@@ -399,17 +399,11 @@ class PreparationPlan(Base):
     # legados — o backfill da migration 0029 liga todos à jornada IBGE.
     # SET NULL: apagar a jornada não apaga o plano (a evidência é do
     # conteúdo, não da jornada).
-    # `deferred=True`: a migration 0029 ainda NÃO foi aplicada ao banco real
-    # (que segue na 0028). Sem isto, QUALQUER `select(PreparationPlan)` do
-    # dashboard (`athenai resumo`) tenta ler journey_id e quebra a tela
-    # inicial. A coluna continua no modelo e passa a ser carregada sob
-    # demanda quando o banco tiver a 0029; nenhum fluxo atual a lê.
     journey_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("learning_journey.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
-        deferred=True,
     )
     versao_parametros: Mapped[str] = mapped_column(String(20), default="v1")  # ParametrosPlanejamento.VERSAO
     estado: Mapped[str] = mapped_column(String(20), default="rascunho")  # EstadoPlano
