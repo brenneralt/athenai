@@ -2536,7 +2536,10 @@ class TestPreRequisitoBloqueiaDependente:
         avisos = [a for a in estado["avisos"] if "Pré-requisito" in a]
         assert avisos, estado["avisos"]
         assert "Regra de três" in avisos[0]
-        assert "não consolida nem ultrapassa a fila" in avisos[0]
+        # Fase 2 (sob demanda): sem dificuldade observada no dependente,
+        # o pré-requisito NÃO bloqueia a recomendação — só a consolidação
+        # aguarda o critério completo.
+        assert "não bloqueia a recomendação" in avisos[0]
 
         # com o pré-requisito consolidado, o aviso some (medição ao vivo)
         _medir(db, topico_pre, [(0, True), (1, True), (0, True)])
@@ -2634,3 +2637,146 @@ class TestAmostraMinimaXPeso:
         assert avisos, ciclo.estado_ciclo(db)["avisos"]
         assert "amostra mínima" not in avisos[0]
         assert "ultrapassou" in avisos[0]
+
+
+# ---------- Fase 2: pré-requisitos sob demanda + jornada no ciclo ----------
+
+
+class TestPreRequisitoSobDemanda:
+    """Fase 2 do plano (ADR-015): o pré-requisito só bloqueia a
+    recomendação quando há dificuldade OBSERVADA no dependente; o
+    desbloqueio mínimo (1 evidência) devolve o alvo à fila para
+    reteste, sem exigir a consolidação do pré-requisito.
+    """
+
+    @staticmethod
+    def _aresta(db, dependente: Topic, pre_requisito: Topic) -> None:
+        db.add(TopicPreRequisito(
+            topico_id=dependente.id,
+            pre_requisito_id=pre_requisito.id,
+            origem="edital",
+            estado="confirmado",
+        ))
+        db.commit()
+
+    def _preparar(self, db):
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        blocos = list(plano.sequencia)
+        dependente = blocos[4]
+        assert dependente.topico_texto == "Regra de três"
+        topico_dep = db.get(Topic, dependente.topico_id)
+        topico_pre = db.get(Topic, blocos[1].topico_id)
+        assert topico_pre.texto == "Porcentagem"
+        self._aresta(db, topico_dep, topico_pre)
+        return pos, plano, blocos, topico_dep, topico_pre
+
+    def test_sem_dificuldade_pre_nao_bloqueia_recomendacao(self, db):
+        _pos, plano, blocos, topico_dep, _pre = self._preparar(db)
+        # dependente praticado só com acertos: nenhuma dificuldade observada
+        _medir(db, topico_dep, [(0, True), (1, True), (2, True)])
+        _refazer_evidencia(db, plano)
+
+        assert ciclo.bloqueio_observado(db, topico_dep.id) is False
+        assert ciclo.pre_requisitos_bloqueantes(db, topico_dep.id) == []
+        # a consolidação continua retida (critério completo não atingido)…
+        assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == ["Porcentagem"]
+        # …mas a recomendação não é bloqueada: o dependente pode ser o próximo
+        assert ciclo.proximo_bloco(db, plano).id == blocos[4].id
+
+    def test_erro_observado_bloqueia_e_desbloqueio_minimo_retoma(self, db):
+        _pos, plano, blocos, topico_dep, topico_pre = self._preparar(db)
+        _medir(db, topico_dep, [(0, True), (1, False), (2, False)])
+        _refazer_evidencia(db, plano)
+
+        assert ciclo.bloqueio_observado(db, topico_dep.id) is True
+        assert ciclo.pre_requisitos_bloqueantes(db, topico_dep.id) == ["Porcentagem"]
+        assert ciclo.proximo_bloco(db, plano).id != blocos[4].id
+
+        # desbloqueio MÍNIMO: 1 tentativa independente no pré-requisito
+        _medir(db, topico_pre, [(0, True)])
+        _refazer_evidencia(db, plano)
+        assert ciclo.pre_requisitos_bloqueantes(db, topico_dep.id) == []
+        # ainda NÃO consolidado (critério completo exige base + 2ª evidência)…
+        assert ciclo.pre_requisitos_pendentes(db, topico_dep.id) == ["Porcentagem"]
+        # …mas o alvo volta a disputar a fila (reteste) e vence pela lacuna
+        assert ciclo.proximo_bloco(db, plano).id == blocos[4].id
+
+    def test_dificuldade_registrada_tambem_dispara_bloqueio(self, db):
+        _pos, plano, blocos, topico_dep, _pre = self._preparar(db)
+        ciclo.iniciar_bloco(db, blocos[4].id)
+        db.commit()
+        ciclo.registrar_dificuldade(
+            db, blocos[4].id, motivo="travei na conversão de unidades"
+        )
+        db.commit()
+
+        assert ciclo.bloqueio_observado(db, topico_dep.id) is True
+        assert ciclo.pre_requisitos_bloqueantes(db, topico_dep.id) == ["Porcentagem"]
+
+    def test_encerrar_com_bloqueio_avisa_no_motivo(self, db):
+        _pos, plano, blocos, topico_dep, _pre = self._preparar(db)
+        # 3 independentes (conclui pela progressão por evidência) com 1
+        # erro observado no dependente -> bloqueio sob demanda aparece
+        _medir(db, topico_dep, [(0, True), (1, True), (2, False)])
+        ciclo.iniciar_bloco(db, blocos[4].id)
+        db.commit()
+        bloco = ciclo.encerrar_bloco(
+            db, blocos[4].id, resultado="concluido", agora=_em_2min()
+        )
+        db.commit()
+        assert "Bloqueio observado" in (bloco.justificativa or "")
+        assert "Porcentagem" in (bloco.justificativa or "")
+
+
+class TestCicloComJornada:
+    """Fase 2 / ADR-015 Etapa 2: `criar_ciclo` vincula o plano à jornada
+    do cargo na mesma transação; `plano_ativo` aceita filtro por jornada.
+    """
+
+    def test_criar_ciclo_cria_e_vincula_jornada_do_cargo(self, db):
+        from athenai.profile.models import LearningJourney
+
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        db.commit()
+
+        assert plano.journey_id is not None
+        jornada = db.get(LearningJourney, plano.journey_id)
+        assert jornada is not None
+        assert jornada.tipo == "concurso"
+        assert jornada.position_id == pos.id
+        assert jornada.prazo == PROVA
+        assert jornada.estado == "ativa"
+        # filtro por jornada encontra o mesmo plano
+        assert ciclo.plano_ativo(db, journey_id=jornada.id).id == plano.id
+
+    def test_criar_ciclo_retomando_plano_vincula_jornada_sem_duplicar(self, db):
+        from athenai.profile.models import LearningJourney
+
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        existente = PreparationPlan(
+            position_id=pos.id,
+            data_inicio=date.today(),
+            data_prova=date.today() + timedelta(days=60),
+            horas_liquidas_total=120,
+            horas_estudo_novo=80,
+            horas_revisao=20,
+            horas_simulados=15,
+            horas_folga=5,
+            estado="ativo",
+            dias_restantes=60,
+        )
+        db.add(existente)
+        db.commit()
+
+        plano = ciclo.criar_ciclo(db, pos.id)
+        db.commit()
+        assert plano.id == existente.id
+        assert plano.journey_id is not None
+        assert _contar(db, LearningJourney) == 1
+
+    def test_criar_ciclo_com_jornada_inexistente_recusa(self, db):
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        with pytest.raises(ciclo.ErroCiclo):
+            ciclo.criar_ciclo(db, pos.id, journey_id=99999)

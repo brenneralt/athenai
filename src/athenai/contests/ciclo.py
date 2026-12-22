@@ -68,6 +68,14 @@ DURACAO_PADRAO_MIN = 45
 _MIN_TENTATIVAS_CONCLUSAO = 3
 _DIAS_ACERTO_RECENTE = 30
 
+# Fase 2 (pré-requisitos sob demanda) — critério MÍNIMO de desbloqueio de
+# um pré-requisito, distinto do critério de consolidação (base de 3
+# independentes + 2ª evidência): basta 1 tentativa independente avaliada
+# no tópico pré-requisito OU 1 intervenção registrada sobre ele. É o
+# piso para o conteúdo dependente voltar a disputar a fila (reteste) —
+# não declara domínio de nada.
+_MIN_EVIDENCIA_DESBLOQUEIO = 1
+
 # Prioridade de recomendação: onde o estudante parou vem primeiro; o que foi
 # adiado entra depois de tudo que está pendente; pulado/concluído nunca.
 _PRIORIDADE_BLOCO: dict[str, int] = {
@@ -126,13 +134,23 @@ def _data_hora_legivel(momento: datetime | None) -> str:
 # ---------- Consultas ----------
 
 
-def plano_ativo(db: Session) -> PreparationPlan | None:
-    """Plano que é o ciclo em uso (estado 'ativo', mais recente)."""
+def plano_ativo(
+    db: Session, journey_id: int | None = None
+) -> PreparationPlan | None:
+    """Plano que é o ciclo em uso (estado 'ativo', mais recente).
+
+    Fase 2 (ADR-015 Etapa 2): `journey_id` opcional restringe à jornada
+    informada. Sem o argumento, o comportamento legado (plano ativo
+    global único) está preservado para os chamadores atuais — a seleção
+    entre jornadas simultâneas é a Etapa 3 da ADR-015.
+    """
     stmt = (
         select(PreparationPlan)
         .where(PreparationPlan.estado == "ativo")
         .order_by(PreparationPlan.atualizado_em.desc())
     )
+    if journey_id is not None:
+        stmt = stmt.where(PreparationPlan.journey_id == journey_id)
     return db.execute(stmt).scalars().first()
 
 
@@ -160,11 +178,16 @@ def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
        Etapa 3: maior lacuna medida primeiro; sem medição, por último) e
        então a posição original (`ordem`).
 
-    Etapa 1 da ADR-015 (correção da B2b/B2): conteúdo dependente de
-    pré-requisito não consolidado NÃO ultrapassa a fila — candidatos com
-    aresta pendente ficam atrás de todos os demais do grupo 3 (estudar
-    continua livre: sessão aberta e interrompido mais antigo não são
-    afetados; o bloqueado só é recomendado quando não há outro candidato).
+    Etapa 1 da ADR-015 (correção da B2b/B2) + Fase 2 (sob demanda):
+    conteúdo dependente só fica atrás de todos os demais do grupo 3
+    quando há BLOQUEIO OBSERVADO (erro independente ou dificuldade no
+    dependente) e o pré-requisito ainda não atingiu a evidência mínima
+    de desbloqueio (`pre_requisitos_bloqueantes`). Sem dificuldade
+    observada, o pré-requisito não bloqueia a recomendação; desbloqueado,
+    o dependente volta a disputar pela prioridade (reteste do alvo).
+    Estudar continua livre: sessão aberta e interrompido mais antigo
+    não são afetados; o bloqueado só é recomendado quando não há outro
+    candidato.
 
     A evidência NUNCA desempata dentro dos grupos 1–2 (auditoria QA do
     prompt 01: com os dois no mesmo grupo, um interrompido de maior
@@ -193,13 +216,17 @@ def proximo_bloco(db: Session, plano: PreparationPlan) -> StudyBlock | None:
     if interrompidos:
         return min(interrompidos, key=lambda b: b.ordem)
 
-    # Pré-requisito pendente (ADR-015): resolvido UMA vez por candidato —
-    # a chave do sort só consulta o conjunto (não refaz as queries).
+    # Pré-requisito BLOQUEANTE (Fase 2, sob demanda): só prende a
+    # recomendação quem já observou dificuldade no dependente e cujo
+    # pré-requisito ainda não atingiu a evidência mínima. Sem bloqueio
+    # observado, o dependente disputa normalmente — o pré-requisito não
+    # é investigado antes da necessidade aparecer. Resolvido UMA vez
+    # por candidato: a chave do sort só consulta o conjunto.
     bloqueados = {
         b.topico_id
         for b in candidatos
         if b.topico_id is not None
-        and pre_requisitos_pendentes(db, b.topico_id)
+        and pre_requisitos_bloqueantes(db, b.topico_id)
     }
 
     def chave(bloco: StudyBlock) -> tuple[int, int, float, int]:
@@ -305,17 +332,72 @@ def _gerar_sequencia(
     return sequencia
 
 
+def _vincular_jornada(
+    db: Session,
+    plano: PreparationPlan,
+    pos: Position,
+    data_prova: date,
+    journey_id: int | None,
+) -> None:
+    """Liga o plano à sua jornada de concurso (ADR-015 Etapa 2, Fase 2).
+
+    Mesma transação do plano (o chamador comita): usa a jornada
+    informada, reutiliza a jornada já ancorada neste cargo ou cria a
+    jornada de concurso do cargo. Sem a tabela `learning_journey`
+    (banco anterior à migration 0029 em testes com `create_all`
+    parcial), não faz nada — o plano segue sem jornada, como antes.
+    """
+    from sqlalchemy import text
+
+    presente = db.execute(
+        text(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='learning_journey'"
+        )
+    ).first()
+    if presente is None:
+        return
+    from athenai.profile.jornadas import criar_jornada_concurso, jornada_de_position
+    from athenai.profile.models import LearningJourney
+
+    if journey_id is not None:
+        jornada = db.get(LearningJourney, journey_id)
+        if jornada is None:
+            raise ErroCiclo(f"jornada não encontrada (id {journey_id})")
+        if jornada.position_id is not None and jornada.position_id != pos.id:
+            raise ErroCiclo(
+                "a jornada informada está ancorada em outro cargo — "
+                "informe uma jornada deste cargo ou nenhuma"
+            )
+    elif plano.journey_id is not None:
+        return  # já vinculada (plano retomado)
+    else:
+        jornada = jornada_de_position(db, pos.id) or criar_jornada_concurso(
+            db,
+            nome=(pos.nome or "Concurso")[:200],
+            prazo=data_prova,
+            position_id=pos.id,
+        )
+    plano.journey_id = jornada.id
+    db.flush()
+
+
 def criar_ciclo(
     db: Session,
     position_id: int,
     *,
     duracao_padrao_min: int = DURACAO_PADRAO_MIN,
     hoje: date | None = None,
+    journey_id: int | None = None,
 ) -> PreparationPlan:
     """Cria (ou retoma) o ciclo contínuo para um cargo.
 
     Reaproveita o planejamento reverso existente para as horas/dias — este
     módulo não recalcula nada que já esteja em `contests.planejamento`.
+
+    `journey_id` (Fase 2): jornada à qual o plano pertence; sem ele, o
+    ciclo cria (ou reutiliza) automaticamente a jornada de concurso do
+    cargo na mesma transação.
     """
     pos = db.get(Position, position_id)
     if pos is None:
@@ -369,6 +451,8 @@ def criar_ciclo(
         )
         db.add(plano)
         db.flush()
+
+    _vincular_jornada(db, plano, pos, data_prova, journey_id)
 
     # Números do planejamento reverso (reuso, não reimplementação)
     semanal = gerar_plano_semanal(db, pos, hoje=hoje)
@@ -644,9 +728,11 @@ def pre_requisitos_pendentes(db: Session, topico_id: int | None) -> list[str]:
     `TopicPreRequisito`): devolve os rótulos dos pré-requisitos pendentes
     (`[]` = nada pendente, tópico sem aresta ou sem bloco). Estudar o
     conteúdo dependente continua livre; o que fica retido é a
-    consolidação (`encerrar_bloco`) e a ultrapassagem na fila
-    (`proximo_bloco`). Aresta vale pelo que está declarado (mesma leitura
-    de `questions/grafo.py` — sem filtro de `estado`).
+    **consolidação** (`encerrar_bloco`). A fila (`proximo_bloco`) usa,
+    desde a Fase 2, o subconjunto `pre_requisitos_bloqueantes` — só
+    prende a recomendação quem já observou dificuldade no dependente.
+    Aresta vale pelo que está declarado (mesma leitura de
+    `questions/grafo.py` — sem filtro de `estado`).
     """
     if topico_id is None:
         return []
@@ -661,6 +747,86 @@ def pre_requisitos_pendentes(db: Session, topico_id: int | None) -> list[str]:
         if pre is not None and not _pre_requisito_consolidado(db, pre):
             pendentes.append(pre.texto)
     return pendentes
+
+
+def bloqueio_observado(db: Session, topico_id: int | None) -> bool:
+    """Há dificuldade OBSERVADA no conteúdo-alvo (Fase 2, gatilho sob demanda)?
+
+    Derivado dos dados, sem tabela nova: erro em tentativa independente
+    no tópico OU dificuldade registrada no tópico. Sem isso, o
+    pré-requisito não é investigado — o sistema não exige domínio
+    anterior de quem ainda nem tentou o conteúdo-alvo.
+    """
+    if topico_id is None:
+        return False
+    if any(not t.acerto for t in _tentativas_independentes_topico(db, topico_id)):
+        return True
+    return (
+        db.execute(
+            select(StudyDifficulty.id).where(
+                StudyDifficulty.topico_id == topico_id
+            )
+        ).first()
+        is not None
+    )
+
+
+def _pre_requisito_desbloqueado(db: Session, topico: Topic) -> bool:
+    """Critério MÍNIMO de desbloqueio (Fase 2): evidência inicial no pré-requisito.
+
+    `_MIN_EVIDENCIA_DESBLOQUEIO` tentativas independentes avaliadas OU
+    uma intervenção registrada sobre o assunto do pré-requisito. Não é
+    consolidação (essa segue o critério completo de
+    `_pre_requisito_consolidado`) — é apenas o piso para o dependente
+    voltar a disputar a fila e ser retestado.
+    """
+    if len(_tentativas_independentes_topico(db, topico.id)) >= _MIN_EVIDENCIA_DESBLOQUEIO:
+        return True
+    try:
+        from athenai.questions.integracao_memoria import tem_tabelas_memoria
+
+        if not tem_tabelas_memoria(db):
+            return False
+        from athenai.questions.competencias import LearningIntervention
+
+        stmt = (
+            select(LearningIntervention.id)
+            .join(Question, LearningIntervention.target_question_id == Question.id)
+            .where(Question.assunto == topico.texto)
+        )
+        if topico.disciplina is not None:
+            stmt = stmt.where(Question.disciplina == topico.disciplina.nome)
+        return db.execute(stmt.limit(1)).first() is not None
+    except Exception:
+        logger.warning(
+            "verificação de intervenção no pré-requisito %s falhou",
+            topico.id,
+            exc_info=True,
+        )
+        return False
+
+
+def pre_requisitos_bloqueantes(db: Session, topico_id: int | None) -> list[str]:
+    """Pré-requisitos que EFETIVAMENTE bloqueiam a recomendação (Fase 2).
+
+    Sob demanda: só bloqueia quem (a) teve dificuldade observada no
+    dependente (`bloqueio_observado`) e (b) ainda não atingiu nem o
+    critério mínimo de desbloqueio. Desbloqueado o pré-requisito, o
+    dependente volta a disputar a fila pela prioridade por evidência —
+    o reteste do alvo acontece naturalmente, sem exigir consolidação
+    do pré-requisito antes de retomar o conteúdo-alvo.
+    """
+    if topico_id is None or not bloqueio_observado(db, topico_id):
+        return []
+    arestas = db.execute(
+        select(TopicPreRequisito).where(TopicPreRequisito.topico_id == topico_id)
+    ).scalars()
+    bloqueantes: list[str] = []
+    for aresta in arestas:
+        pre = db.get(Topic, aresta.pre_requisito_id)
+        if pre is not None and not _pre_requisito_desbloqueado(db, pre):
+            bloqueantes.append(pre.texto)
+    return bloqueantes
 
 
 def encerrar_bloco(
@@ -774,6 +940,22 @@ def encerrar_bloco(
         # retida até a base + segunda evidência do pré-requisito.
         if not pre_requisitos_pendentes(db, bloco.topico_id):
             _avancar_estado_topico(db, bloco)
+        # Fase 2 (sob demanda): com dificuldade observada neste tópico e
+        # pré-requisito ainda sem evidência mínima, o encerramento avisa
+        # o bloqueio e orienta estudar só o pré-requisito — depois o
+        # dependente volta à fila para reteste (sem exigir consolidação).
+        bloqueantes = pre_requisitos_bloqueantes(db, bloco.topico_id)
+        if bloqueantes:
+            aviso_bloqueio = (
+                f"Bloqueio observado: pré-requisito(s) "
+                f"{', '.join(bloqueantes)} ainda sem evidência mínima — "
+                "estude-os e retome este conteúdo."
+            )
+            bloco.justificativa = (
+                f"{bloco.justificativa} — {aviso_bloqueio}"
+                if bloco.justificativa
+                else aviso_bloqueio
+            )
         # Dificuldade registrada aqui vira recomendação de retomada/reforço
         # no fim da sequência (cenário 8), sem travar o ciclo no assunto.
         _recomendar_reforco(db, plano, bloco)
@@ -1840,25 +2022,46 @@ def estado_ciclo(db: Session) -> dict:
             "Todos os blocos foram resolvidos — encerre o ciclo quando quiser."
         )
 
-    # Aviso honesto (Etapa 1 da ADR-015): conteúdo dependente com
-    # pré-requisito pendente fica no fim da fila — o estudante vê o
-    # porquê em vez de só a ordem mudada.
-    dependentes = [
+    # Avisos honestos (Etapa 1 da ADR-015 + Fase 2 sob demanda): dois
+    # níveis distintos, sem misturar os critérios —
+    # 1. BLOQUEANTE: dificuldade observada no dependente + pré-requisito
+    #    sem evidência mínima: a recomendação fica retida (fim da fila)
+    #    e o aviso orienta estudar o pré-requisito e retomar o alvo;
+    # 2. apenas NÃO CONSOLIDADO: sem dificuldade observada, estudar é
+    #    livre e o pré-requisito não bloqueia a recomendação — só a
+    #    promoção do estado pedagógico aguarda o critério completo.
+    bloqueados = [
         b
         for b in plano.sequencia
         if b.estado in _PRIORIDADE_BLOCO
         and b.topico_id is not None
+        and pre_requisitos_bloqueantes(db, b.topico_id)
+    ]
+    pendentes = [
+        b
+        for b in plano.sequencia
+        if b.estado in _PRIORIDADE_BLOCO
+        and b.topico_id is not None
+        and b not in bloqueados
         and pre_requisitos_pendentes(db, b.topico_id)
     ]
-    if dependentes:
-        rotulos = ", ".join(_rotulo(b) for b in dependentes[:3])
-        resto = (
-            f" e mais {len(dependentes) - 3}" if len(dependentes) > 3 else ""
-        )
+    if bloqueados:
+        rotulos = ", ".join(_rotulo(b) for b in bloqueados[:3])
+        resto = f" e mais {len(bloqueados) - 3}" if len(bloqueados) > 3 else ""
         avisos.append(
-            f"Pré-requisito não consolidado em {len(dependentes)} bloco(s): "
-            f"{rotulos}{resto} — estudar é permitido, mas não consolida nem "
-            "ultrapassa a fila até o pré-requisito atingir o critério."
+            f"Pré-requisito bloqueando {len(bloqueados)} bloco(s) com "
+            f"dificuldade observada: {rotulos}{resto} — não consolida nem "
+            "é recomendado antes do pré-requisito; estude o pré-requisito "
+            "(evidência mínima) e retome o conteúdo-alvo."
+        )
+    if pendentes:
+        rotulos = ", ".join(_rotulo(b) for b in pendentes[:3])
+        resto = f" e mais {len(pendentes) - 3}" if len(pendentes) > 3 else ""
+        avisos.append(
+            f"Pré-requisito não consolidado em {len(pendentes)} bloco(s): "
+            f"{rotulos}{resto} — estudar é livre e, sem dificuldade "
+            "observada, não bloqueia a recomendação; só a consolidação "
+            "aguarda o critério completo do pré-requisito."
         )
 
     # Etapa 1 da ADR-015 (C3): evidência fraca no recomendado — o aviso
