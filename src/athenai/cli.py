@@ -2009,6 +2009,10 @@ def main(argv: list[str] | None = None) -> int:
     imp_k.add_argument("caminho", type=Path, help="caminho do arquivo ou diretório")
     imp_k.add_argument("--oportunidade", type=int, default=None, help="ID da oportunidade")
     imp_k.add_argument("--edital", type=int, default=None, help="ID do edital")
+    imp_k.add_argument("--disciplina", default=None,
+                       help="etiqueta de disciplina dos documentos (ADR-014 Decisão 1)")
+    imp_k.add_argument("--assunto", default=None,
+                       help="etiqueta de assunto dos documentos (ADR-014 Decisão 1)")
     imp_k.add_argument("--recursivo", action="store_true", default=True, help="buscar recursivamente")
 
     lst_k = sub_conhec.add_parser("listar", help="listar documentos importados")
