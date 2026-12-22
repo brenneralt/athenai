@@ -11,12 +11,13 @@ O head da cadeia foi auditado antes de criar a migration: 0026.
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import text
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -50,7 +51,7 @@ def _semear_legado(rodar, db_path: Path) -> None:
     """
     rodar("upgrade", "0026_questao_anulada")
 
-    from athenai.core.database import Base, make_engine, make_session_factory
+    from athenai.core.database import make_engine, make_session_factory
     from athenai.contests.models import (
         Discipline,
         NoticeVersion,
@@ -58,14 +59,15 @@ def _semear_legado(rodar, db_path: Path) -> None:
         Topic,
     )
     from athenai.questions.models import (
-        PreparationPlan,
         Question,
         StudyBlock,
         StudySession,
     )
 
     engine = make_engine(db_path)
-    Base.metadata.create_all(engine)  # só tabelas que já existem no 0026
+    # sem create_all: o schema legado vem das próprias migrations até 0026
+    # (create_all hoje incluiria learning_journey, da 0029, e anteciparia
+    # a tabela antes do upgrade).
     fabrica = make_session_factory(engine)
     try:
         with fabrica() as db:
@@ -89,23 +91,27 @@ def _semear_legado(rodar, db_path: Path) -> None:
             )
             db.add(pos)
             db.flush()
-            plano = PreparationPlan(
-                position_id=pos.id,
-                estado="ativo",
-                data_inicio=date(2026, 1, 1),
-                data_prova=date(2026, 3, 1),
-                dias_restantes=60,
-                horas_liquidas_total=120.0,
-                horas_estudo_novo=100.0,
-                horas_revisao=15.0,
-                horas_simulados=5.0,
-                horas_folga=0.0,
-                deficit_horas=False,
+            # plano em SQL cru: em 0026 `preparation_plan` ainda não tem
+            # `journey_id` (coluna nova da 0029) e o ORM o incluiria no INSERT.
+            db.execute(
+                text(
+                    "INSERT INTO preparation_plan "
+                    "(position_id, estado, data_inicio, data_prova, "
+                    " dias_restantes, horas_liquidas_total, horas_estudo_novo, "
+                    " horas_revisao, horas_simulados, horas_folga, "
+                    " deficit_horas, versao_parametros, "
+                    " criado_em, atualizado_em) "
+                    "VALUES (:p, 'ativo', '2026-01-01', '2026-03-01', "
+                    " 60, 120.0, 100.0, 15.0, 5.0, 0.0, 0, 'v1', "
+                    " '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+                ),
+                {"p": pos.id},
             )
-            db.add(plano)
-            db.flush()
+            plano_id = db.execute(
+                text("SELECT last_insert_rowid()")
+            ).scalar_one()
             bloco = StudyBlock(
-                plano_id=plano.id,
+                plano_id=plano_id,
                 ordem=1,
                 tipo="estudo",
                 disciplina_nome="Língua Portuguesa",

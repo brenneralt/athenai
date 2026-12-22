@@ -315,6 +315,42 @@ def test_historico_da_conversa_entra_no_prompt(sessao, monkeypatch):
     assert "Professor: olá! como posso ajudar?" in sistema
 
 
+def test_resumo_historico_rotulado_entra_no_prompt(sessao, monkeypatch):
+    _sem_documentos(monkeypatch)
+    provedor = ProvedorOk()
+    with sessao() as db:
+        from athenai.questions.models import Attempt, Question
+
+        q = Question(
+            banca="FGV", ano=2023, orgao="TCU", cargo="Analista",
+            disciplina="Matemática", assunto="Derivadas", enunciado="E",
+            gabarito="A", origem="importado",
+        )
+        db.add(q)
+        db.flush()
+        db.add(
+            Attempt(
+                question_id=q.id, resposta="A", acerto=True,
+                nivel_assistencia="independente", tipo_sessao="estudo",
+            )
+        )
+        db.commit()
+        chat.conversar(
+            db, "me ajuda com derivadas", disciplina="Matemática",
+            assunto="Derivadas",
+            historico=[{"papel": "aluno", "texto": "oi"}],
+            gateway_factory=lambda: _gateway({"ok": provedor}),
+        )
+    sistema = provedor.sistemas[0]
+    assert "HISTÓRICO DE APRENDIZAGEM" in sistema
+    assert "FATOS REGISTRADOS" in sistema
+    assert "EVIDÊNCIA INSUFICIENTE" in sistema
+    assert "CONVERSA ANTERIOR" in sistema
+    assert sistema.index("HISTÓRICO DE APRENDIZAGEM") < sistema.index(
+        "CONVERSA ANTERIOR"
+    )
+
+
 def test_consumo_e_gravado_em_llm_usage(sessao, monkeypatch):
     _sem_documentos(monkeypatch)
     from athenai.llm.registro import gravar_llm_usage

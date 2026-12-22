@@ -103,8 +103,8 @@ def test_deletar_questao_com_tentativas_sem_forcar_retorna_erro(db):
         assert sessao.get(Question, questao.id) is not None
 
 
-def test_deletar_questao_com_tentativas_com_forcar(db):
-    """Questão com tentativas é deletada com --forcar (cascata)."""
+def test_deletar_questao_com_tentativas_com_forcar_e_recusado(db):
+    """Questão com tentativas NÃO é deletada nem com --forcar (preserva histórico)."""
     _, Sessao, questao = db
     with Sessao() as sessao:
         registrar_tentativa(
@@ -122,15 +122,15 @@ def test_deletar_questao_com_tentativas_com_forcar(db):
         Args(questao_id=questao.id, forcar=True), escrever=escrever, Sessao=Sessao
     )
 
-    assert rc == 0
-    assert "removida com sucesso" in "\n".join(saidas)
+    assert rc == 2
+    assert "não pode ser removida" in "\n".join(saidas)
 
-    # Questão e tentativas devem ter sido removidas
+    # Questão, tentativa e erro permanecem — nada foi apagado em cascata
     with Sessao() as sessao:
-        assert sessao.get(Question, questao.id) is None
+        assert sessao.get(Question, questao.id) is not None
         from athenai.questions.models import Attempt
         tentativas = sessao.query(Attempt).filter(Attempt.question_id == questao.id).all()
-        assert len(tentativas) == 0
+        assert len(tentativas) == 1
 
 
 def test_deletar_questao_inexistente_retorna_erro(db):

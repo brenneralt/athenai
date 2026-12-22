@@ -239,6 +239,14 @@ Máquina alvo: i5-1235U, 8 GB RAM, SSD ~256 GB. Em 23/11/2026: 1,6 GiB livres, z
   recálculo no encerramento persiste domínio/retenção/transferência.
   Pendente apenas o limiar de `consolidado`, não definido nos cenários.
 
+## Estado consolidado da arquitetura de aprendizagem (21/12/2026)
+
+- **Arquitetura conceitual congelada.** Novas abstrações só com evidência de falha real no uso — ver seção de estabilização no `PROJECT_STATUS.md`. A direção registrada (“otimizar aprendizagem em função do objetivo e do prazo, não maximizar conteúdo dominado”; pré-requisitos recuperados sob demanda) é evolução pedagógica dentro da arquitetura atual, não nova arquitetura.
+- **Modelo-alvo:** a migration `0030_competencias` (não rastreada, **não aplicada ao banco real**) representa a fundação de aprendizagem — conceitos, competências, classificações bitemporais, versões de gabarito e snapshots com entradas/exclusões. Está **sujeita a validação e integração controlada**; nada a partir dela é fonte de verdade do Professor/ciclo/planejador hoje. `PreparationPlan.journey_id` é `deferred` até a migration 0029 ser aplicada.
+- **Mecanismos de transição (legados, não verdade pedagógica):** as fórmulas de `contests/ciclo.py` (`_PESO_INDEPENDENTES/_PESO_RETENCAO/_PESO_TRANSFERENCIA`, `calcular_dominio_topico`) e `contests/planejamento.py` (`_buscar_dominio_por_disciplina`) permanecem enquanto a fundação não for integrada. Nenhuma estimativa antiga deve ser lida como domínio comprovado.
+- **`questions/grafo.py`** (`construir_grafo`) é **projeção de leitura** sobre o banco (nós/arestas derivados de `Attempt`/`ErrorAnalysis`/`TopicPreRequisito`, exportáveis ao Obsidian) — **não** uma segunda fonte de verdade; a evidência continua nas tabelas de origem.
+- **ADR-009** está encerrado/substituído por essa fundação (ver o status no próprio ADR).
+
 ## 9. Experiência e interface
 
 As diretrizes de experiência e linguagem visual estão registradas no [ADR-005](decisions/ADR-005-diretrizes-de-experiencia-visual.md) e **foram implementadas em 30/11/2026** (ver seção 11 do ADR).

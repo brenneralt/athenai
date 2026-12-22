@@ -14,6 +14,8 @@ from typing import Callable, Literal, Optional
 from athenai.questions.models import (
     Question,
     Attempt,
+    ErrorAnalysis,
+    StudyDifficulty,
     NIVEL_ASSISTENCIA,
     NivelAssistencia,
     DiagnosticItem,
@@ -560,6 +562,258 @@ def propor_desafio_deliberado(
     )
 
 
+def montar_resumo_historico(
+    db: object | None,
+    disciplina: str | None = None,
+    assunto: str | None = None,
+    *,
+    max_chars: int = 2400,
+) -> str:
+    """Resumo SOMENTE-LEITURA do histórico existente, com rótulos epistêmicos.
+
+    Não usa a fundação nova (snapshots/assertivas) nem estimativas legadas
+    de domínio: trabalha sobre `Attempt`/`ErrorAnalysis`/cartões/
+    dificuldades já registrados, sempre em contagens e datas — nunca em
+    percentuais de "domínio". Seções:
+
+    - FATOS REGISTRADOS: contagens por assistência, última atividade,
+      sessões com tentativa, cartões vencidos no escopo.
+    - PADRÕES OBSERVADOS (HIPÓTESES): causas de erro recorrentes,
+      separando inferida de confirmada — linguagem de hipótese a verificar.
+    - EVIDÊNCIA INSUFICIENTE: declarado quando há <3 tentativas
+      independentes avaliadas no escopo.
+
+    Sem tentativas no escopo (ou sem banco), retorna "" — nunca número
+    inventado. Assistência registrada é condição da tentativa, não causa
+    do resultado: nenhuma alegação causal é gerada aqui.
+    """
+    if db is None:
+        return ""
+
+    from collections import Counter
+
+    from sqlalchemy import select
+
+    stmt = (
+        select(Attempt, Question)
+        .join(Question, Attempt.question_id == Question.id)
+        .order_by(Attempt.data, Attempt.id)
+    )
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+    if assunto:
+        stmt = stmt.where(Question.assunto == assunto)
+    linhas_banco = list(db.execute(stmt).all())  # type: ignore[attr-defined]
+    if not linhas_banco:
+        return ""
+
+    independentes = {"independente", "avaliacao"}
+    tentativas = [a for a, _q in linhas_banco]
+    indep = [a for a in tentativas if a.nivel_assistencia in independentes]
+    indep_avaliadas = [a for a in indep if a.acerto is not None]
+    sessoes = {a.study_session_id for a in tentativas if a.study_session_id}
+
+    escopo_parts = []
+    if disciplina:
+        escopo_parts.append(f"disciplina {disciplina}")
+    if assunto:
+        escopo_parts.append(f"assunto {assunto}")
+    escopo = " / ".join(escopo_parts) if escopo_parts else "histórico geral"
+
+    instrucao = (
+        "INSTRUÇÃO SOBRE ESTE HISTÓRICO: cite fatos com contagens; trate "
+        "padrões como hipóteses a testar com pergunta diagnóstica; se faltar "
+        "evidência, declare; nunca afirme domínio comprovado nem causalidade "
+        "(assistência é condição da tentativa, não causa do resultado)."
+    )
+
+    saida: list[str] = [
+        "HISTÓRICO DE APRENDIZAGEM DO ALUNO (evidências já registradas):",
+        "FATOS REGISTRADOS:",
+        (
+            f"- Escopo ({escopo}): {len(tentativas)} tentativa(s), "
+            f"{len(indep)} independente(s)/avaliação e "
+            f"{len(tentativas) - len(indep)} assistida(s); independentes "
+            f"avaliadas: {sum(1 for a in indep_avaliadas if a.acerto)} acerto(s), "
+            f"{sum(1 for a in indep_avaliadas if not a.acerto)} erro(s); "
+            f"vinculadas a {len(sessoes)} sessão(ões) de estudo."
+        ),
+    ]
+
+    ultima = tentativas[-1].data
+    if ultima is not None:
+        # O SQLite devolve datetime naive; comparar com `datetime.now(tz)` daria
+        # TypeError (antes silenciado, fazendo a linha desaparecer). Mesma
+        # normalização de `contests/ciclo._como_utc`.
+        if ultima.tzinfo is None:
+            ultima = ultima.replace(tzinfo=timezone.utc)
+        else:
+            ultima = ultima.astimezone(timezone.utc)
+        dias = max(0, (datetime.now(timezone.utc) - ultima).days)
+        saida.append(
+            f"- Última tentativa registrada há {dias} dia(s) "
+            f"({ultima.date()})."
+        )
+
+    if assunto is None:
+        por_assunto: Counter = Counter()
+        indep_por_assunto: Counter = Counter()
+        for a, q in linhas_banco:
+            por_assunto[q.assunto] += 1
+            if a.nivel_assistencia in independentes and a.acerto is not None:
+                indep_por_assunto[q.assunto] += 1
+        principais = sorted(por_assunto.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        if principais:
+            detalhe = "; ".join(
+                f"{nome}: {total} tentativa(s)"
+                for nome, total in principais
+            )
+            saida.append(f"- Assuntos mais registrados: {detalhe}.")
+
+    # Cartões de revisão vencidos (vencimento registrado ≠ retenção provada).
+    stmt_card = (
+        select(SpacedRepetitionCard)
+        .where(SpacedRepetitionCard.escopo_tipo == "assunto")
+        .where(SpacedRepetitionCard.proxima_revisao <= date.today())
+    )
+    if disciplina and assunto:
+        stmt_card = stmt_card.where(
+            SpacedRepetitionCard.escopo_chave == f"assunto:{disciplina}:{assunto}"
+        )
+    elif disciplina:
+        stmt_card = stmt_card.where(
+            SpacedRepetitionCard.escopo_chave.startswith(f"assunto:{disciplina}:")
+        )
+    vencidos = len(list(db.execute(stmt_card).scalars()))  # type: ignore[attr-defined]
+    if vencidos:
+        saida.append(
+            f"- Cartões de revisão vencidos no escopo: {vencidos} "
+            "(vencimento registrado; não é prova de retenção)."
+        )
+
+    # Padrões de erro: hipótese, separando inferida de confirmada.
+    stmt_erro = (
+        select(ErrorAnalysis.causa, ErrorAnalysis.origem_causa)
+        .join(Attempt, ErrorAnalysis.attempt_id == Attempt.id)
+        .join(Question, ErrorAnalysis.question_id == Question.id)
+    )
+    if disciplina:
+        stmt_erro = stmt_erro.where(Question.disciplina == disciplina)
+    if assunto:
+        stmt_erro = stmt_erro.where(Question.assunto == assunto)
+    contagens: dict[str, Counter] = {}
+    for causa, origem in db.execute(stmt_erro).all():  # type: ignore[attr-defined]
+        contagens.setdefault(causa, Counter())[origem] += 1
+    padroes = [
+        (causa, cont)
+        for causa, cont in contagens.items()
+        if sum(cont.values()) >= 2
+    ]
+    if padroes:
+        padroes.sort(key=lambda kv: (-sum(kv[1].values()), kv[0]))
+        saida.append("PADRÕES OBSERVADOS (HIPÓTESES A VERIFICAR, NÃO DIAGNÓSTICO):")
+        for causa, cont in padroes[:3]:
+            partes = ", ".join(
+                f"{cont[origem]} {origem}(s)"
+                for origem in ("inferida", "confirmada")
+                if cont.get(origem)
+            ) + (
+                f", {sum(cont.values()) - cont.get('inferida', 0) - cont.get('confirmada', 0)} sem origem"
+                if sum(cont.values()) - cont.get("inferida", 0) - cont.get("confirmada", 0)
+                else ""
+            )
+            saida.append(
+                f"- Erros com causa provável {causa}: {sum(cont.values())} "
+                f"({partes}) — hipótese a verificar, não diagnóstico."
+            )
+
+    # Dificuldades relatadas em sessão (texto do estudante/registro, não conclusão).
+    stmt_dif = select(StudyDifficulty.motivo).order_by(
+        StudyDifficulty.criado_em.desc(), StudyDifficulty.id.desc()
+    )
+    if disciplina:
+        stmt_dif = stmt_dif.where(StudyDifficulty.disciplina_nome == disciplina)
+    if assunto:
+        stmt_dif = stmt_dif.where(StudyDifficulty.topico_texto == assunto)
+    dificuldades = [
+        " ".join(str(m).split())[:160]
+        for (m,) in db.execute(stmt_dif.limit(3)).all()  # type: ignore[attr-defined]
+        if str(m).strip()
+    ]
+    if dificuldades:
+        saida.append("DIFICULDADES REGISTRADAS EM SESSÃO (relato, não diagnóstico):")
+        saida.extend(f"- {d}" for d in dificuldades)
+
+    if len(indep_avaliadas) < 3:
+        saida.append(
+            "EVIDÊNCIA INSUFICIENTE: menos de 3 tentativas independentes "
+            f"avaliadas no escopo ({len(indep_avaliadas)}) — não afirme domínio "
+            "nem dificuldade consolidada neste assunto."
+        )
+
+    # Truncamento com prioridade: NUNCA remover a declaração de evidência
+    # insuficiente nem a instrução (senão um "não há dados" poderia virar
+    # afirmação categórica de domínio só por corte de texto). Detalhes
+    # opcionais (padrões/dificuldades) saem primeiro, em blocos inteiros.
+    insuficiente = next(
+        (linha for linha in saida if linha.startswith("EVIDÊNCIA INSUFICIENTE:")),
+        None,
+    )
+    essenciais = [saida[0], saida[1]] + [
+        linha
+        for linha in saida[2:]
+        if linha.startswith("- Escopo") or linha.startswith("- Última tentativa")
+    ]
+    opcionais = [
+        linha
+        for linha in saida[2:]
+        if linha not in essenciais
+        and not linha.startswith("EVIDÊNCIA INSUFICIENTE:")
+        and linha != insuficiente
+    ]
+    blocos: list[list[str]] = []
+    atual: list[str] | None = None
+    for linha in opcionais:
+        if linha.startswith("PADRÕES OBSERVADOS") or linha.startswith(
+            "DIFICULDADES REGISTRADAS"
+        ):
+            atual = [linha]
+            blocos.append(atual)
+        elif linha.startswith("- ") and atual is not None and not atual[0].startswith("- "):
+            atual.append(linha)
+        else:
+            blocos.append([linha])
+            atual = None
+
+    def _montar(selecionados: list[list[str]]) -> str:
+        linhas = list(essenciais)
+        if insuficiente:
+            linhas.append(insuficiente)
+        for bloco in selecionados:
+            linhas.extend(bloco)
+        linhas.append(instrucao)
+        return "\n".join(linhas)
+
+    selecionados: list[list[str]] = []
+    for bloco in blocos:
+        tentativa = selecionados + [bloco]
+        if len(_montar(tentativa)) <= max_chars:
+            selecionados = tentativa
+    texto = _montar(selecionados)
+    if len(texto) > max_chars:
+        # Caso extremo: só os essenciais já excedem o limite. Encurta as
+        # linhas de fatos, preservando íntegras a insuficiência e a instrução.
+        fixos = ([insuficiente] if insuficiente else []) + [instrucao]
+        espaco = max_chars - len("\n".join([saida[0], saida[1]] + fixos))
+        fatos: list[str] = []
+        for linha in essenciais[2:]:
+            reste = espaco - sum(len(f) + 1 for f in fatos)
+            if reste > 8:
+                fatos.append(linha[: max(0, reste - 7)].rstrip() + " [...]")
+        texto = "\n".join([saida[0], saida[1]] + fatos + fixos)
+    return texto
+
+
 def calcular_dependencia_ajuda(
     contexto: ProfessorContext,
     disciplina: str,
@@ -576,10 +830,15 @@ def calcular_dependencia_ajuda(
         from sqlalchemy import select, func
         from athenai.questions.models import Attempt, Question
         
-        stmt = select(Attempt).join(Question).where(
-            Question.disciplina == disciplina,
-            Question.assunto == assunto,
-            Attempt.nivel_assistencia.is_not(None),
+        stmt = (
+            select(Attempt)
+            .join(Question)
+            .where(
+                Question.disciplina == disciplina,
+                Question.assunto == assunto,
+                Attempt.nivel_assistencia.is_not(None),
+            )
+            .order_by(Attempt.data, Attempt.id)
         )
         tentativas = list(db.execute(stmt).scalars())
         

@@ -1608,8 +1608,9 @@ async def questoes_professor(
 @app.post("/questoes/deletar")
 async def questoes_deletar(questao_id: int = Form(...)):
     # A confirmação real acontece no navegador (hx-confirm nomeando a questão,
-    # ADR-013 P0-2); aqui o `--forcar` só informa ao CLI que a pergunta
-    # interativa já foi respondida — a GUI não é interativa.
+    # ADR-013 P0-2); `--forcar` apenas informa ao CLI que a pergunta foi
+    # respondida — ele AINDA recusa questões com tentativas, para não apagar
+    # histórico de aprendizagem, e a GUI mostra essa recusa ao usuário.
     args = ["questoes", "deletar", str(questao_id), "--forcar"]
     return cmd_result(run_cli(args))
 

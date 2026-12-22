@@ -4,6 +4,9 @@
   pergunta/fonte que o gerou; estado permite substituir e contestar.
 - `goal`: metas declaradas na entrevista (5.2).
 - `availability_slot`: disponibilidade semanal base (5.2 bloco C).
+- `learning_journey`: jornada de aprendizagem simultânea (ADR-015) —
+  objetivo de estudo com prazo, estado e critério de sucesso próprios;
+  a evidência (tentativas/domínio) continua comum, vista por jornada.
 
 Origem e estado são conjuntos fechados (GEMINI 9.3). Valores em ASCII
 ("secundario", "substituido") para comparação estável em código.
@@ -14,7 +17,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from sqlalchemy import Date, DateTime, Float, Integer, JSON, String
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from athenai.core.database import Base
@@ -25,6 +28,10 @@ OrigemFato = Literal[
 EstadoFato = Literal["ativo", "substituido", "contestado"]
 EstadoMeta = Literal["ativa", "concluida", "cancelada"]
 TipoSlot = Literal["fixo", "flexivel", "descanso"]
+# ADR-015: jornadas simultâneas do usuário (concurso IBGE, universidade,
+# base de concursos 2027). Estado segue a convenção de ASCII em código.
+TipoJornada = Literal["concurso", "academico", "base"]
+EstadoJornada = Literal["ativa", "pausada", "concluida"]
 
 
 def _utcnow() -> datetime:
@@ -61,6 +68,47 @@ class Goal(Base):
     prazo: Mapped[date | None] = mapped_column(Date, nullable=True)
     prioridade: Mapped[int] = mapped_column(Integer, default=1)
     estado: Mapped[str] = mapped_column(String(20), default="ativa")  # EstadoMeta
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class LearningJourney(Base):
+    """Jornada de aprendizagem simultânea (ADR-015, alternativa C).
+
+    Um objetivo de estudo com prazo, estado e critério de sucesso próprios
+    (ex.: concurso IBGE jan/2027; Cálculo I na universidade; base de
+    concursos 2027). A evidência de aprendizagem NÃO é por jornada —
+    tentativas e domínio são comuns; o que muda é o escopo, o critério de
+    sucesso e o prazo.
+
+    Âncoras opcionais (`goal`/`position`/`opportunity`): a jornada pode
+    nascer de uma meta declarada, de um cargo de edital ou de uma
+    oportunidade acompanhada — `SET NULL` porque apagar a âncora não
+    apaga o histórico da jornada.
+    """
+
+    __tablename__ = "learning_journey"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tipo: Mapped[str] = mapped_column(String(20))  # TipoJornada
+    nome: Mapped[str] = mapped_column(String(200))
+    prazo: Mapped[date | None] = mapped_column(Date, nullable=True)
+    estado: Mapped[str] = mapped_column(String(20), default="ativa")  # EstadoJornada
+    prioridade_declarada: Mapped[int] = mapped_column(Integer, default=1)
+    criterio_sucesso: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    goal_id: Mapped[int | None] = mapped_column(
+        ForeignKey("goal.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    position_id: Mapped[int | None] = mapped_column(
+        ForeignKey("position.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    opportunity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("opportunity.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow

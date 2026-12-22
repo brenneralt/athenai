@@ -357,6 +357,69 @@ def obter_valor_final(extracao: dict, correcoes: dict | None, caminho: str) -> A
     return obj
 
 
+def _exigir_sem_historico(db: Session, posicao: Position) -> None:
+    """Impede rematerialização que apagaria histórico de estudo da posição.
+
+    A rematerialização deleta `Position`/`Discipline` para reconstruí-las da
+    extração. Com plano, bloco, sessão, dificuldade ou tentativa ligados,
+    o cascade destruiria evidência histórica. A recusa é explícita e
+    orienta a arquivar o plano antes — não há deleção silenciosa.
+    """
+    from sqlalchemy import func, select
+
+    from athenai.questions.models import (
+        Attempt,
+        PreparationPlan,
+        StudyBlock,
+        StudyDifficulty,
+        StudySession,
+    )
+
+    planos = list(
+        db.execute(
+            select(PreparationPlan.id).where(
+                PreparationPlan.position_id == posicao.id
+            )
+        ).scalars()
+    )
+    if planos:
+        blocos = list(
+            db.execute(
+                select(func.count(StudyBlock.id)).where(
+                    StudyBlock.plano_id.in_(planos)
+                )
+            ).scalars()
+        )
+        sessoes = list(
+            db.execute(
+                select(func.count(StudySession.id)).where(
+                    StudySession.block_id.in_(
+                        select(StudyBlock.id).where(StudyBlock.plano_id.in_(planos))
+                    )
+                )
+            ).scalars()
+        )
+        if any(blocos) or any(sessoes):
+            raise ValueError(
+                "materializar_positions: a posição "
+                f"'{posicao.nome}' tem plano/ciclo com histórico "
+                f"({sum(blocos)} bloco(s), {sum(sessoes)} sessão(ões)); "
+                "arquive o plano antes de rematerializar o edital"
+            )
+    dificuldades = db.execute(
+        select(func.count(StudyDifficulty.id))
+        .join(StudyBlock, StudyDifficulty.block_id == StudyBlock.id)
+        .join(PreparationPlan, StudyBlock.plano_id == PreparationPlan.id)
+        .where(PreparationPlan.position_id == posicao.id)
+    ).scalar()
+    if dificuldades or 0:
+        raise ValueError(
+            "materializar_positions: a posição "
+            f"'{posicao.nome}' tem histórico de tentativas/dificuldades; "
+            "rematerialização recusada para preservar evidências"
+        )
+
+
 def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]:
     """Cria/atualiza Position a partir de extracao + correcoes (estado 'conferido')."""
     if edital.extracao_estado != "conferido":
@@ -366,7 +429,10 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
     correcoes = edital.correcoes or {}
 
     # Apaga positions antigas desta versão (retificação = nova versão, não sobrescreve)
+    # MAS nunca apaga silenciosamente posição com histórico de estudo ligado:
+    # o cascade levaria plano → blocos → sessões → dificuldades registradas.
     for p in list(edital.posicoes):
+        _exigir_sem_historico(db, p)
         db.delete(p)
 
     cargos = extracao.get("cargo", [])
@@ -425,8 +491,34 @@ def _materializar_disciplinas_cargo(
 
     Apaga disciplinas antigas desta posição e recria a partir da extração + correções.
     """
-    # Apaga disciplinas antigas desta posição
+    from sqlalchemy import func, select
+
+    from athenai.questions.models import StudyBlock, StudyDifficulty
+
+    # Apaga disciplinas antigas desta posição; se houver histórico ligado
+    # (bloco/sessão/dificuldade por tópico), a cascata apagaria evidências.
     for d in list(pos.disciplinas):
+        topicos_ids = [t.id for t in d.topicos]
+        historico = False
+        if topicos_ids:
+            blocos = db.execute(
+                select(func.count(StudyBlock.id)).where(
+                    StudyBlock.topico_id.in_(topicos_ids)
+                )
+            ).scalar()
+            difs = db.execute(
+                select(func.count(StudyDifficulty.id)).where(
+                    StudyDifficulty.topico_id.in_(topicos_ids)
+                )
+            ).scalar()
+            historico = bool(blocos or difs)
+        if historico:
+            raise ValueError(
+                "materializar_positions: a disciplina "
+                f"'{d.nome}' tem histórico de estudo (bloco/dificuldade "
+                "por tópico); rematerialização recusada para preservar "
+                "evidências — arquive o plano antes"
+            )
         db.delete(d)
 
     disciplinas = extracao.get("cargo", [{}])[idx_cargo].get("disciplinas", [])

@@ -17,6 +17,7 @@ from athenai.questions.teaching.professor import (
     gerar_resolucao_guiada,
     propor_desafio_deliberado,
     calcular_dependencia_ajuda,
+    montar_resumo_historico,
     gerar_revisao_sm2,
     ProfessorContext,
     RespostaProfessor,
@@ -24,7 +25,13 @@ from athenai.questions.teaching.professor import (
     DesafioDeliberado,
     DependenciaAjuda,
 )
-from athenai.questions.models import Question, Attempt, SpacedRepetitionCard, NivelAssistencia
+from athenai.questions.models import (
+    Question,
+    Attempt,
+    ErrorAnalysis,
+    SpacedRepetitionCard,
+    NivelAssistencia,
+)
 import athenai.core.models  # noqa: F401
 import athenai.profile.models  # noqa: F401
 import athenai.interview.models  # noqa: F401
@@ -471,6 +478,110 @@ class TestCalcularDependenciaAjuda:
         assert dep.taxa_sem_ajuda == 0.4
         assert dep.tendencia in ["aumentando", "estavel", "diminuindo"]
         assert dep.recomendacao != ""
+
+
+class TestResumoHistorico:
+    """Resumo histórico rotulado: fatos, hipóteses e insuficiência explícita."""
+
+    def _seed(self, db, disciplina, assunto, specs):
+        """specs: lista de (acerto, nivel, causa|None, origem_causa, dia)."""
+        q = Question(
+            banca="FGV", ano=2023, orgao="TCU", cargo="Analista",
+            disciplina=disciplina, assunto=assunto, enunciado="E",
+            gabarito="A", origem="importado",
+        )
+        db.add(q)
+        db.flush()
+        base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        for acerto, nivel, causa, origem, dia in specs:
+            t = Attempt(
+                question_id=q.id, resposta="A" if acerto else "C",
+                acerto=acerto, nivel_assistencia=nivel,
+                tipo_sessao="estudo", data=base + timedelta(days=dia),
+            )
+            db.add(t)
+            db.flush()
+            if causa:
+                db.add(
+                    ErrorAnalysis(
+                        attempt_id=t.id, question_id=q.id,
+                        causa=causa, origem_causa=origem,
+                    )
+                )
+        db.commit()
+        return q
+
+    def test_fatos_e_hipoteses_rotulados(self, db_session):
+        self._seed(
+            db_session, "Matemática", "Derivadas",
+            [
+                (True, "independente", None, "confirmada", 1),
+                (False, "independente", "aplicacao", "inferida", 5),
+                (True, "independente", None, "confirmada", 9),
+                (False, "pistas", "aplicacao", "inferida", 12),
+            ],
+        )
+        texto = montar_resumo_historico(db_session, "Matemática", "Derivadas")
+        assert "FATOS REGISTRADOS" in texto
+        assert "4 tentativa(s)" in texto
+        assert "2 acerto(s)" in texto
+        assert "HIPÓTESES A VERIFICAR" in texto
+        assert "aplicacao" in texto
+        assert "2 inferida(s)" in texto
+        assert "nunca afirme domínio comprovado" in texto
+        assert "EVIDÊNCIA INSUFICIENTE" not in texto
+
+    def test_insuficiente_declarada_sem_inventar_numero(self, db_session):
+        self._seed(
+            db_session, "Física", "Cinemática",
+            [(True, "independente", None, "confirmada", 1)],
+        )
+        texto = montar_resumo_historico(db_session, "Física", "Cinemática")
+        assert "EVIDÊNCIA INSUFICIENTE" in texto
+        assert "menos de 3" in texto
+
+    def test_sem_tentativas_retorna_vazio(self, db_session):
+        assert montar_resumo_historico(db_session, "X", "Y") == ""
+        assert montar_resumo_historico(None, "X", "Y") == ""
+
+    def test_truncamento_preserva_insuficiencia_e_instrucao(self, db_session):
+        self._seed(
+            db_session, "Física", "Cinemática " + "x" * 200,
+            [(False, "independente", "interpretacao", "inferida", 1)],
+        )
+        texto = montar_resumo_historico(
+            db_session, "Física", max_chars=650
+        )
+        assert len(texto) <= 650
+        assert "Assuntos mais registrados" not in texto  # detalhe opcional cortado
+        assert "EVIDÊNCIA INSUFICIENTE" in texto
+        assert "nunca afirme domínio comprovado" in texto
+        assert "FATOS REGISTRADOS" in texto
+
+    def test_ultima_tentativa_naive_aparece_na_linha(self, db_session):
+        self._seed(
+            db_session, "Química", "Estequiometria",
+            [(True, "independente", None, "confirmada", 1)],
+        )
+        texto = montar_resumo_historico(db_session, "Química", "Estequiometria")
+        assert "Última tentativa registrada há" in texto
+
+    def test_tendencia_usa_ordem_cronologica(self, contexto_teste, db_session):
+        # Inseridas fora de ordem cronológica de propósito: recentes
+        # independentes primeiro no banco, antigas assistidas depois.
+        specs = [
+            (True, "independente", None, "confirmada", 20),
+            (True, "independente", None, "confirmada", 21),
+            (True, "independente", None, "confirmada", 22),
+            (True, "pistas", None, "confirmada", 1),
+            (True, "pistas", None, "confirmada", 2),
+            (True, "explicacao", None, "confirmada", 3),
+        ]
+        self._seed(db_session, "Português", "Concordância", specs)
+        dep = calcular_dependencia_ajuda(
+            contexto_teste, "Português", "Concordância", db=db_session
+        )
+        assert dep.tendencia == "diminuindo"
 
 
 class TestGerarRevisaoSM2:

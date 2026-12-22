@@ -1,7 +1,11 @@
 # ADR-009 — Memória de aprendizagem derivada do histórico (sem novas tabelas)
 
 **Data:** 03/12/2026
-**Status:** **Proposto — aguarda aprovação do usuário** (mudança de escopo: seção 3.2 do GEMINI.md)
+**Status:** **Encerrado — substituído em 21/12/2026** pela fundação de aprendizagem
+representada na migration `0030_competencias` (ainda não aplicada ao banco real e
+não integrada ao fluxo pedagógico). Este ADR permanece como registro histórico da
+decisão original de **não** criar tabelas novas; a decisão posterior de modelar
+evidências, assertivas e snapshots em tabelas próprias o substitui conceitualmente.
 **Autor:** Agente (recomendação da auditoria ADR-007, seção 5)
 
 ## Contexto

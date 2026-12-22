@@ -2935,16 +2935,18 @@ def cmd_questoes_deletar(
             select(Attempt).where(Attempt.question_id == args.questao_id)
         ).scalars().all()
 
-        if tentativas and not args.forcar:
+        # Preservação histórica: apagar a questão cascateia Attempt e
+        # ErrorAnalysis (e, no modelo-alvo, classificações/snapshots). Uma
+        # questão que já gerou evidência não pode ser removida nem com
+        # --forcar: a decisão correta é arquivar/manter, não apagar o passado.
+        if tentativas:
             escrever(
-                f"Questão {args.questao_id} tem {len(tentativas)} tentativa(s) associada(s). "
-                f"Tem certeza que deseja remover? [s/N] "
+                f"Erro: questão {args.questao_id} tem {len(tentativas)} "
+                "tentativa(s) registrada(s) e não pode ser removida — "
+                "isso apagaria o histórico de aprendizagem."
             )
-            # Em modo não-interativo (testes/GUI), --forcar é obrigatório
             return 2
 
-        # Deletar em cascata: tentativas, erros, cartões de revisão, itens de diagnóstico,
-        # nós/arestas do grafo — o SQLAlchemy cuida via FK ON DELETE CASCADE nas migrations
         db.delete(questao)
         db.commit()
         escrever(f"Questão {args.questao_id} removida com sucesso.")

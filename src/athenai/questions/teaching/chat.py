@@ -466,12 +466,25 @@ def conversar(
     trechos, fontes = _montar_trechos(chunks, max_chars=_orcamento_contexto(max_tokens))
     if busca_falhou and not chunks:
         trechos = f"{trechos}\n(a busca no acervo falhou — motivo nos logs)"
+    try:
+        from athenai.questions.teaching.professor import montar_resumo_historico
+
+        resumo_historico = montar_resumo_historico(db, disciplina, assunto)
+    except Exception:  # histórico é contexto extra: nunca derruba a conversa
+        logger.warning("resumo histórico do aluno falhou", exc_info=True)
+        resumo_historico = ""
     contexto = _montar_contexto(
         disciplina=disciplina,
         assunto=assunto,
         edital_chave=edital_chave,
         questao_texto=questao_texto,
     )
+    if resumo_historico:
+        contexto = (
+            f"{contexto}\n{resumo_historico}"
+            if contexto != "(nenhum contexto informado)"
+            else resumo_historico
+        )
 
     # Construir system prompt com template do professor se disponível
     if professor and professor.get("instrucoes_pedagogicas"):
