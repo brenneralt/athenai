@@ -1956,7 +1956,9 @@ def main(argv: list[str] | None = None) -> int:
 
     imp_q = sub_quest.add_parser("importar", help="importar questões de arquivo JSON (ADR-003)")
     imp_q.add_argument("arquivo", type=Path, help="caminho do JSON")
-    imp_q.add_argument("--origem", default="importado", choices=["oficial", "importado", "gerado_ia"])
+    imp_q.add_argument("--origem", default="importado", choices=["oficial", "importado", "gerado_ia", "academica"])
+    imp_q.add_argument("--academica", action="store_true",
+                       help="questões de disciplina (sem banca/órgão/cargo/ano)")
     imp_q.add_argument("--banca-default", default=None)
     imp_q.add_argument("--ano-default", type=int, default=None)
     imp_q.add_argument("--orgao-default", default=None)
@@ -2571,6 +2573,7 @@ def cmd_questoes_importar(
                 ano_default=args.ano_default,
                 orgao_default=args.orgao_default,
                 cargo_default=args.cargo_default,
+                academica=getattr(args, "academica", False),
             )
             db.commit()
         except ErroImportacao as e:

@@ -125,12 +125,20 @@ def importar_questoes_json(
     ano_default: int | None = None,
     orgao_default: str | None = None,
     cargo_default: str | None = None,
+    academica: bool = False,
 ) -> dict:
     """Importa questões de um arquivo JSON.
 
     Campos opcionais conforme o contrato (ver docstring do módulo):
     ``gabarito`` (None se ausente), ``alternativas`` (dict ou None) e
     ``id_externo`` (``id_externo`` > ``external_id`` > ``id``).
+
+    Modo acadêmico (Fase 2, ADR-014 Decisão 2): com ``academica=True``
+    (ou ``"academica": true`` no envelope), banca/ano/órgão/cargo NÃO
+    são exigidos (gravados como None quando ausentes) e a origem
+    gravada é ``"academica"`` — lista de faculdade se identifica por
+    disciplina/assunto. Sem o modo, o comportamento é o de sempre:
+    os quatro campos são obrigatórios.
 
     Dedup: com ``id_externo`` a chave é o ID externo (mesmo ID = mesma
     questão); sem ele vale a lógica de sempre (constraint da prova). A
@@ -161,6 +169,7 @@ def importar_questoes_json(
         ano_default = ano_default or dados.get("ano")
         orgao_default = orgao_default or dados.get("orgao")
         cargo_default = cargo_default or dados.get("cargo")
+        academica = academica or bool(dados.get("academica"))
         dados = lista
 
     if not isinstance(dados, list):
@@ -203,6 +212,14 @@ def importar_questoes_json(
                 continue
             id_externo = _extrair_id_externo(item)
 
+            if academica:
+                # Sem prova de banca: ausente/vazio vira None (migration
+                # 0031); o que foi informado é preservado.
+                banca = banca or None
+                ano = ano or None
+                orgao = orgao or None
+                cargo = cargo or None
+
             faltando = []
             if not enunciado:
                 faltando.append("enunciado")
@@ -210,14 +227,15 @@ def importar_questoes_json(
                 faltando.append("disciplina")
             if not assunto:
                 faltando.append("assunto")
-            if not banca:
-                faltando.append("banca")
-            if not ano:
-                faltando.append("ano")
-            if not orgao:
-                faltando.append("orgao")
-            if not cargo:
-                faltando.append("cargo")
+            if not academica:
+                if not banca:
+                    faltando.append("banca")
+                if not ano:
+                    faltando.append("ano")
+                if not orgao:
+                    faltando.append("orgao")
+                if not cargo:
+                    faltando.append("cargo")
 
             if faltando:
                 erros.append(f"Questão #{i}: campos obrigatórios ausentes: {', '.join(faltando)}")
@@ -289,7 +307,11 @@ def importar_questoes_json(
                 anulada=anulada,
                 alternativas=alternativas,
                 texto_apoio=texto_apoio,
-                origem=origem_validada,
+                origem=(
+                    "academica"
+                    if academica and origem_validada == "importado"
+                    else origem_validada
+                ),
                 fonte_arquivo=fonte_arquivo or str(caminho),
                 pagina_fonte=pagina_fonte,
                 questao_numero=questao_numero,

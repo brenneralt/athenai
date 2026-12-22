@@ -1435,7 +1435,8 @@ async def questoes_importar(
     orgao: str | None = Form(None),
     cargo: str | None = Form(None),
     disciplina: str = Form("Não especificada"),
-    assunto: str = Form("Não especificado"),
+    assunto: str = Form("Não especificada"),
+    academica: bool | None = Form(None),
 ):
     """Importa questões de JSON ou PDF (upload de arquivo, ADR-013 P0-1).
 
@@ -1472,6 +1473,8 @@ async def questoes_importar(
             ]
         else:
             args = ["questoes", "importar", caminho_tmp]
+            if academica:
+                args.append("--academica")
 
         if banca:
             args += ["--banca-default", banca]

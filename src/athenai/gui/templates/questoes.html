@@ -75,9 +75,15 @@
                 </a>
             </div>
         </div>
+        <div class="form-check mt-3">
+            <input class="form-check-input" type="checkbox" name="academica" id="q-academica" value="true">
+            <label class="form-check-label" for="q-academica">
+                Questões acadêmicas (lista de faculdade — sem banca/órgão/cargo/ano; vale para .json)
+            </label>
+        </div>
         <button class="btn btn-primary mt-3" hx-post="/questoes/importar"
                 hx-encoding="multipart/form-data"
-                hx-include="#q-arquivo,#q-banca,#q-ano,#q-orgao,#q-cargo,#q-disciplina,#q-assunto"
+                hx-include="#q-arquivo,#q-banca,#q-ano,#q-orgao,#q-cargo,#q-disciplina,#q-assunto,#q-academica"
                 hx-target="#q-result">
             <i class="bi bi-cloud-upload"></i> Importar
         </button>

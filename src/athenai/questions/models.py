@@ -38,8 +38,9 @@ ORIGEM_QUESTAO: tuple[str, ...] = (
     "oficial",      # prova oficial de banca
     "importado",    # importado de arquivo (ex.: JSON do Concursando)
     "gerado_ia",    # gerado por IA — rotulado, não entra em estatísticas de banca
+    "academica",    # lista/exercício de disciplina (sem banca/órgão/cargo)
 )
-OrigemQuestao = Literal["oficial", "importado", "gerado_ia"]
+OrigemQuestao = Literal["oficial", "importado", "gerado_ia", "academica"]
 
 # --- Nível de assistência (GEMINI 5.6, 10.4) ---
 NIVEL_ASSISTENCIA: tuple[str, ...] = (
@@ -93,11 +94,14 @@ class Question(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
-    # Identificação da prova
-    banca: Mapped[str] = mapped_column(String(120))
-    ano: Mapped[int] = mapped_column(Integer)
-    orgao: Mapped[str] = mapped_column(String(200))
-    cargo: Mapped[str] = mapped_column(String(200))
+    # Identificação da prova. Nullable desde a migration 0031 (Fase 2,
+    # ADR-014 Decisão 2 autorizada em 22/12/2026): questão de origem
+    # acadêmica (lista de faculdade) não tem banca/órgão/cargo — a
+    # identificação dela é disciplina/assunto (e a jornada, no plano).
+    banca: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    ano: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    orgao: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    cargo: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     # Classificação pedagógica
     disciplina: Mapped[str] = mapped_column(String(200))

@@ -44,15 +44,18 @@ def _tabelas(db_path: Path) -> set[str]:
     return {linha[0] for linha in linhas}
 
 
-def test_cadeia_atual_e_0030():
-    """A cadeia real termina em 0030 (competências, fatia 1) sobre a 0029
-    (jornadas, ADR-015) e a 0028 (tags disciplina/assunto, ADR-014)."""
+def test_cadeia_atual_e_0031():
+    """A cadeia real termina em 0031 (questão acadêmica, ADR-014 Decisão 2)
+    sobre a 0030 (competências), a 0029 (jornadas, ADR-015) e a 0028
+    (tags disciplina/assunto, ADR-014)."""
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0030_competencias"
-    revisao = script.get_revision("0030_competencias")
-    assert revisao.down_revision == "0029_jornadas"
+    assert script.get_current_head() == "0031_questao_academica"
+    revisao = script.get_revision("0031_questao_academica")
+    assert revisao.down_revision == "0030_competencias"
+    competencias = script.get_revision("0030_competencias")
+    assert competencias.down_revision == "0029_jornadas"
     jornadas = script.get_revision("0029_jornadas")
     assert jornadas.down_revision == "0028_add_document_disciplina_assunto"
     anterior = script.get_revision("0028_add_document_disciplina_assunto")
@@ -74,6 +77,8 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
+    rodar("downgrade", "-1")              # 0031 → 0030: NOT NULL volta; competências seguem
+    assert "competency" in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0030 → 0029: tabelas de competências somem
     assert "competency" not in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0029 → 0028: jornadas somem
@@ -193,8 +198,10 @@ def test_0024_coordinator_config_schema_e_defaults(alembic_env):
                for nome in indices)
 
     # downgrade da 0024 remove só a tabela nova; re-upgrade recria.
-    # (head atual é a 0030: -1 volta à 0029, -2 à 0028, -3 à 0027, -4 à
-    #  0026, -5 à 0025, -6 à 0024 e -7 sai da etapa 2 do coordenador)
+    # (head atual é a 0031: -1 volta à 0030, -2 à 0029, -3 à 0028, -4 à
+    #  0027, -5 à 0026, -6 à 0025, -7 à 0024 e -8 sai da etapa 2)
+    rodar("downgrade", "-1")                        # 0031 → 0030 (questão acadêmica)
+    assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0030 → 0029 (competências)
     assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0029 → 0028 (jornadas)
