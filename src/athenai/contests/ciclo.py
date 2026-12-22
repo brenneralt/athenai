@@ -23,6 +23,7 @@ Regras em código, não em prompts (GEMINI 4.3); sem LLM em nenhum ponto.
 """
 from __future__ import annotations
 
+import logging
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 
@@ -52,6 +53,8 @@ from athenai.questions.models import (
     StudyDifficulty,
     StudySession,
 )
+
+logger = logging.getLogger(__name__)
 
 # Duração padrão de um bloco quando o usuário não informa outra.
 DURACAO_PADRAO_MIN = 45
@@ -781,6 +784,27 @@ def encerrar_bloco(
     # única (estado → evidência → ordem). Sem tentativas novas, os valores
     # persistem e `proximo_bloco` cai na ordem original.
     atualizar_dominio_todos_topicos(db, plano)
+
+    # Fundação 0030 (Fase 1): snapshot imutável das competências do tópico
+    # ANTES de recalcular as prioridades — a prioridade passa a ler o
+    # desempenho do snapshot mais recente quando ele existe (ver
+    # `calcular_prioridade_evidencia`). Em savepoint: falha aqui nunca
+    # derruba o encerramento do bloco.
+    try:
+        with db.begin_nested():
+            from athenai.questions.integracao_memoria import (
+                gerar_snapshots_para_topico,
+            )
+
+            if bloco.topico is not None:
+                gerar_snapshots_para_topico(db, bloco.topico.texto)
+    except Exception:
+        logger.warning(
+            "snapshot por competência falhou ao encerrar bloco %s",
+            bloco.id,
+            exc_info=True,
+        )
+
     recalcular_prioridades_evidencia(db, plano)
 
     # Aqui está a regra que impede avanço silencioso: o ponteiro é sempre
@@ -1514,10 +1538,31 @@ def calcular_prioridade_evidencia(
     Retorna None se não há domínio medido (evita priorizar por "dificuldade declarada").
     """
     topico = db.get(Topic, topico_id)
-    if topico is None or topico.dominio is None:
+    if topico is None:
         return None
-    
-    lacuna = 1.0 - topico.dominio
+
+    # Fase 1 (fundação 0030): o desempenho do snapshot mais recente da
+    # competência do tópico tem precedência sobre o domínio legado
+    # persistido; sem snapshot (ou sem tabelas), vale o legado.
+    dominio = topico.dominio
+    try:
+        from athenai.questions.integracao_memoria import (
+            snapshot_desempenho_por_assunto,
+        )
+
+        do_snapshot = snapshot_desempenho_por_assunto(db, topico.texto)
+        if do_snapshot is not None:
+            dominio = do_snapshot
+    except Exception:
+        logger.warning(
+            "leitura de snapshot para prioridade falhou (tópico %s)",
+            topico_id,
+            exc_info=True,
+        )
+    if dominio is None:
+        return None
+
+    lacuna = 1.0 - dominio
     
     # Urgência: quão perto da prova estamos, normalizado pelo horizonte total
     if plano.dias_restantes <= 0:

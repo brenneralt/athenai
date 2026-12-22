@@ -4,6 +4,7 @@ Funções puras, determinísticas, testáveis.
 """
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timezone, timedelta
 from typing import Literal
 
@@ -27,6 +28,8 @@ from athenai.questions.models import (
     OrigemCausa,
     TipoSessao,
 )
+
+logger = logging.getLogger(__name__)
 
 # ========== Constantes do SM-2 simplificado ==========
 
@@ -193,6 +196,24 @@ def registrar_tentativa(
     # Atualizar/criar cartão de revisão espaçada para o assunto
     _atualizar_cartao_revisao(db, questao, acerto, nivel_assistencia)
 
+    # Fundação 0030 (Fase 1): versionar a questão, classificar a evidência
+    # e registrar a intervenção — em savepoint, para nunca derrubar o
+    # registro da tentativa (banco pré-0030 ou falha de integração viram
+    # apenas aviso em log).
+    try:
+        with db.begin_nested():
+            from athenai.questions.integracao_memoria import (
+                registrar_telemetria_tentativa,
+            )
+
+            registrar_telemetria_tentativa(db, tentativa)
+    except Exception:
+        logger.warning(
+            "telemetria da fundação de aprendizagem falhou (tentativa %s)",
+            tentativa.id,
+            exc_info=True,
+        )
+
     return tentativa
 
 
@@ -316,6 +337,23 @@ def registrar_causa_erro(
             erro.observacao = observacao
 
     db.flush()
+
+    # Fundação 0030: a causa registrada entra na sequência como
+    # intervenção `feedback` (precedência temporal, sem causalidade).
+    try:
+        with db.begin_nested():
+            from athenai.questions.integracao_memoria import (
+                registrar_intervencao_causa_erro,
+            )
+
+            registrar_intervencao_causa_erro(db, erro)
+    except Exception:
+        logger.warning(
+            "intervenção de causa de erro falhou (tentativa %s)",
+            attempt_id,
+            exc_info=True,
+        )
+
     return erro
 
 

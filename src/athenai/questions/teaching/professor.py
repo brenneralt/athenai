@@ -744,6 +744,22 @@ def montar_resumo_historico(
         saida.append("DIFICULDADES REGISTRADAS EM SESSÃO (relato, não diagnóstico):")
         saida.extend(f"- {d}" for d in dificuldades)
 
+    # Fase 1 (fundação 0030): interpretação atual por competência, lida do
+    # snapshot mais recente — rótulo explícito de interpretação revisável,
+    # nunca misturada aos fatos acima. Sem tabelas/snapshots, nada entra.
+    try:
+        from athenai.questions.integracao_memoria import linhas_interpretacao
+
+        assuntos_escopo = {q.assunto for _a, q in linhas_banco if q.assunto}
+        interpretacao = linhas_interpretacao(db, assuntos_escopo)  # type: ignore[arg-type]
+    except Exception:
+        interpretacao = []
+    if interpretacao:
+        saida.append(
+            "INTERPRETAÇÃO ATUAL POR COMPETÊNCIA (snapshots — interpretação revisável, não fato):"
+        )
+        saida.extend(interpretacao)
+
     if len(indep_avaliadas) < 3:
         saida.append(
             "EVIDÊNCIA INSUFICIENTE: menos de 3 tentativas independentes "
@@ -774,8 +790,10 @@ def montar_resumo_historico(
     blocos: list[list[str]] = []
     atual: list[str] | None = None
     for linha in opcionais:
-        if linha.startswith("PADRÕES OBSERVADOS") or linha.startswith(
-            "DIFICULDADES REGISTRADAS"
+        if (
+            linha.startswith("PADRÕES OBSERVADOS")
+            or linha.startswith("DIFICULDADES REGISTRADAS")
+            or linha.startswith("INTERPRETAÇÃO ATUAL")
         ):
             atual = [linha]
             blocos.append(atual)
