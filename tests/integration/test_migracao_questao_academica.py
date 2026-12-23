@@ -74,7 +74,7 @@ class TestMigracaoQuestaoAcademica:
         rodar, db_path = alembic_env
         qid = _semear_legado(rodar, db_path)
 
-        rodar("upgrade", "head")
+        rodar("upgrade", "0031_questao_academica")
 
         assert _consultar(db_path, "SELECT * FROM alembic_version") == [
             ("0031_questao_academica",)
