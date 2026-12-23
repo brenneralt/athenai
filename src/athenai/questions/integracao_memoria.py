@@ -230,10 +230,47 @@ def registrar_intervencao_tentativa(
     return intervencao
 
 
+def derivar_tipo_transferencia(db: Session, tentativa: Attempt) -> int | None:
+    """Tipo de transferência derivável da tentativa (Fase 3.4, determinístico).
+
+    0 (T0): já houve tentativa anterior nesta mesma questão.
+    1 (T1): já houve acerto independente anterior em questão distinta
+    do mesmo assunto. Caso contrário, None — primeiro contato não é
+    transferência, e T2/T3 (variação de contexto/combinação) não são
+    derivados automaticamente: ficam não classificados, declarados na
+    dimensão de transferência do snapshot.
+    """
+    questao = db.get(Question, tentativa.question_id)
+    if questao is None:
+        return None
+    anterior_mesma = db.execute(
+        select(Attempt.id).where(
+            Attempt.question_id == tentativa.question_id,
+            Attempt.id < tentativa.id,
+        )
+    ).first()
+    if anterior_mesma is not None:
+        return 0
+    anterior_t1 = db.execute(
+        select(Attempt.id)
+        .join(Question, Question.id == Attempt.question_id)
+        .where(Question.assunto == questao.assunto)
+        .where(Attempt.question_id != tentativa.question_id)
+        .where(Attempt.id < tentativa.id)
+        .where(Attempt.acerto.is_(True))
+        .where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+    ).first()
+    return 1 if anterior_t1 is not None else None
+
+
 def registrar_telemetria_tentativa(db: Session, tentativa: Attempt) -> dict[str, int]:
     """Versiona a questão, classifica e registra a intervenção da tentativa."""
     if not tem_tabelas_memoria(db):
         return {"versoes": 0, "classificacoes": 0, "intervencoes": 0}
+    # Fase 3.4: persiste a derivação (sem coluna — banco pré-0032 — o
+    # flush falha e o chamador desfaz só a telemetria via savepoint).
+    if getattr(tentativa, "tipo_transferencia", None) is None:
+        tentativa.tipo_transferencia = derivar_tipo_transferencia(db, tentativa)
     questao = db.get(Question, tentativa.question_id)
     versoes = 0
     if questao is not None:
@@ -368,7 +405,7 @@ def gerar_snapshot_competencia(
                 nivel_assistencia=t.nivel_assistencia,
                 tempo_segundos=t.tempo_segundos,
                 confianca_declarada=t.confianca_declarada,
-                tipo_transferencia=None,
+                tipo_transferencia=getattr(t, "tipo_transferencia", None),
                 instrucao_intermediaria=com_instrucao,
                 repetida=t.question_id in vistas,
             )

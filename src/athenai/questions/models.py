@@ -175,6 +175,11 @@ class Attempt(Base):
     confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0–100
     nivel_assistencia: Mapped[str] = mapped_column(String(30))  # NivelAssistencia
     tipo_sessao: Mapped[str] = mapped_column(String(20))  # TipoSessao
+    # Fase 3.4 (migration 0032): derivação determinística da transferência —
+    # 0 = mesma questão repetida (T0), 1 = acerto independente anterior em
+    # questão distinta do mesmo assunto (T1), NULL = primeiro contato ou
+    # não classificado (T2/T3 não são derivados automaticamente).
+    tipo_transferencia: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Contexto de execução (ADR-010 §7, prompt 02): opcional, nunca
     # retroativo — tentativas antigas ficam NULL. Só identifica em qual
     # StudySession a resposta foi dada; a tentativa segue sendo a fonte

@@ -154,6 +154,37 @@ class TestTelemetriaTentativa:
         assert intervencao.competency_id == universo["comp"].id
 
 
+class TestTipoTransferencia:
+    """Fase 3.4: derivação determinística persistida na tentativa.
+
+    Primeiro contato → None; acerto independente anterior em questão
+    distinta do mesmo assunto → 1 (T1); repetir a mesma questão → 0 (T0).
+    """
+
+    def test_derivacao_t0_t1_e_primeiro_contato(self, db_session, universo):
+        from athenai.questions.models import Question
+        from athenai.questions.tentativas import registrar_tentativa
+
+        db = db_session
+        q1 = universo["q"]
+        q2 = Question(
+            banca="cesgranrio", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina="Matemática", assunto="Frações",
+            enunciado="3/4 + 1/4 = ?", gabarito="A", origem="oficial",
+        )
+        db.add(q2)
+        db.flush()
+
+        t1 = registrar_tentativa(db, q1.id, "A")   # primeiro contato
+        t2 = registrar_tentativa(db, q2.id, "A")   # questão distinta, mesmo assunto
+        t3 = registrar_tentativa(db, q1.id, "A")   # repetida
+        db.commit()
+
+        assert t1.tipo_transferencia is None
+        assert t2.tipo_transferencia == 1
+        assert t3.tipo_transferencia == 0
+
+
 class TestSnapshotELeituras:
     def _semear_tentativas(self, db_session, universo):
         # 3 questões DISTINTAS do mesmo assunto: o avaliador deduplica
