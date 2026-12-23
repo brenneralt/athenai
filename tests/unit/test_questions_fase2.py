@@ -972,3 +972,43 @@ class TestDiagnostico:
             questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
             assert len(questoes) == 4  # 2 + 2
             assert avisos == []
+
+
+def test_diagnostico_adaptativo_prioriza_lacuna(db_session):
+    """Fase 3.1: a sondagem ordena por lacuna conhecida do assunto
+    (fraco primeiro, desconhecido no meio, forte por último)."""
+    from athenai.questions.models import Attempt
+
+    def _q(assunto, enunciado):
+        q = Question(
+            banca="FGV", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina="Matemática", assunto=assunto, enunciado=enunciado,
+            gabarito="A", origem="oficial",
+        )
+        db_session.add(q)
+        db_session.flush()
+        return q
+
+    fraca = _q("Frações", "fraca 1")
+    _q("Frações", "fraca 2")
+    forte = _q("Porcentagem", "forte 1")
+    _q("Porcentagem", "forte 2")
+    desconhecida = _q("Geometria", "nunca medida")
+    # histórico independente: Frações 0/2 (lacuna 1.0), Porcentagem 2/2 (0.0)
+    for qid, acerto in [(fraca.id, False)]:
+        db_session.add(Attempt(question_id=qid, resposta="B", acerto=acerto,
+                               nivel_assistencia="independente", tipo_sessao="estudo"))
+    db_session.add(Attempt(
+        question_id=db_session.query(Question).filter_by(enunciado="fraca 2").one().id,
+        resposta="B", acerto=False, nivel_assistencia="independente", tipo_sessao="estudo",
+    ))
+    for q in db_session.query(Question).filter_by(assunto="Porcentagem").all():
+        db_session.add(Attempt(question_id=q.id, resposta="A", acerto=True,
+                               nivel_assistencia="independente", tipo_sessao="estudo"))
+    db_session.commit()
+
+    sondagem, _avisos = buscar_questoes_para_diagnostico(db_session, ["Matemática"], 3)
+    # lacuna 1.0 (Frações) primeiro, desconhecido (0.5) depois, forte (0.0) por último
+    assert [q.assunto for q in sondagem] == ["Frações", "Frações", "Geometria"]
+    assert forte.id not in {q.id for q in sondagem}
+    assert desconhecida.questao_numero is None  # sanity: fixture acima é a nova

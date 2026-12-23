@@ -201,6 +201,22 @@ class TestSnapshotELeituras:
         assert desempenho.valor == pytest.approx(2 / 3, abs=0.01)
         assert desempenho.amostra == 3
 
+    def test_interpretacao_desempenho_para_atividade(self, db_session, universo):
+        """Fase 3.2: o helper expõe (valor, interpretação) do snapshot por assunto."""
+        from athenai.questions.integracao_memoria import (
+            gerar_snapshot_competencia,
+            interpretacao_desempenho_por_assunto,
+        )
+
+        db = db_session
+        self._semear_tentativas(db, universo)
+        gerar_snapshot_competencia(db, universo["comp"].id)
+        db.commit()
+
+        valor, interpretacao = interpretacao_desempenho_por_assunto(db, "Frações")
+        assert valor == pytest.approx(2 / 3, abs=0.01)
+        assert interpretacao == "evidencia_limitada"
+
     def test_professor_le_interpretacao_do_snapshot(self, db_session, universo):
         from athenai.questions.integracao_memoria import gerar_snapshot_competencia
         from athenai.questions.teaching.professor import montar_resumo_historico

@@ -39,6 +39,7 @@ from athenai.contests.models import (
 from athenai.core.database import Base, make_engine, make_session_factory
 import athenai.core.models  # noqa: F401  (registra as tabelas na Base)
 import athenai.profile.models  # noqa: F401
+import athenai.questions.competencias  # noqa: F401  (Fase 3.5: tabelas da fundação)
 import athenai.interview.models  # noqa: F401
 import athenai.contests.models  # noqa: F401
 import athenai.questions.models  # noqa: F401
@@ -2780,3 +2781,56 @@ class TestCicloComJornada:
         pos = _semear(db, DISCIPLINAS_PADRAO)
         with pytest.raises(ciclo.ErroCiclo):
             ciclo.criar_ciclo(db, pos.id, journey_id=99999)
+
+
+# ---------- Fase 3: atividade por estado de evidência + consolidação ----------
+
+
+class TestAtividadeSugerida:
+    """3.2: atividade derivada do estado de evidência do tópico."""
+
+    def test_sem_medicao_diagnostica_e_com_erros_e_guiada(self, db):
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        ciclo.criar_ciclo(db, pos.id)
+        topico = db.execute(select(Topic)).scalars().first()
+        assert ciclo.atividade_sugerida_topico(db, topico) == "diagnosticar"
+
+        _medir(db, topico, [(0, False), (1, True)])
+        assert ciclo.atividade_sugerida_topico(db, topico) == "guiada"
+
+    def test_acertos_independentes_sugerem_independente(self, db):
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        ciclo.criar_ciclo(db, pos.id)
+        topico = db.execute(select(Topic)).scalars().first()
+        _medir(db, topico, [(0, True), (1, True)])
+        assert ciclo.atividade_sugerida_topico(db, topico) == "independente"
+
+    def test_estado_ciclo_expoe_atividade_sugerida(self, db):
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        ciclo.criar_ciclo(db, pos.id)
+        estado = ciclo.estado_ciclo(db)
+        assert estado["proximo"]["atividade_sugerida"] == "diagnosticar"
+
+
+class TestDificuldadeViraIntervencao:
+    """3.5 (consolidação): registrar dificuldade grava a ocorrência como
+    intervenção `orientacao` ligada à sessão (sequência, sem causalidade)."""
+
+    def test_registrar_dificuldade_registra_intervencao(self, db):
+        from athenai.questions.competencias import LearningIntervention
+
+        pos = _semear(db, DISCIPLINAS_PADRAO)
+        plano = ciclo.criar_ciclo(db, pos.id)
+        bloco = list(plano.sequencia)[0]
+        ciclo.iniciar_bloco(db, bloco.id)
+        db.commit()
+        dificuldade = ciclo.registrar_dificuldade(
+            db, bloco.id, motivo="travei na interpretação do enunciado"
+        )
+        db.commit()
+
+        intervencoes = db.execute(select(LearningIntervention)).scalars().all()
+        assert len(intervencoes) == 1
+        assert intervencoes[0].tipo == "orientacao"
+        assert intervencoes[0].session_id == dificuldade.session_id
+        assert "travei na interpretação" in intervencoes[0].descricao

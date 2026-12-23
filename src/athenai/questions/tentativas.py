@@ -5,6 +5,7 @@ Funções puras, determinísticas, testáveis.
 from __future__ import annotations
 
 import logging
+import random
 from datetime import date, datetime, timezone, timedelta
 from typing import Literal
 
@@ -593,6 +594,60 @@ def iniciar_diagnostico(
     return sessao
 
 
+def _lacuna_por_assunto(
+    db: Session, disciplina: str, cache: dict[str, dict[str, float | None]]
+) -> dict[str, float | None]:
+    """Lacuna conhecida por assunto: snapshot da fundação, senão taxa legada.
+
+    Retorna dict completo para a disciplina (assuntos sem nenhuma
+    tentativa independente avaliada ficam fora — desconhecidos).
+    """
+    from sqlalchemy import select as _select
+
+    if disciplina in cache:
+        return cache[disciplina]
+    resultado: dict[str, float | None] = {}
+
+    # 1) Desempenho do snapshot mais recente (fundação 0030), quando existe.
+    try:
+        from athenai.questions.integracao_memoria import (
+            snapshot_desempenho_por_assunto,
+        )
+
+        def _do_snapshot(assunto: str) -> float | None:
+            valor = snapshot_desempenho_por_assunto(db, assunto)
+            return (1.0 - valor) if valor is not None else None
+
+    except Exception:  # banco pré-0030 em testes parciais: legado abaixo
+        def _do_snapshot(assunto: str) -> float | None:  # type: ignore[misc]
+            return None
+
+    # 2) Taxa legada de acertos independentes por assunto (amostra visível
+    #    no relatório; aqui só ordena a sondagem).
+    linhas = db.execute(
+        _select(Question.assunto, Attempt.acerto)
+        .join(Attempt, Attempt.question_id == Question.id)
+        .where(Question.disciplina == disciplina)
+        .where(Attempt.acerto.is_not(None))
+        .where(Attempt.nivel_assistencia.in_(["independente", "avaliacao"]))
+    ).all()
+    agg: dict[str, list[int]] = {}
+    for assunto, acerto in linhas:
+        vals = agg.setdefault(assunto, [0, 0])
+        vals[1] += 1
+        if acerto:
+            vals[0] += 1
+    for assunto, (acertos, total) in agg.items():
+        resultado[assunto] = 1.0 - (acertos / total)
+    # snapshot tem precedência sobre o legado quando existe
+    for assunto in list(resultado):
+        do_snapshot = _do_snapshot(assunto)
+        if do_snapshot is not None:
+            resultado[assunto] = do_snapshot
+    cache[disciplina] = resultado
+    return resultado
+
+
 def buscar_questoes_para_diagnostico(
     db: Session,
     disciplinas: list[str],
@@ -602,14 +657,21 @@ def buscar_questoes_para_diagnostico(
 ) -> tuple[list[Question], list[str]]:
     """Busca questões do banco para o diagnóstico, balanceadas por disciplina.
 
+    Fase 3.1 (adaptativo por lacuna): em vez de sorteio puro, as
+    candidatas são ordenadas pela lacuna conhecida do assunto (snapshot
+    da fundação; fallback taxa legada independente) — lacuna maior vem
+    primeiro; assunto sem medição entra como lacuna média (0,5).
+    Desempate aleatório dentro do mesmo nível.
+
     Returns:
         tuple: (lista de questões, lista de avisos sobre déficit por disciplina)
     """
-    from sqlalchemy import select, func
+    from sqlalchemy import select
 
     excluir = excluir_ids or []
     resultado = []
     avisos = []
+    cache_lacunas: dict[str, dict[str, float | None]] = {}
 
     for disc in disciplinas:
         stmt = (
@@ -620,10 +682,17 @@ def buscar_questoes_para_diagnostico(
             # (prompt 01, lote 2.5 — anulada não contamina métricas).
             .where(Question.gabarito.is_not(None))
             .where(Question.anulada.is_(False))
-            .order_by(func.random())
-            .limit(questoes_por_disciplina)
         )
-        questoes = list(db.execute(stmt).scalars())
+        candidatas = list(db.execute(stmt).scalars())
+        lacunas = _lacuna_por_assunto(db, disc, cache_lacunas)
+
+        def _chave(q: Question) -> tuple[float, float]:
+            lacuna = lacunas.get(q.assunto)
+            efetiva = lacuna if lacuna is not None else 0.5
+            return (-efetiva, random.random())
+
+        candidatas.sort(key=_chave)
+        questoes = candidatas[:questoes_por_disciplina]
         if len(questoes) < questoes_por_disciplina:
             deficit = questoes_por_disciplina - len(questoes)
             avisos.append(

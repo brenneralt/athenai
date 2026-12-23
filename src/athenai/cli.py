@@ -2022,6 +2022,12 @@ def main(argv: list[str] | None = None) -> int:
     lst_k.add_argument("--limite", type=int, default=50)
     lst_k.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
+    pop_k = sub_conhec.add_parser(
+        "popular-competencias",
+        help="criar conceitos/competências propostos dos tópicos do edital conferido (Fase 3.0b)",
+    )
+    pop_k.add_argument("chave", help="chave do edital (ex.: ibge-03-2026)")
+
     show_k = sub_conhec.add_parser("mostrar", help="mostrar detalhes de um documento")
     show_k.add_argument("doc_id", type=int)
     show_k.add_argument("--chunks", action="store_true", help="listar chunks")

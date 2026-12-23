@@ -257,6 +257,45 @@ def cmd_remover(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_popular_competencias(args: argparse.Namespace) -> int:
+    """Fase 3.0b: cria conceitos/competências propostos dos tópicos do edital."""
+    from athenai.contests.models import NoticeVersion, Position
+    from athenai.questions.integracao_memoria import popular_conceitos_competencias
+
+    with get_session() as db:
+        nv = (
+            db.query(NoticeVersion)
+            .filter(NoticeVersion.chave == args.chave)
+            .order_by(NoticeVersion.versao.desc())
+            .first()
+        )
+        if nv is None:
+            print(f"Edital '{args.chave}' não encontrado.", file=sys.stderr)
+            return 1
+        if nv.extracao_estado != "conferido":
+            print(
+                f"Edital '{args.chave}' não está conferido (estado: {nv.extracao_estado}) "
+                "— revise e finalize antes de popular competências.",
+                file=sys.stderr,
+            )
+            return 1
+        posicoes = db.query(Position).filter(Position.notice_version_id == nv.id).all()
+        if not posicoes:
+            print(f"Edital '{args.chave}' sem cargos materializados.", file=sys.stderr)
+            return 1
+        total = {"conceitos": 0, "competencias": 0, "vinculos": 0}
+        for pos in posicoes:
+            criados = popular_conceitos_competencias(db, pos.id)
+            for k in total:
+                total[k] += criados[k]
+            print(
+                f"✓ {pos.nome}: {criados['conceitos']} conceito(s), "
+                f"{criados['competencias']} competência(s), {criados['vinculos']} vínculo(s) novos"
+            )
+        db.commit()
+    return 0
+
+
 def cmd_buscar(args: argparse.Namespace) -> int:
     """Busca nos documentos via FTS5."""
     with get_session() as db:
@@ -700,6 +739,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("doc_id", type=int, help="ID do documento")
     p_rm.add_argument("--forcar", "-f", action="store_true", help="Não confirmar")
     p_rm.set_defaults(func=cmd_remover)
+
+    # popular competências (Fase 3.0b)
+    p_pop = sub.add_parser(
+        "popular-competencias",
+        help="Criar conceitos/competências propostos dos tópicos do edital conferido",
+    )
+    p_pop.add_argument("chave", help="Chave do edital (ex.: ibge-03-2026)")
+    p_pop.set_defaults(func=cmd_popular_competencias)
 
     # buscar
     p_search = sub.add_parser("buscar", help="Buscar nos documentos (FTS5)")

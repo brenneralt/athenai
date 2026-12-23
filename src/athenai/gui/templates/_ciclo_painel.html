@@ -104,6 +104,9 @@
                 {{ ciclo.proximo.duracao_realizada_min }} min já feitos ·
                 {{ ciclo.proximo.tipo }} · {{ ciclo.proximo.estado }}<br>
                 {{ ciclo.proximo.motivo }}
+                {% if ciclo.proximo.atividade_sugerida %}
+                <br><em>Atividade sugerida: {{ ciclo.proximo.atividade_sugerida }}</em>
+                {% endif %}
             </span>
         </span>
     </div>

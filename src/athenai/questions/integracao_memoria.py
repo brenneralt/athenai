@@ -492,6 +492,137 @@ def snapshot_desempenho_por_assunto(db: Session, assunto: str | None) -> float |
     return None
 
 
+def popular_conceitos_competencias(db: Session, position_id: int) -> dict[str, int]:
+    """Cria conceitos/competências propostos a partir dos tópicos do cargo (Fase 3.0b).
+
+    Para cada `Topic` das disciplinas do cargo: um `Concept` e uma
+    `Competency` de mesmo nome (origem `proposta_documento`, estado
+    `proposta` — nascem como proposta revisável, nunca validados) ligados
+    por `CompetencyConcept` papel `principal`. Idempotente por nome
+    normalizado: rodar de novo não duplica. Sem tópicos, retorna zeros.
+    """
+    from athenai.contests.models import Discipline, Position, Topic
+
+    pos = db.get(Position, position_id)
+    if pos is None:
+        raise ValueError(f"cargo não encontrado (id {position_id})")
+    topicos = (
+        db.execute(
+            select(Topic)
+            .join(Discipline, Discipline.id == Topic.discipline_id)
+            .where(Discipline.position_id == pos.id)
+            .order_by(Discipline.id, Topic.id)
+        )
+        .scalars()
+        .all()
+    )
+    conceitos_por_nome = {
+        _norm(c.nome): c for c in db.execute(select(Concept)).scalars().all()
+    }
+    competencias_por_nome = {
+        _norm(c.nome): c for c in db.execute(select(Competency)).scalars().all()
+    }
+    vinculos_existentes = {
+        (v.competency_id, v.concept_id)
+        for v in db.execute(select(CompetencyConcept)).scalars().all()
+    }
+    criados = {"conceitos": 0, "competencias": 0, "vinculos": 0}
+    for topico in topicos:
+        nome = (topico.texto or "").strip()
+        if not nome:
+            continue
+        conceito = conceitos_por_nome.get(_norm(nome))
+        if conceito is None:
+            conceito = Concept(
+                nome=nome,
+                descricao=f"Tópico do edital: {topico.disciplina.nome if topico.disciplina else ''}".strip(),
+                origem="proposta_documento",
+                estado="proposta",
+            )
+            db.add(conceito)
+            db.flush()
+            conceitos_por_nome[_norm(nome)] = conceito
+            criados["conceitos"] += 1
+        competencia = competencias_por_nome.get(_norm(nome))
+        disc_nome = topico.disciplina.nome if topico.disciplina else ""
+        if competencia is None:
+            competencia = Competency(
+                nome=nome,
+                descricao=f"Resolver questões sobre {nome} ({disc_nome}) sem assistência",
+                origem="proposta_documento",
+                estado="proposta",
+            )
+            db.add(competencia)
+            db.flush()
+            competencias_por_nome[_norm(nome)] = competencia
+            criados["competencias"] += 1
+        if (competencia.id, conceito.id) not in vinculos_existentes:
+            db.add(
+                CompetencyConcept(
+                    competency_id=competencia.id,
+                    concept_id=conceito.id,
+                    papel="principal",
+                    origem="proposta_documento",
+                    estado="proposta",
+                )
+            )
+            vinculos_existentes.add((competencia.id, conceito.id))
+            criados["vinculos"] += 1
+    db.flush()
+    return criados
+
+
+def interpretacao_desempenho_por_assunto(
+    db: Session, assunto: str | None
+) -> tuple[float | None, str | None]:
+    """(valor, interpretação) do desempenho no snapshot mais recente do assunto."""
+    if not tem_tabelas_memoria(db):
+        return None, None
+    for comp in competencias_do_assunto(db, assunto):
+        snap = snapshot_mais_recente(db, comp.id)
+        if snap is None:
+            continue
+        for linha in snap.resultados:
+            if linha.dimensao == "desempenho":
+                return linha.valor, linha.interpretacao
+    return None, None
+
+
+def registrar_intervencao_dificuldade(db: Session, dificuldade) -> None:
+    """Dificuldade registrada em sessão vira ocorrência de orientação (Fase 3.5).
+
+    Sequência sem causalidade: registra QUE houve a dificuldade, quando
+    e em que sessão — o efeito é interpretação posterior (snapshots).
+    """
+    if not tem_tabelas_memoria(db):
+        return
+    descricao = f"dificuldade registrada: {dificuldade.motivo}"
+    existente = db.execute(
+        select(LearningIntervention).where(
+            LearningIntervention.session_id == dificuldade.session_id,
+            LearningIntervention.tipo == "orientacao",
+            LearningIntervention.descricao == descricao,
+        )
+    ).scalars().first()
+    if existente is not None:
+        return
+    competency_id = None
+    comps = competencias_do_assunto(db, getattr(dificuldade, "topico_texto", None))
+    if comps:
+        competency_id = comps[0].id
+    db.add(
+        LearningIntervention(
+            tipo="orientacao",
+            origem="sistema",
+            descricao=descricao,
+            ocorrido_em=_como_utc(getattr(dificuldade, "criado_em", None)),
+            session_id=dificuldade.session_id,
+            competency_id=competency_id,
+        )
+    )
+    db.flush()
+
+
 def linhas_interpretacao(db: Session, assuntos: Iterable[str]) -> list[str]:
     """Linhas rotuladas da interpretação atual (snapshots) para o prompt do Professor."""
     if not tem_tabelas_memoria(db):

@@ -806,6 +806,45 @@ def _pre_requisito_desbloqueado(db: Session, topico: Topic) -> bool:
         return False
 
 
+def atividade_sugerida_topico(db: Session, topico: Topic | None) -> str:
+    """Atividade sugerida pelo estado de evidência do tópico (Fase 3.2).
+
+    `diagnosticar` (sem medição) → `explicar`/`guiada` (dificuldade
+    recorrente) → `independente` (evidência limitada) → `variacao`
+    (evidência consistente: reteste em problema novo). Lê o snapshot
+    mais recente da fundação quando existe; sem tabelas/snapshot, cai
+    para as tentativas independentes legadas do tópico. Determinístico.
+    """
+    if topico is None:
+        return "diagnosticar"
+    valor, interpretacao = None, None
+    try:
+        from athenai.questions.integracao_memoria import (
+            interpretacao_desempenho_por_assunto,
+        )
+
+        valor, interpretacao = interpretacao_desempenho_por_assunto(db, topico.texto)
+    except Exception:
+        logger.warning(
+            "leitura de snapshot para atividade falhou (tópico %s)",
+            topico.id,
+            exc_info=True,
+        )
+    if interpretacao == "dificuldade_recorrente":
+        return "guiada"
+    if interpretacao == "evidencia_consistente":
+        return "variacao"
+    if interpretacao == "evidencia_limitada":
+        return "independente"
+    tentativas = _tentativas_independentes_topico(db, topico.id)
+    if not tentativas:
+        return "diagnosticar"
+    taxa = sum(1 for t in tentativas if t.acerto) / len(tentativas)
+    if len(tentativas) >= 2 and taxa >= 0.8:
+        return "independente"
+    return "guiada"
+
+
 def pre_requisitos_bloqueantes(db: Session, topico_id: int | None) -> list[str]:
     """Pré-requisitos que EFETIVAMENTE bloqueiam a recomendação (Fase 2).
 
@@ -1246,6 +1285,22 @@ def registrar_dificuldade(
     db.add(dificuldade)
     _avancar_estado_do_topico(db, topico_id)
     db.flush()
+
+    # Fase 3.5 (consolidação): a dificuldade entra na sequência como
+    # intervenção registrada — savepoint, nunca derruba o registro.
+    try:
+        with db.begin_nested():
+            from athenai.questions.integracao_memoria import (
+                registrar_intervencao_dificuldade,
+            )
+
+            registrar_intervencao_dificuldade(db, dificuldade)
+    except Exception:
+        logger.warning(
+            "intervenção de dificuldade falhou (sessão %s)",
+            dificuldade.session_id,
+            exc_info=True,
+        )
     return dificuldade
 
 
@@ -2010,6 +2065,13 @@ def estado_ciclo(db: Session) -> dict:
             "amostra_tentativas": (
                 len(_tentativas_independentes_topico(db, proximo.topico_id))
                 if proximo.topico_id is not None
+                else None
+            ),
+            # Fase 3.2: atividade pelo estado de evidência (diagnosticar →
+            # guiada → independente → variacao), nunca por posição na fila
+            "atividade_sugerida": (
+                atividade_sugerida_topico(db, topico_proximo)
+                if topico_proximo is not None
                 else None
             ),
         }
