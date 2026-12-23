@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Callable, Literal, Optional
 
+from pydantic import BaseModel, field_validator
+
 from athenai.questions.models import (
     Question,
     Attempt,
@@ -973,5 +975,127 @@ def gerar_revisao_sm2(
             "proxima_revisao": card.proxima_revisao.isoformat() if card.proxima_revisao else None,
             "nivel_assistencia_sugerido": "revisao",
         })
-    
+
     return sessao
+
+
+# =============================================================================
+# Questão isomórfica (Fase 3.3) — mesma habilidade, problema novo
+# =============================================================================
+
+
+class QuestaoIsomorficaGerada(BaseModel):
+    """Saída estruturada validada da geração isomórfica (GEMINI 4.3)."""
+
+    enunciado: str
+    alternativas: dict[str, str]
+    gabarito: str
+    justificativa: str
+
+    @field_validator("enunciado")
+    @classmethod
+    def _enunciado_nao_vazio(cls, v: str) -> str:
+        if not v or len(v.strip()) < 20:
+            raise ValueError("enunciado muito curto para uma questão")
+        return v.strip()
+
+    @field_validator("alternativas")
+    @classmethod
+    def _alternativas_validas(cls, v: dict[str, str]) -> dict[str, str]:
+        chaves = {str(k).strip().upper(): str(val).strip() for k, val in (v or {}).items()}
+        if len(chaves) < 4:
+            raise ValueError("alternativas devem ter ao menos 4 itens")
+        if set(chaves) - set("ABCDE"):
+            raise ValueError("alternativas devem usar apenas letras A-E")
+        if not all(chaves.values()):
+            raise ValueError("alternativa vazia não é válida")
+        return chaves
+
+    @field_validator("gabarito")
+    @classmethod
+    def _gabarito_letra(cls, v: str) -> str:
+        g = str(v).strip().upper()
+        if g not in set("ABCDE"):
+            raise ValueError("gabarito deve ser uma letra A-E")
+        return g
+
+    @field_validator("justificativa")
+    @classmethod
+    def _justificativa_nao_vazia(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("justificativa é obrigatória (revisão humana precisa dela)")
+        return v.strip()
+
+
+def gerar_questao_isomorfica(questao: Question, gateway):
+    """Gera uma questão isomórfica: mesmo princípio, números/contexto novos.
+
+    Não salva nada — quem chama decide salvar após revisar a candidata
+    (o gabarito gerado pode estar errado; salvar sem revisão seria
+    ensinar erro). Retorna a candidata validada pelo schema.
+    """
+    alternativas_txt = ""
+    if isinstance(questao.alternativas, dict) and questao.alternativas:
+        alternativas_txt = "\n".join(
+            f"{k}) {v}" for k, v in sorted(questao.alternativas.items())
+        )
+    prompt = (
+        "Gere UMA questão de múltipla escolha ISOMÓRFICA à questão abaixo: "
+        "mesma habilidade/princípio cobrado, mas enunciado novo, com "
+        "números e/ou contexto diferentes (não copie o enunciado nem as "
+        "alternativas). Mantenha o mesmo número de alternativas da base "
+        "(sem alternativas na base: use A-E). O gabarito deve ser a "
+        "alternativa correta da SUA questão nova. Inclua uma justificativa "
+        "curta do raciocínio que leva ao gabarito.\n\n"
+        f"Disciplina: {questao.disciplina}\nAssunto: {questao.assunto}\n"
+        f"Enunciado-base:\n{questao.enunciado}\n"
+        + (f"Alternativas-base:\n{alternativas_txt}\n" if alternativas_txt else "")
+        + f"Gabarito-base: {questao.gabarito}\n\n"
+        "Responda somente com o JSON no esquema pedido, sem texto fora dele."
+    )
+    gerada, _resposta = gateway.gerar_estruturado(
+        tarefa="professor",
+        prompt=prompt,
+        schema=QuestaoIsomorficaGerada,
+        sistema=(
+            "Você é um gerador de questões de concurso. Gere apenas a "
+            "questão isomórfica pedida, em JSON válido, sem comentários."
+        ),
+    )
+    if gerada.gabarito not in gerada.alternativas:
+        raise ValueError("gabarito gerado não está entre as alternativas")
+    normalizado_base = " ".join((questao.enunciado or "").split()).casefold()
+    normalizado_nova = " ".join(gerada.enunciado.split()).casefold()
+    if normalizado_base == normalizado_nova:
+        raise ValueError("a questão gerada é idêntica à base — não é isomórfica")
+    return gerada
+
+
+def salvar_questao_isomorfica(db, questao_base: Question, gerada: QuestaoIsomorficaGerada):
+    """Salva a candidata revisada como questão `gerado_ia` (nunca `oficial`).
+
+    Banca/órgão/cargo/ano ficam None (migration 0031); a proveniência
+    fica em `fonte_arquivo` (`isomorfica:questao-<id-base>`). O chamador
+    comita. Recusa enunciado idêntico ao da base.
+    """
+    normalizado_base = " ".join((questao_base.enunciado or "").split()).casefold()
+    if normalizado_base == " ".join(gerada.enunciado.split()).casefold():
+        raise ValueError("enunciado idêntico ao da questão-base — recusa de salvamento")
+    nova = Question(
+        banca=None,
+        ano=None,
+        orgao=None,
+        cargo=None,
+        disciplina=questao_base.disciplina,
+        assunto=questao_base.assunto,
+        enunciado=gerada.enunciado,
+        gabarito=gerada.gabarito,
+        anulada=False,
+        alternativas=dict(gerada.alternativas),
+        texto_apoio=questao_base.texto_apoio,
+        origem="gerado_ia",
+        fonte_arquivo=f"isomorfica:questao-{questao_base.id}",
+    )
+    db.add(nova)
+    db.flush()
+    return nova

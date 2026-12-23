@@ -2168,8 +2168,10 @@ def main(argv: list[str] | None = None) -> int:
     del_q.add_argument("--forcar", "-f", action="store_true", help="não perguntar confirmação")
 
     prof_cmd = sub_quest.add_parser("professor", help="professor adaptativo: aula, resolução guiada, desafio (10.4, 12)")
-    prof_cmd.add_argument("modo", choices=["aula", "guiada", "desafio", "dependencia"],
-                          help="aula estruturada | resolução guiada | desafio deliberado | dependência de ajuda")
+    prof_cmd.add_argument("modo", choices=["aula", "guiada", "desafio", "dependencia", "isomorfica"],
+                          help="aula estruturada | resolução guiada | desafio deliberado | dependência de ajuda | questão isomórfica")
+    prof_cmd.add_argument("--salvar", action="store_true",
+                          help="isomorfica: grava a candidata gerada após revisão (padrão: só exibe)")
     prof_cmd.add_argument("--disciplina", required=True, help="disciplina")
     prof_cmd.add_argument("--assunto", default=None, help="assunto (para aula/dependência)")
     prof_cmd.add_argument("--questao", type=int, default=None, help="ID da questão (para guiada/desafio)")
@@ -3120,6 +3122,8 @@ def cmd_questoes_professor(
         gerar_resolucao_guiada,
         propor_desafio_deliberado,
         calcular_dependencia_ajuda,
+        gerar_questao_isomorfica,
+        salvar_questao_isomorfica,
     )
     from athenai.questions.models import Question
 
@@ -3180,6 +3184,47 @@ def cmd_questoes_professor(
             resposta = gerar_resolucao_guiada(contexto, questao, buscar_fn=buscar_fn)
             escrever(resposta.mensagem)
             _imprimir_fontes(resposta.fontes)
+            return 0
+
+        if args.modo == "isomorfica":
+            if args.questao is None:
+                escrever("Erro: --questao é obrigatório para questão isomórfica.")
+                return 2
+            questao = db.get(Question, args.questao)
+            if questao is None:
+                escrever(f"Erro: questão {args.questao} não encontrada.")
+                return 2
+            from athenai.llm.gateway import ModelGateway
+            from athenai.llm.provedores import criar_provedores_padrao
+            from athenai.llm.registro import gravar_llm_usage
+
+            gateway = ModelGateway(
+                provedores=criar_provedores_padrao(),
+                registrar_uso=lambda uso: gravar_llm_usage(db, uso),
+            )
+            try:
+                gerada = gerar_questao_isomorfica(questao, gateway)
+            except Exception as e:
+                escrever(f"Erro ao gerar questão isomórfica: {e}")
+                return 2
+            escrever("Questão isomórfica gerada (revisão humana necessária):")
+            escrever(gerada.enunciado)
+            for letra in sorted(gerada.alternativas):
+                escrever(f"  {letra}) {gerada.alternativas[letra]}")
+            escrever(f"Gabarito gerado: {gerada.gabarito}")
+            escrever(f"Justificativa: {gerada.justificativa}")
+            if getattr(args, "salvar", False):
+                nova = salvar_questao_isomorfica(db, questao, gerada)
+                db.commit()
+                escrever(
+                    f"✓ Salva como questão {nova.id} (origem gerado_ia; "
+                    "revise o gabarito antes de usar como medição)."
+                )
+            else:
+                escrever(
+                    "Candidata NÃO salva — revise o gabarito e rode de novo "
+                    "com --salvar para gravar."
+                )
             return 0
 
         if args.modo == "desafio":
