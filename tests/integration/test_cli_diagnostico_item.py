@@ -257,3 +257,22 @@ def test_diagnostico_item_texto(db_com_sessao_diagnostico):
     # Status pode ser acerto, erro ou pulou
     assert "Status:" in texto
     assert "Gabarito:" in texto or "PULEI" in texto or "pendente" in texto
+
+
+def test_iniciar_sem_disciplinas_explicitas(db_com_sessao_diagnostico):
+    """Regressão (Fase 4): `diagnostico --iniciar` sem --disciplinas quebrava
+    com UnboundLocalError (`select` só era importado no ramo --listar)."""
+    _sessao, Sessao, _id_antiga = db_com_sessao_diagnostico
+    escrever, saidas = _capturar()
+
+    rc = cmd_diagnostico(
+        Args(chave="ibge-03-2026", iniciar=True, disciplinas=None, criar_itens=True),
+        escrever=escrever,
+        Sessao=Sessao,
+    )
+
+    assert rc == 0
+    texto = "\n".join(saidas)
+    assert "iniciada para ibge-03-2026" in texto
+    assert "Língua Portuguesa" in texto
+    assert "Matemática" in texto

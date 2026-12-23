@@ -3967,6 +3967,8 @@ def cmd_diagnostico(
     args, escrever: Callable[[str], None] = print, *, Sessao=None
 ) -> int:
     """Diagnóstico de entrada por disciplina dos editais-alvo."""
+    from sqlalchemy import select
+
     Sessao = Sessao or _abrir_db()
     with Sessao() as db:
         if args.listar:
