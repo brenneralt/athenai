@@ -2028,6 +2028,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     pop_k.add_argument("chave", help="chave do edital (ex.: ibge-03-2026)")
 
+    val_k = sub_conhec.add_parser(
+        "validar-competencias",
+        help="validar propostas de conceitos/competências pendentes (aprovação do usuário)",
+    )
+
     show_k = sub_conhec.add_parser("mostrar", help="mostrar detalhes de um documento")
     show_k.add_argument("doc_id", type=int)
     show_k.add_argument("--chunks", action="store_true", help="listar chunks")

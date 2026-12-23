@@ -129,6 +129,35 @@ class TestPopularCompetencias:
         assert len(assertivas) == 1
         assert assertivas[0].direcao == "sustenta"
 
+    def test_validar_propostas_ativa_sem_apagar_origem(self, db_session, cargo):
+        from sqlalchemy import select
+
+        from athenai.questions.competencias import Competency, Concept
+        from athenai.questions.integracao_memoria import (
+            popular_conceitos_competencias,
+            validar_propostas,
+        )
+
+        db = db_session
+        popular_conceitos_competencias(db, cargo.id)
+        db.commit()
+
+        contagem = validar_propostas(db)
+        db.commit()
+        assert contagem == {"conceitos": 3, "competencias": 3, "vinculos": 3}
+        assert all(
+            c.estado == "ativa" and c.origem == "proposta_documento"
+            for c in db.execute(select(Concept)).scalars().all()
+        )
+        assert all(
+            c.estado == "ativa"
+            for c in db.execute(select(Competency)).scalars().all()
+        )
+        # idempotente: nada pendente na segunda rodada
+        assert validar_propostas(db) == {
+            "conceitos": 0, "competencias": 0, "vinculos": 0
+        }
+
     def test_cli_recusa_edital_nao_conferido(self, db_session, cargo, capsys):
         from types import SimpleNamespace
 

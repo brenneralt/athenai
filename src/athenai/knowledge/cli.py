@@ -296,6 +296,29 @@ def cmd_popular_competencias(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validar_competencias(args: argparse.Namespace) -> int:
+    """Fase 3.0b: usuário aprovou a lista — propostas viram ativas."""
+    from athenai.core.audit import registrar_auditoria
+    from athenai.questions.integracao_memoria import validar_propostas
+
+    with get_session() as db:
+        contagem = validar_propostas(db)
+        registrar_auditoria(
+            db,
+            ator="humano",
+            acao="competencias_validadas",
+            entrada={"contagem": contagem},
+            reversivel=True,
+        )
+        db.commit()
+        print(
+            f"✓ Validadas: {contagem['conceitos']} conceito(s), "
+            f"{contagem['competencias']} competência(s), "
+            f"{contagem['vinculos']} vínculo(s) agora ativos"
+        )
+    return 0
+
+
 def cmd_buscar(args: argparse.Namespace) -> int:
     """Busca nos documentos via FTS5."""
     with get_session() as db:
@@ -747,6 +770,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_pop.add_argument("chave", help="Chave do edital (ex.: ibge-03-2026)")
     p_pop.set_defaults(func=cmd_popular_competencias)
+
+    # validar propostas (Fase 3.0b: aprovação humana da lista popular)
+    p_val = sub.add_parser(
+        "validar-competencias",
+        help="Validar todas as propostas de conceitos/competências pendentes",
+    )
+    p_val.set_defaults(func=cmd_validar_competencias)
 
     # buscar
     p_search = sub.add_parser("buscar", help="Buscar nos documentos (FTS5)")

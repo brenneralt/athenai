@@ -623,6 +623,34 @@ def registrar_intervencao_dificuldade(db: Session, dificuldade) -> None:
     db.flush()
 
 
+def validar_propostas(db: Session) -> dict[str, int]:
+    """Valida todas as propostas da fundação (usuário aprovou a lista).
+
+    Conceitos, competências e vínculos em estado `proposta` passam a
+    `ativa` — a origem (`proposta_documento` etc.) é preservada como
+    proveniência de criação; quem valida é o estado, não a origem.
+    Idempotente: sem propostas, retorna zeros.
+    """
+    contagem = {"conceitos": 0, "competencias": 0, "vinculos": 0}
+    for conceito in db.execute(
+        select(Concept).where(Concept.estado == "proposta")
+    ).scalars().all():
+        conceito.estado = "ativa"
+        contagem["conceitos"] += 1
+    for competencia in db.execute(
+        select(Competency).where(Competency.estado == "proposta")
+    ).scalars().all():
+        competencia.estado = "ativa"
+        contagem["competencias"] += 1
+    for vinculo in db.execute(
+        select(CompetencyConcept).where(CompetencyConcept.estado == "proposta")
+    ).scalars().all():
+        vinculo.estado = "ativa"
+        contagem["vinculos"] += 1
+    db.flush()
+    return contagem
+
+
 def linhas_interpretacao(db: Session, assuntos: Iterable[str]) -> list[str]:
     """Linhas rotuladas da interpretação atual (snapshots) para o prompt do Professor."""
     if not tem_tabelas_memoria(db):
