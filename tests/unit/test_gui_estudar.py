@@ -224,14 +224,14 @@ def test_situacao_c_ciclo_sem_sessao(gui, monkeypatch):
     assert "1. Entender" in html and "4. Revisar" in html
 
 
-def test_menu_sem_item_novo(gui, monkeypatch):
-    """/estudar não entra na sidebar: nenhum item fica ativo na página."""
+def test_menu_marca_estudar_ativo(gui, monkeypatch):
+    """/estudar aparece na sidebar e fica marcado como ativo na página."""
     m, cliente = gui
     _fake_cli(monkeypatch, m, _estado(sessao=_sessao(), proximo=_proximo()))
     html = cliente.get("/estudar").text
-    assert 'aria-current="page"' not in html
-    assert 'href="/estudar"' not in html.split(
-        '<ul class="nav-principal">')[1].split("</ul>")[0]
+    nav = html.split('<ul class="nav-principal">')[1].split("</ul>")[0]
+    assert 'href="/estudar"' in nav
+    assert re.search(r'href="/estudar"[^>]*aria-current="page"', nav)
 
 
 def test_pagina_sem_recursos_externos(gui):

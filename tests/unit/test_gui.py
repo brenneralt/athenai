@@ -53,6 +53,8 @@ ORDEM_MENU = [
     "/professores",
     "/simulado",
     "/questoes",
+    "/estudar",
+    "/diagnostico",
     "/ciclo",
     "/foco",
     "/coordenador",
