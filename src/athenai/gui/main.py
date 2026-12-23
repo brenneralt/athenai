@@ -451,7 +451,11 @@ def _resumo() -> dict[str, Any]:
     return {"erros": [_mensagem_de_uso(_texto(result), "resumo")]}
 
 
-def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, Any] | None:
+def _proximo_passo(
+    resumo: dict[str, Any],
+    ciclo: dict[str, Any],
+    jornada_prioritaria: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Um único próximo passo de estudo, derivado só do que já existe.
 
     Prioridade determinística: sessão em andamento do ciclo → revisões
@@ -492,6 +496,13 @@ def _proximo_passo(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict[str, A
         detalhe = f"{minutos} min planejados." if minutos else "Bloco pendente na sequência do ciclo."
         if proximo.get("motivo"):
             detalhe = f"{proximo['motivo']} {detalhe}"
+        if jornada_prioritaria and jornada_prioritaria.get("nome"):
+            _motivos = jornada_prioritaria.get("motivos") or []
+            _porque = f" — {_motivos[0]}" if _motivos else ""
+            detalhe = (
+                f"Jornada prioritária: {jornada_prioritaria['nome']}{_porque}. "
+                + detalhe
+            )
         return {
             "titulo": f"Próximo bloco: {proximo.get('rotulo') or 'bloco do ciclo'}",
             "detalhe": detalhe,
@@ -581,13 +592,17 @@ def _tour_primeiro_acesso(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     resumo = _resumo()
-    ciclo = _ciclo_status()
+    ranking = _jornadas_ranking()
+    topo = ranking[0] if ranking else None
+    # Fase 5 (ADR-015 Etapa 3): o passo vem da jornada prioritária do
+    # ranking quando ela tem plano; sem ranking, vale o ciclo global.
+    ciclo = _ciclo_status(topo.get("journey_id") if topo and topo.get("plano_id") else None)
     return templates.TemplateResponse(
         request,
         "dashboard.html",
         {
             "r": resumo,
-            "passo": _proximo_passo(resumo, ciclo),
+            "passo": _proximo_passo(resumo, ciclo, jornada_prioritaria=topo),
             "tour": _tour_primeiro_acesso(resumo, ciclo),
         },
     )
@@ -1658,9 +1673,26 @@ async def plano_gerar(
 
 # ===== Ciclo de estudos (ADR-010) =====
 
-def _ciclo_status() -> dict[str, Any]:
+def _jornadas_ranking() -> list[dict[str, Any]]:
+    """Ranking de atenção entre jornadas via CLI (`jornadas listar --json`)."""
+    result = run_cli(["jornadas", "listar", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            dados = json.loads(saida)
+            if isinstance(dados, dict) and isinstance(dados.get("jornadas"), list):
+                return dados["jornadas"]
+        except json.JSONDecodeError:
+            pass
+    return []
+
+
+def _ciclo_status(journey_id: int | None = None) -> dict[str, Any]:
     """Estado do ciclo via `athenai ciclo status --json` (fonte única: o CLI)."""
-    result = run_cli(["ciclo", "status", "--json"])
+    args = ["ciclo", "status", "--json"]
+    if journey_id is not None:
+        args += ["--journey-id", str(journey_id)]
+    result = run_cli(args)
     if result["stdout"].strip():
         try:
             dados = json.loads(result["stdout"])

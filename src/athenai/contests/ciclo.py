@@ -806,6 +806,150 @@ def _pre_requisito_desbloqueado(db: Session, topico: Topic) -> bool:
         return False
 
 
+# Fase 5 (ADR-015 Etapa 3): pesos da camada estratégica — heurística
+# transparente v1, nunca probabilidade. Urgência e lacuna dominam;
+# revisões vencidas e importância declarada entram como reforço.
+_RANK_PESOS = {"urgencia": 0.35, "lacuna": 0.35, "revisoes": 0.15, "importancia": 0.15}
+_RANK_HORIZONTE_DIAS = 180
+
+
+def rankear_jornadas(db: Session, *, hoje: date | None = None) -> list[dict]:
+    """Ranking determinístico de atenção entre jornadas ativas (ADR-015 Etapa 3).
+
+    Para cada jornada ativa: urgência (prazo), lacuna medida (snapshot
+    com precedência sobre o domínio legado; desconhecida = neutra 0,5),
+    cartões de revisão vencidos dos tópicos do plano, bloqueio sob
+    demanda observado, importância declarada e sobreposição de conteúdo
+    com outra jornada. Retorna lista ordenada (score desc) com os
+    motivos legíveis — o código escolhe, o LLM nunca.
+    """
+    from athenai.profile.jornadas import jornadas_ativas
+
+    hoje = hoje or date.today()
+    jornadas = jornadas_ativas(db)
+    itens: list[dict] = []
+
+    textos_por_jornada: dict[int, set[str]] = {}
+    dados: list[dict] = []
+    for jornada in jornadas:
+        plano = plano_ativo(db, journey_id=jornada.id)
+        topicos = []
+        if plano is not None:
+            vistos: set[int] = set()
+            for bloco in plano.sequencia:
+                if bloco.topico_id is not None and bloco.topico_id not in vistos:
+                    vistos.add(bloco.topico_id)
+                    if bloco.topico is not None:
+                        topicos.append(bloco.topico)
+        textos = {(t.disciplina.nome if t.disciplina else "", t.texto) for t in topicos}
+        textos_por_jornada[jornada.id] = {texto for _d, texto in textos}
+        dados.append({"jornada": jornada, "plano": plano, "topicos": topicos})
+
+    for item in dados:
+        jornada, plano, topicos = item["jornada"], item["plano"], item["topicos"]
+        motivos: list[str] = []
+
+        if jornada.prazo is None:
+            urgencia = 0.2
+            motivos.append("sem prazo definido")
+        else:
+            dias = (jornada.prazo - hoje).days
+            urgencia = max(0.1, min(1.0, 1.0 - dias / _RANK_HORIZONTE_DIAS)) if dias > 0 else 1.0
+            motivos.append(f"prazo em {dias} dia(s)" if dias >= 0 else "prazo vencido")
+
+        lacunas: list[float] = []
+        for topico in topicos:
+            valor = None
+            try:
+                from athenai.questions.integracao_memoria import (
+                    snapshot_desempenho_por_assunto,
+                )
+
+                valor = snapshot_desempenho_por_assunto(db, topico.texto)
+            except Exception:
+                valor = None
+            if valor is None and topico.dominio is not None:
+                valor = topico.dominio
+            if valor is not None:
+                lacunas.append(1.0 - valor)
+        if lacunas:
+            lacuna_fator = max(0.0, min(1.0, sum(lacunas) / len(lacunas)))
+            motivos.append(f"lacuna medida de {lacuna_fator:.0%}")
+        else:
+            lacuna_fator = 0.5
+            motivos.append("sem medição ainda")
+
+        chaves = {
+            f"assunto:{t.disciplina.nome}:{t.texto}"
+            for t in topicos
+            if t.disciplina is not None
+        }
+        vencidos = 0
+        if chaves:
+            vencidos = len(
+                db.execute(
+                    select(SpacedRepetitionCard).where(
+                        SpacedRepetitionCard.escopo_tipo == "assunto",
+                        SpacedRepetitionCard.escopo_chave.in_(chaves),
+                        SpacedRepetitionCard.proxima_revisao <= hoje,
+                    )
+                ).scalars().all()
+            )
+        revisoes_fator = min(vencidos / 10, 1.0)
+        if vencidos:
+            motivos.append(f"{vencidos} revisão(ões) vencida(s)")
+
+        bloqueios = sum(
+            1 for t in topicos if pre_requisitos_bloqueantes(db, t.id)
+        )
+        if bloqueios:
+            motivos.append("bloqueio de pré-requisito observado")
+
+        importancia = 1.0 / max(1, jornada.prioridade_declarada or 1)
+        if (jornada.prioridade_declarada or 1) <= 1:
+            motivos.append("prioridade declarada máxima")
+
+        sobrepoe = any(
+            textos_por_jornada[jornada.id] & outros
+            for oid, outros in textos_por_jornada.items()
+            if oid != jornada.id
+        )
+        if sobrepoe:
+            motivos.append("conteúdo compartilhado com outra jornada")
+
+        score = (
+            _RANK_PESOS["urgencia"] * urgencia
+            + _RANK_PESOS["lacuna"] * lacuna_fator
+            + _RANK_PESOS["revisoes"] * revisoes_fator
+            + _RANK_PESOS["importancia"] * importancia
+            + (0.1 if bloqueios else 0.0)
+            + (0.05 if sobrepoe else 0.0)
+        )
+        itens.append(
+            {
+                "journey_id": jornada.id,
+                "nome": jornada.nome,
+                "tipo": jornada.tipo,
+                "prazo": jornada.prazo.isoformat() if jornada.prazo else None,
+                "prioridade_declarada": jornada.prioridade_declarada,
+                "plano_id": plano.id if plano else None,
+                "score": round(min(score, 1.0), 4),
+                "motivos": motivos,
+            }
+        )
+
+    itens.sort(
+        key=lambda i: (
+            -i["score"],
+            i["prazo"] is None,
+            i["prazo"] or "9999-12-31",
+            i["prioridade_declarada"],
+            i["journey_id"],
+        )
+    )
+    return itens
+
+
 def atividade_sugerida_topico(db: Session, topico: Topic | None) -> str:
     """Atividade sugerida pelo estado de evidência do tópico (Fase 3.2).
 
@@ -1967,9 +2111,9 @@ def _motivo_recomendacao(
     return "Próximo bloco da sequência do ciclo."
 
 
-def estado_ciclo(db: Session) -> dict:
+def estado_ciclo(db: Session, journey_id: int | None = None) -> dict:
     """Estado completo do ciclo para a interface (`--json`)."""
-    plano = plano_ativo(db)
+    plano = plano_ativo(db, journey_id=journey_id)
 
     if plano is None:
         return {

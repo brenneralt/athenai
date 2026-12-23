@@ -195,7 +195,7 @@ def test_dashboard_passo_sessao_em_andamento(gui, monkeypatch):
         "erros": [], "revisoes": {"pendentes": 0, "proxima": None},
         "desempenho": {"por_disciplina": []},
     })
-    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo(
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda *a, **k: _payload_ciclo(
         sessao_em_andamento={
             "block_id": 2, "rotulo": "Matemática — Porcentagem", "inicio": "13/12 15:25",
         },
@@ -218,7 +218,7 @@ def test_dashboard_passo_revisoes_vencidas(gui, monkeypatch):
         "erros": [], "revisoes": {"pendentes": 2, "proxima": "2026-12-13"},
         "desempenho": {"por_disciplina": []},
     })
-    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda *a, **k: _payload_ciclo())
 
     html = cliente.get("/").text
 
@@ -240,7 +240,7 @@ def test_tour_aparece_para_usuario_novo(gui, monkeypatch):
         "conhecimento": {"documentos": 0, "trechos": 0},
         "desempenho": {"tentativas": 0, "por_disciplina": []},
     })
-    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda *a, **k: _payload_ciclo())
 
     html = cliente.get("/").text
 
@@ -263,7 +263,7 @@ def test_tour_some_quando_usuario_ja_estudou(gui, monkeypatch):
         "conhecimento": {"documentos": 0, "trechos": 0},
         "desempenho": {"tentativas": 12, "por_disciplina": []},
     })
-    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda *a, **k: _payload_ciclo())
 
     html = cliente.get("/").text
 
@@ -281,7 +281,7 @@ def test_tour_permanece_ate_primeiro_bloco(gui, monkeypatch):
         "conhecimento": {"documentos": 3, "trechos": 40},
         "desempenho": {"tentativas": 0, "por_disciplina": []},
     })
-    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda *a, **k: _payload_ciclo())
 
     html = cliente.get("/").text
 
@@ -299,7 +299,7 @@ def test_tour_passo_concluido_marcado(gui, monkeypatch):
         "conhecimento": {"documentos": 0, "trechos": 0},
         "desempenho": {"tentativas": 0, "por_disciplina": []},
     })
-    monkeypatch.setattr(modulo, "_ciclo_status", lambda: _payload_ciclo())
+    monkeypatch.setattr(modulo, "_ciclo_status", lambda *a, **k: _payload_ciclo())
 
     html = cliente.get("/").text
 

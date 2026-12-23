@@ -1044,7 +1044,7 @@ def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None,
     """
     from athenai.contests import ciclo as mod_ciclo
 
-    estado = mod_ciclo.estado_ciclo(db)
+    estado = mod_ciclo.estado_ciclo(db, journey_id=getattr(args, "journey_id", None))
     if aviso:
         estado = {"aviso": aviso, **estado}
     if getattr(args, "json", False):
@@ -1061,6 +1061,30 @@ def _imprimir_ciclo(db, args, escrever, mensagem: str | None = None,
     escrever(mod_ciclo.resumo_texto(estado))
     if resumo_sessao is not None:
         escrever(mod_ciclo.resumo_sessao_texto(resumo_sessao))
+
+
+def cmd_jornadas(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> int:
+    """Ranking determinístico de atenção entre jornadas (ADR-015 Etapa 3)."""
+    from athenai.contests.ciclo import rankear_jornadas
+
+    Sessao = Sessao or _abrir_db()
+    with Sessao() as db:
+        ranking = rankear_jornadas(db)
+        if getattr(args, "json", False):
+            escrever(json.dumps({"jornadas": ranking}, ensure_ascii=False, indent=2))
+            return 0
+        if not ranking:
+            escrever("Nenhuma jornada ativa.")
+            return 0
+        escrever("Jornadas por prioridade de atenção:")
+        for i, item in enumerate(ranking, 1):
+            escrever(
+                f"{i}. [{item['tipo']}] {item['nome']} — score {item['score']:.2f}"
+                + (f" · prazo {item['prazo']}" if item["prazo"] else "")
+            )
+            for motivo in item["motivos"]:
+                escrever(f"   - {motivo}")
+        return 0
 
 
 def cmd_ciclo(args, escrever: Callable[[str], None] = print, *, Sessao=None) -> int:
@@ -1760,6 +1784,8 @@ def main(argv: list[str] | None = None) -> int:
 
     c_status = sub_ciclo.add_parser("status", help="mostrar ciclo, próximo bloco e sequência")
     c_status.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+    c_status.add_argument("--journey-id", type=int, default=None,
+                          help="jornada específica (padrão: plano ativo global)")
 
     c_bloco_iniciar = sub_ciclo.add_parser("bloco-iniciar", help="iniciar sessão de estudo no próximo bloco")
     c_bloco_iniciar.add_argument("--bloco", type=int, default=None, help="ID interno do bloco (padrão: o próximo)")
@@ -2002,6 +2028,11 @@ def main(argv: list[str] | None = None) -> int:
     tent_q.add_argument("--json", action="store_true", help="saída estruturada para a interface")
 
     # Conhecimento / Knowledge Engine (Fase 3, GEMINI 14.4)
+    jorn = sub.add_parser("jornadas", help="jornadas simultâneas: ranking de atenção (ADR-015 Etapa 3)")
+    sub_jorn = jorn.add_subparsers(dest="subcomando", required=True)
+    jorn_listar = sub_jorn.add_parser("listar", help="listar jornadas ativas por prioridade de atenção")
+    jorn_listar.add_argument("--json", action="store_true", help="saída estruturada para a interface")
+
     conhec = sub.add_parser("conhecimento", help="Knowledge Engine: ingestão, busca, Q&A (Fase 3)")
     sub_conhec = conhec.add_subparsers(dest="subcomando", required=True)
 
@@ -2295,6 +2326,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.comando == "ciclo":
         return cmd_ciclo(args)
+
+    if args.comando == "jornadas":
+        return cmd_jornadas(args)
 
     if args.comando == "biblioteca":
         if args.subcomando == "listar":
