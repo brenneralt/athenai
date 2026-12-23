@@ -2128,7 +2128,14 @@ async def foco_config_definir_padrao(request: Request, id: int = Form(...)):
 
 @app.get("/conhecimento", response_class=HTMLResponse)
 async def conhecimento_page(request: Request):
-    return templates.TemplateResponse(request, "conhecimento.html", {"r": _resumo()})
+    documentos, erro_documentos = _lista_cli(
+        ["conhecimento", "listar", "--json", "--limite", "200"]
+    )
+    return templates.TemplateResponse(
+        request,
+        "conhecimento.html",
+        {"r": _resumo(), "documentos": documentos, "erro_documentos": erro_documentos},
+    )
 
 
 @app.post("/conhecimento/importar")
@@ -2187,6 +2194,14 @@ async def conhecimento_perguntar(
     if oportunidade_id is not None:
         args += ["--oportunidade", str(oportunidade_id)]
     return cmd_result(run_cli(args))
+
+
+@app.post("/conhecimento/remover")
+async def conhecimento_remover(doc_id: int = Form(...)):
+    # A confirmação real acontece no navegador (hx-confirm nomeando o
+    # arquivo e seus trechos); aqui o `--forcar` só informa ao CLI que a
+    # pergunta interativa já foi respondida — a GUI não é interativa.
+    return cmd_result(run_cli(["conhecimento", "remover", str(doc_id), "--forcar"]))
 
 
 # ===== Editais e Trilhas (ADR-006) =====

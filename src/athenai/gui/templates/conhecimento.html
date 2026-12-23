@@ -72,6 +72,39 @@
     </div>
 </div>
 
+<div class="card mb-4">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-collection"></i> Documentos no acervo ({{ documentos|default([])|length }})</h5></div>
+    <div class="card-body">
+        {% if erro_documentos %}
+            <p class="text-muted mb-0"><i class="bi bi-exclamation-triangle"></i> Não foi possível listar os documentos: {{ erro_documentos }}</p>
+        {% elif documentos %}
+            {% for doc in documentos %}
+            <div class="d-flex justify-content-between align-items-center border-bottom py-2">
+                <div>
+                    <strong>{{ doc.filename }}</strong>
+                    <span class="text-muted">
+                        {{ doc.total_chunks }} trecho(s) · {{ doc.total_pages }} pág(s)
+                        {% if doc.disciplina_nome %} · {{ doc.disciplina_nome }}{% endif %}
+                        {% if doc.assunto_texto %} · {{ doc.assunto_texto }}{% endif %}
+                    </span>
+                </div>
+                <button class="btn btn-sm btn-outline-danger ms-2"
+                        title="Excluir documento do acervo"
+                        hx-post="/conhecimento/remover"
+                        hx-vals='{"doc_id": {{ doc.id }}}'
+                        hx-confirm="Excluir '{{ doc.filename }}' e {{ doc.total_chunks }} trecho(s) do acervo do Professor?"
+                        hx-target="#c-result"
+                        hx-on::after-request="if(event.detail.successful){location.reload();}">
+                    <i class="bi bi-trash"></i> Excluir
+                </button>
+            </div>
+            {% endfor %}
+        {% else %}
+            <p class="text-muted mb-0">Nenhum documento importado ainda — use “Importar PDF” acima.</p>
+        {% endif %}
+    </div>
+</div>
+
 <div class="card">
     <div class="card-header"><h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5></div>
     <div class="card-body"><div id="c-result" class="output-area p-3 monospace"></div></div>

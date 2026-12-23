@@ -64,6 +64,23 @@ def gui(tmp_path, monkeypatch):
     importlib.reload(m)
 
 
+def _criar_tabela_fts(db):
+    """Cria a FTS5 virtual (schema da migration) num banco de `create_all`.
+
+    Sem ela, ingestão (limpa a FTS antes de indexar) e remoção quebram
+    com "no such table: document_chunk_fts" — em banco migrado ela existe.
+    """
+    from sqlalchemy import text
+
+    db.execute(text(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS document_chunk_fts USING fts5("
+        "chunk_id UNINDEXED, document_id UNINDEXED, chunk_index UNINDEXED,"
+        " page_start UNINDEXED, page_end UNINDEXED, text_clean,"
+        " tokenize='unicode61')"
+    ))
+    db.commit()
+
+
 def _args(caminho: str, oportunidade=None, edital=None, recursivo=False,
           disciplina=None, assunto=None):
     return SimpleNamespace(
@@ -417,3 +434,96 @@ def test_formulario_conhecimento_sem_value_fixo():
     )
     assert 'id="c-oportunidade" value="1"' not in html.replace("\n", " ")
     assert 'id="c-edital" value="1"' not in html.replace("\n", " ")
+
+
+# ===== GUI: listar documentos + excluir do acervo =====
+
+
+def test_remover_gui_chama_cli_com_forcar(gui, monkeypatch):
+    """Excluir na GUI delega ao mesmo `conhecimento remover` do CLI."""
+    m, cliente = gui
+    chamadas = _falso_cli_gravador(monkeypatch, m)
+
+    resposta = cliente.post("/conhecimento/remover", data={"doc_id": "7"})
+
+    assert resposta.status_code == 200
+    assert chamadas == [["conhecimento", "remover", "7", "--forcar"]]
+
+
+def test_pagina_conhecimento_lista_documentos_com_excluir(gui, monkeypatch):
+    """A página mostra os documentos reais (via CLI --json) com botão Excluir."""
+    import json as _json
+
+    m, cliente = gui
+
+    def fake(args, *a, **k):
+        if len(args) > 1 and args[1] == "listar":
+            return {
+                "exit_code": 0,
+                "stdout": _json.dumps([{
+                    "id": 7, "filename": "apostila.pdf", "total_chunks": 42,
+                    "total_pages": 10, "status": "ready", "doc_type": "pdf",
+                    "disciplina_nome": "Matemática", "assunto_texto": "Frações",
+                }]),
+                "stderr": "",
+                "success": True,
+            }
+        return {"exit_code": 0, "stdout": "ok", "stderr": "", "success": True}
+
+    monkeypatch.setattr(m, "run_cli", fake)
+    resposta = cliente.get("/conhecimento")
+
+    assert resposta.status_code == 200
+    assert "apostila.pdf" in resposta.text
+    assert "Matemática" in resposta.text
+    assert "/conhecimento/remover" in resposta.text
+    assert "Excluir" in resposta.text
+
+
+def test_remover_gui_e2e_remove_do_banco(gui, tmp_path):
+    """Ponta a ponta (CLI real via subprocesso): POST remover apaga o documento."""
+    from athenai.core.database import get_session
+    from athenai.knowledge.ingestion import ingest_file
+
+    _m, cliente = gui
+    arquivo = tmp_path / "para-excluir.txt"
+    arquivo.write_text("conteúdo de teste para exclusão via GUI. " * 5, encoding="utf-8")
+    with get_session() as db:
+        _criar_tabela_fts(db)
+        doc = ingest_file(db, str(arquivo))
+        db.commit()
+        doc_id = doc.id
+
+    resposta = cliente.post("/conhecimento/remover", data={"doc_id": str(doc_id)})
+
+    assert resposta.status_code == 200
+    with get_session() as db:
+        from athenai.knowledge.models import Document
+
+        assert db.get(Document, doc_id) is None
+
+
+def test_listar_json_nao_quebra_e_traz_disciplina(db_conhecimento, tmp_path, capsys):
+    """Regressão: `--json` do listar referenciava `doc.edital_id` (atributo
+    inexistente) e quebrava com AttributeError — o caminho nunca rodava
+    porque o parser do knowledge não declarava a flag."""
+    import json as _json
+
+    from athenai.core.database import get_session
+    from athenai.knowledge import cli as kcli
+    from athenai.knowledge.ingestion import ingest_file
+
+    arquivo = tmp_path / "listavel.txt"
+    arquivo.write_text("conteúdo listável em json. " * 5, encoding="utf-8")
+    with get_session() as db:
+        _criar_tabela_fts(db)
+        ingest_file(db, str(arquivo), disciplina_nome="Matemática")
+        db.commit()
+
+    codigo = kcli.cmd_listar(SimpleNamespace(
+        oportunidade=None, edital=None, status=None, limite=50, json=True,
+    ))
+    assert codigo == 0
+    dados = _json.loads(capsys.readouterr().out)
+    assert dados[0]["filename"] == "listavel.txt"
+    assert dados[0]["disciplina_nome"] == "Matemática"

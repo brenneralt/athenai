@@ -152,7 +152,7 @@ def cmd_listar(args: argparse.Namespace) -> int:
         if args.oportunidade:
             query = query.filter(Document.opportunity_id == args.oportunidade)
         if args.edital:
-            query = query.filter(Document.edital_id == args.edital)
+            query = query.filter(Document.notice_version_id == args.edital)
         if args.status:
             query = query.filter(Document.status == args.status)
 
@@ -183,8 +183,9 @@ def cmd_listar(args: argparse.Namespace) -> int:
                     "processed_at": doc.processed_at.isoformat() if doc.processed_at else None,
                     "error_message": doc.error_message,
                     "opportunity_id": doc.opportunity_id,
-                    "edital_id": doc.edital_id,
                     "notice_version_id": doc.notice_version_id,
+                    "disciplina_nome": doc.disciplina_nome,
+                    "assunto_texto": doc.assunto_texto,
                 })
             print(json.dumps(linhas, ensure_ascii=False))
         else:
@@ -685,6 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--edital", type=int, help="Filtrar por edital")
     p_list.add_argument("--status", choices=["pending", "processing", "ready", "error"], help="Filtrar por status")
     p_list.add_argument("--limite", type=int, default=50, help="Limite de resultados")
+    p_list.add_argument("--json", action="store_true", help="Saída estruturada para a interface")
     p_list.set_defaults(func=cmd_listar)
 
     # mostrar
