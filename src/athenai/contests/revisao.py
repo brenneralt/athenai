@@ -18,6 +18,7 @@ Regras (9.2):
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -480,6 +481,35 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
     return criados
 
 
+_MARCADOR_PROGRAMA_RE = re.compile(
+    r"(?:^|(?<=\.\s))(IX|X{1,3}|VI{1,3}|IV|V|I{1,3})\s*[-–—]\s+"
+)
+
+
+def _dividir_itens_programa(texto: str) -> list[str]:
+    """Divide um bloco de programa em tópicos pelos itens numerados (I-, II-, …).
+
+    A extração nem sempre separa o conteúdo programático em itens: às
+    vezes vem o programa inteiro como um único campo. Com 3+ marcadores
+    romanos em sequência, cada segmento vira um tópico (sem o marcador);
+    sem marcadores suficientes, o texto permanece um tópico só — nunca
+    se inventa divisão onde o edital não numerou.
+    """
+    if not texto:
+        return []
+    marcas = list(_MARCADOR_PROGRAMA_RE.finditer(texto))
+    if len(marcas) < 3:
+        return [texto]
+    partes: list[str] = []
+    for i, marca in enumerate(marcas):
+        inicio = marca.end()
+        fim = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
+        trecho = texto[inicio:fim].strip().rstrip(".").strip()
+        if trecho:
+            partes.append(trecho)
+    return partes if len(partes) >= 3 else [texto]
+
+
 def _materializar_disciplinas_cargo(
     db: Session,
     pos: Position,
@@ -553,13 +583,17 @@ def _materializar_disciplinas_cargo(
                 texto = correcao_encontrada if correcao_encontrada else item.get("valor")
                 pagina = item.get("pagina")
                 if texto:
-                    db.add(
-                        Topic(
-                            discipline_id=disciplina.id,
-                            texto=texto,
-                            pagina=pagina,
+                    # Programa inteiro num campo só (extração em bloco)
+                    # vira um tópico por item numerado — ver
+                    # `_dividir_itens_programa`.
+                    for parte in _dividir_itens_programa(texto):
+                        db.add(
+                            Topic(
+                                discipline_id=disciplina.id,
+                                texto=parte,
+                                pagina=pagina,
+                            )
                         )
-                    )
 
 
 def _materializar_requirements_cargo(
