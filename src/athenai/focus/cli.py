@@ -379,6 +379,12 @@ def _cmd_ativar(args, escrever: Callable[[str], None] = print) -> int:
         attributes.flag_modified(sessao, "perfil_snapshot")
         db.commit()
 
+        # Sessão com prazo previsto (--duracao): o daemon é quem expira
+        # a sessão e remove o bloqueio no tempo previsto. Garante que
+        # ele esteja rodando antes de retornar (best-effort).
+        if prevista_terminar is not None:
+            _garantir_daemon()
+
         if args.json:
             _escrever_json({
                 "sessao_id": sessao.id,
@@ -572,6 +578,22 @@ def _daemon_rodando() -> bool:
         except (ValueError, ProcessLookupError, PermissionError):
             pass
     return False
+
+
+def _garantir_daemon() -> bool:
+    """Garante que o daemon de expiração esteja rodando.
+
+    A sessão com `prevista_terminar_em` só é encerrada (status EXPIRADA
+    e bloqueio removido) pelo daemon. Sem ele, o foco ficaria ativo
+    para sempre. Best-effort: falha de spawn não derruba a ativação.
+    """
+    if _daemon_rodando():
+        return True
+    try:
+        _cmd_daemon_start(argparse.Namespace(intervalo=None))
+    except Exception:
+        return False
+    return _daemon_rodando()
 
 
 def _cmd_daemon_start(args, escrever: Callable[[str], None] = print) -> int:

@@ -1352,3 +1352,102 @@ def test_desativar_sem_sessao_e_sem_historico(tmp_path, monkeypatch):
     assert mod_cli._cmd_desativar(args, escrever=saidas.append) == 0
     assert saidas == ["Nenhuma sessão de foco ativa."]
     engine.dispose()
+
+
+# =============================================================================
+# Daemon automático na ativação com --duracao (expiração pelo daemon)
+# =============================================================================
+
+
+def _setup_cli_ativar(tmp_path, monkeypatch):
+    """Cria banco temporário, perfil padrão e stub de FocusBlocker."""
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _factory_tmp(tmp_path)
+    with factory() as db:
+        perfil = _perfil(db)
+        cfg = _obter_config(db)
+        cfg.perfil_padrao_id = perfil.id
+        db.commit()
+    monkeypatch.setattr(mod_cli, "_sessao", lambda: factory)
+
+    class _BlockerFake:
+        def __init__(self, perfil, whitelist=None):
+            pass
+
+        def aplicar(self):
+            return _resultado_aplicacao_ok()
+
+    monkeypatch.setattr(mod_cli, "FocusBlocker", _BlockerFake)
+    return factory, engine
+
+
+def test_garantir_daemon_aciona_start_quando_nao_rodando(monkeypatch):
+    """Sem daemon rodando: `_garantir_daemon` chama `_cmd_daemon_start`
+    (via Namespace com intervalo None) e devolve True se o "daemon"
+    passar a existir."""
+    import argparse
+
+    import athenai.focus.cli as mod_cli
+
+    chamadas = []
+    estado = {"rodando": False}
+
+    def _fake_start(args, escrever=None):
+        chamadas.append(args)
+        estado["rodando"] = True
+        return 0
+
+    monkeypatch.setattr(mod_cli, "_daemon_rodando", lambda: estado["rodando"])
+    monkeypatch.setattr(mod_cli, "_cmd_daemon_start", _fake_start)
+
+    assert mod_cli._garantir_daemon() is True
+    assert len(chamadas) == 1
+    assert isinstance(chamadas[0], argparse.Namespace)
+    assert chamadas[0].intervalo is None
+
+
+def test_garantir_daemon_nao_aciona_quando_rodando(monkeypatch):
+    """Daemon já rodando: `_garantir_daemon` não dispara novo start."""
+    import athenai.focus.cli as mod_cli
+
+    chamado = []
+    monkeypatch.setattr(mod_cli, "_daemon_rodando", lambda: True)
+    monkeypatch.setattr(mod_cli, "_cmd_daemon_start", lambda *a, **k: chamado.append(a))
+    assert mod_cli._garantir_daemon() is True
+    assert chamado == []
+
+
+def test_ativar_com_duracao_gera_daemon(tmp_path, monkeypatch):
+    """`foco ativar --duracao N` garante o daemon rodando: só o daemon
+    expira a sessão no tempo previsto e remove o bloqueio."""
+    from types import SimpleNamespace
+
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _setup_cli_ativar(tmp_path, monkeypatch)
+    chamadas = []
+    monkeypatch.setattr(mod_cli, "_garantir_daemon", lambda: chamadas.append(1) or True)
+
+    args = SimpleNamespace(perfil=None, forcar=False, bloco=None, duracao=30, json=False)
+    saidas: list[str] = []
+    assert mod_cli._cmd_ativar(args, escrever=saidas.append) == 0
+    assert len(chamadas) == 1
+    engine.dispose()
+
+
+def test_ativar_sem_duracao_nao_gera_daemon(tmp_path, monkeypatch):
+    """Sem --duracao não há garantia de daemon (nada define prazo)."""
+    from types import SimpleNamespace
+
+    import athenai.focus.cli as mod_cli
+
+    factory, engine = _setup_cli_ativar(tmp_path, monkeypatch)
+    chamadas = []
+    monkeypatch.setattr(mod_cli, "_garantir_daemon", lambda: chamadas.append(1) or True)
+
+    args = SimpleNamespace(perfil=None, forcar=False, bloco=None, duracao=None, json=False)
+    saidas: list[str] = []
+    assert mod_cli._cmd_ativar(args, escrever=saidas.append) == 0
+    assert chamadas == []
+    engine.dispose()
