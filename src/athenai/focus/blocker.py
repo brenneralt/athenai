@@ -58,6 +58,7 @@ class DependenciaFaltandoError(BlockerError):
 # gnome, MATE o mate, KDE o kde, LXDE/LXQt o lxpolkit; o GNOME também
 # hospeda o agente dentro do gnome-shell.
 _AGENTES_POLKIT = (
+    "polkitd",
     "polkit-gnome-authentication-agent",
     "polkit-mate-authentication-agent",
     "polkit-kde-authentication-agent",

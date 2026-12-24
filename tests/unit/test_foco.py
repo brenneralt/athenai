@@ -1216,6 +1216,41 @@ def test_tem_agente_polkit_devolve_bool():
     assert isinstance(mod_blocker._tem_agente_polkit(), bool)
 
 
+def test_detector_reconhece_polkitd(monkeypatch):
+    """Cinnamon/X11 hospeda apenas polkitd no /proc neste desktop.
+
+    O detector antigo só conhecia agentes de autenticação completos (gnome,
+    mate, kde, lxpolkit) e pulava pkexec para o sudo sem tty. polkitd sozinho
+    é evidencia suficiente de que o desktop dispõe de Polkit.
+    """
+    import builtins
+
+    def _fake_listdir(_path):
+        return ["1129"]
+
+    def _fake_open(path, *a, **k):
+        class _Arquivo:
+            def read(self):
+                return b"/usr/lib/polkit-1/polkitd --no-debug"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        return _Arquivo()
+
+    monkeypatch.setattr(mod_blocker.os, "listdir", _fake_listdir)
+    monkeypatch.setattr(mod_blocker.os, "listdir", _fake_listdir)
+    monkeypatch.setattr(mod_blocker, "open", _fake_open, raising=False)
+
+    # Mock direto do /proc: usa builtins.open porque o módulo chama open(...)
+    monkeypatch.setattr("builtins.open", _fake_open)
+
+    assert mod_blocker._tem_agente_polkit() is True
+
+
 def test_msg_aplicacao_avisa_quando_bloqueio_permanece():
     """`desativado` com camada falhando não pode dizer só "foco desativado".
 
