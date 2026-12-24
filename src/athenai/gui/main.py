@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -1233,13 +1233,15 @@ async def simulado_responder(
     ordem: int = Form(...),
     resposta: str = Form(...),
     tempo_segundos: int | None = Form(None),
-    confianca: int | None = Form(None),
+    confianca: str | int | None = Form(None),
 ):
     args = ["simulado", "responder", str(simulado_id), str(ordem), resposta]
     if tempo_segundos is not None:
         args += ["--tempo", str(tempo_segundos)]
     if confianca is not None:
-        args += ["--confianca", str(confianca)]
+        mapa = {"chutei": 25, "acho": 60, "certeza": 100}
+        confianca_efetiva = mapa.get(str(confianca), confianca)
+        args += ["--confianca", str(confianca_efetiva)]
     resultado = run_cli(args)
     if not resultado["success"]:
         return cmd_result(resultado)
@@ -1248,7 +1250,16 @@ async def simulado_responder(
     item_result = run_cli(["simulado", "item", str(simulado_id), str(ordem), "--json"])
     import json
     item = json.loads(_texto(item_result))
-    return templates.TemplateResponse(request, "_simulado_item.html", {"item": item})
+    return templates.TemplateResponse(
+        request,
+        "_questao_tela.html",
+        {
+            "item": item,
+            "modo": "simulado",
+            "simulado_id": simulado_id,
+            "ordem": ordem,
+        },
+    )
 
 
 @app.post("/simulado/concluir")
@@ -1275,7 +1286,16 @@ async def simulado_item(request: Request, simulado_id: int, ordem: int):
 
     import json
     item = json.loads(_texto(resultado))
-    return templates.TemplateResponse(request, "_simulado_item.html", {"item": item})
+    return templates.TemplateResponse(
+        request,
+        "_questao_tela.html",
+        {
+            "item": item,
+            "modo": "simulado",
+            "simulado_id": simulado_id,
+            "ordem": ordem,
+        },
+    )
 
 
 # ===== Diagnóstico =====
@@ -1283,42 +1303,130 @@ async def simulado_item(request: Request, simulado_id: int, ordem: int):
 @app.get("/diagnostico", response_class=HTMLResponse)
 async def diagnostico_page(request: Request):
     lista = run_cli(["diagnostico", "--listar"])
+    texto_lista = _texto(lista) if lista["success"] else ""
     return templates.TemplateResponse(
         request,
         "diagnostico.html",
-        {"sessoes": {"raw": _texto(lista) if lista["success"] else ""}},
+        {
+            "sessoes": {"raw": texto_lista},
+            "sessao_em_andamento": "⏳" in texto_lista,
+        },
+    )
+
+
+@app.post("/diagnostico/comecar", response_class=HTMLResponse)
+async def diagnostico_comecar(request: Request):
+    """Começa ou continua o diagnóstico sem exigir IDs ou campos técnicos.
+
+    - Se existe sessão em andamento, continua a próxima questão não respondida.
+    - Se não existe, cria sessão nova com o edital conferido mais recente e
+      suas disciplinas, 5 questões por disciplina.
+    """
+    import json
+
+    from sqlalchemy import select
+
+    from athenai.core.database import make_engine, make_session_factory
+    from athenai.questions.models import DiagnosticSession, DiagnosticItem
+
+    engine = make_engine(_DB_PATH)
+    Sessao = make_session_factory(engine)
+    with Sessao() as db:
+        sessoes = list(db.execute(
+            select(DiagnosticSession)
+            .where(DiagnosticSession.estado == "em_andamento")
+            .order_by(DiagnosticSession.criado_em.asc(), DiagnosticSession.id.asc())
+        ).scalars())
+
+        for sessao in sessoes:
+            itens = list(db.execute(
+                select(DiagnosticItem)
+                .where(DiagnosticItem.sessao_id == sessao.id)
+                .order_by(DiagnosticItem.id)
+            ).scalars())
+
+            for idx, item in enumerate(itens, start=1):
+                if not item.resposta:
+                    return RedirectResponse(
+                        url=f"/diagnostico/{sessao.id}/item/{idx}",
+                        status_code=303,
+                    )
+
+    resultado = run_cli([
+        "diagnostico",
+        "--iniciar",
+        "--qtd",
+        "5",
+        "--criar-itens",
+        "--json",
+    ])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "diagnostico.html",
+            {"sessoes": {"raw": ""}, "erro": _texto(resultado), "sessao_em_andamento": False},
+            status_code=400,
+        )
+
+    dados = json.loads(_texto(resultado))
+    sessao_id = int(dados["sessao_id"])
+    return RedirectResponse(
+        url=f"/diagnostico/{sessao_id}/item/1",
+        status_code=303,
     )
 
 
 @app.post("/diagnostico/iniciar")
 async def diagnostico_iniciar(
     edital_chave: str = Form(...),
-    disciplinas: str = Form("[]"),
+    disciplinas: list[str] = Form(default=[]),
     qtd: int = Form(5),
 ):
     import json
-    disc_list = json.loads(disciplinas) if disciplinas else []
+    disc_list: list[str] = []
+    for valor in disciplinas:
+        texto = (valor or "").strip()
+        if not texto:
+            continue
+        if texto.startswith("["):
+            try:
+                parsed = json.loads(texto)
+                if isinstance(parsed, list):
+                    disc_list.extend(str(item).strip() for item in parsed if str(item).strip())
+                    continue
+            except json.JSONDecodeError:
+                pass
+        disc_list.append(texto)
     args = ["diagnostico", edital_chave, "--iniciar", "--qtd", str(qtd), "--criar-itens", "--json"]
     if disc_list:
         args += ["--disciplinas"] + disc_list
     return cmd_result(run_cli(args))
 
 
-@app.get("/diagnostico/{sessao_id}/item/{item_id}", response_class=HTMLResponse)
-async def diagnostico_item(request: Request, sessao_id: int, item_id: int):
-    """Obtém item específico do diagnóstico para navegação questão-a-questão."""
-    resultado = run_cli(["diagnostico", "--sessao", str(sessao_id), "--item", str(item_id), "--json"])
+@app.get("/diagnostico/{sessao_id}/item/{ordem}", response_class=HTMLResponse)
+async def diagnostico_item(request: Request, sessao_id: int, ordem: int):
+    """Obtém uma questão pela posição 1-based da sessão."""
+    resultado = run_cli(["diagnostico", "--sessao", str(sessao_id), "--item", str(ordem), "--json"])
     if not resultado["success"]:
         return templates.TemplateResponse(
             request,
-            "_diagnostico_item.html",
+            "diagnostico_qconcursos.html",
             {"erro": _texto(resultado)},
             status_code=404,
         )
 
     import json
     item = json.loads(_texto(resultado))
-    return templates.TemplateResponse(request, "_diagnostico_item.html", {"item": item})
+    return templates.TemplateResponse(
+        request,
+        "diagnostico_qconcursos.html",
+        {
+            "item": item,
+            "sessao_id": sessao_id,
+            "questao_atual": item.get("ordem", ordem),
+            "total_questoes": item.get("total_questoes", 5),
+        },
+    )
 
 
 @app.post("/diagnostico/responder")
@@ -1327,7 +1435,7 @@ async def diagnostico_responder(
     item_id: int = Form(...),
     resposta: str = Form(...),
     tempo_segundos: int = Form(None),
-    confianca: int = Form(None),
+    confianca: str | None = Form(None),
 ):
     """Registra resposta de um item do diagnóstico."""
     args = [
@@ -1341,10 +1449,70 @@ async def diagnostico_responder(
     ]
     if tempo_segundos is not None:
         args += ["--tempo", str(tempo_segundos)]
-    if confianca is not None:
-        args += ["--confianca", str(confianca)]
+    if confianca:
+        args += ["--confianca", confianca]
     args += ["--json"]
-    return cmd_result(run_cli(args))
+
+    resultado = run_cli(args)
+    if not resultado["success"]:
+        return JSONResponse(status_code=400, content={"erro": _texto(resultado)})
+
+    import json
+    dados = json.loads(_texto(resultado))
+    return JSONResponse(content=dados)
+
+
+@app.post("/diagnostico/concluir", response_class=JSONResponse)
+async def diagnostico_concluir(sessao_id: int = Form(...)):
+    from sqlalchemy import select
+
+    from athenai.core.database import make_engine, make_session_factory
+    from athenai.questions.models import DiagnosticItem
+
+    engine = make_engine(_DB_PATH)
+    Sessao = make_session_factory(engine)
+    with Sessao() as db:
+        pendentes = list(db.execute(
+            select(DiagnosticItem)
+            .where(
+                DiagnosticItem.sessao_id == sessao_id,
+                DiagnosticItem.resposta.is_(None),
+            )
+        ).scalars())
+
+    if pendentes:
+        return JSONResponse(status_code=409, content={
+            "erro": f"Ainda há {len(pendentes)} questão(ões) pendente(s). Responda ou pule todas antes de concluir.",
+            "pendentes": len(pendentes),
+        })
+
+    resultado = run_cli(["diagnostico", "--concluir", str(sessao_id), "--json"])
+    if not resultado["success"]:
+        return JSONResponse(status_code=400, content={"erro": _texto(resultado)})
+
+    import json
+    return JSONResponse(content=json.loads(_texto(resultado)))
+
+
+@app.get("/diagnostico/{sessao_id}/resultado", response_class=HTMLResponse)
+async def diagnostico_resultado(request: Request, sessao_id: int):
+    resultado = run_cli(["diagnostico", "--relatorio", str(sessao_id)])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "diagnostico.html",
+            {"sessoes": {"raw": ""}, "erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    return templates.TemplateResponse(
+        request,
+        "diagnostico_resultado.html",
+        {
+            "sessao_id": sessao_id,
+            "relatorio_texto": _texto(resultado),
+        },
+    )
 
 
 # ===== Questões =====
@@ -1417,7 +1585,19 @@ async def questoes_alternativas(request: Request, questao_id: int):
 
     import json
     dados = json.loads(_texto(resultado))
-    return templates.TemplateResponse(request, "_questao_alternativas.html", dados)
+    dados_tela = {
+        "enunciado": dados.get("enunciado", ""),
+        "alternativas": dados.get("alternativas"),
+        "texto_apoio": dados.get("texto_apoio"),
+        "anulada": bool(dados.get("anulada", False)),
+        "resposta_usuario": None,
+        "acerto": None,
+    }
+    return templates.TemplateResponse(
+        request,
+        "_questao_tela.html",
+        {"item": dados_tela, "modo": "questoes", "questao_id": questao_id},
+    )
 
 
 @app.post("/questoes/desempenho")
@@ -1543,7 +1723,8 @@ async def questoes_responder(
     resposta: str = Form(""),
     assistencia: str = Form("independente"),
     tempo: int | None = Form(None),
-    confianca: int | None = Form(None),
+    tempo_segundos: int | None = Form(None),
+    confianca: str | int | None = Form(None),
 ):
     # Aceita string para devolver aviso amigável (em vez de 422) quando a
     # pessoa ainda não escolheu a questão (ou a alternativa) no formulário.
@@ -1554,10 +1735,13 @@ async def questoes_responder(
     if not resposta.strip():
         return _aviso_erro("Marque uma alternativa antes de enviar a resposta.")
     args = ["questoes", "responder", str(qid), resposta.strip(), "--assistencia", assistencia]
-    if tempo is not None:
-        args += ["--tempo", str(tempo)]
+    tempo_efetivo = tempo if tempo is not None else tempo_segundos
+    if tempo_efetivo is not None:
+        args += ["--tempo", str(tempo_efetivo)]
     if confianca is not None:
-        args += ["--confianca", str(confianca)]
+        mapa = {"chutei": 25, "acho": 60, "certeza": 100}
+        confianca_efetiva = mapa.get(str(confianca), confianca)
+        args += ["--confianca", str(confianca_efetiva)]
     resultado = run_cli(args)
     resposta_http = cmd_result(resultado)
     if resultado["success"]:

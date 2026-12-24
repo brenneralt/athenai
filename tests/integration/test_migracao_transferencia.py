@@ -74,7 +74,7 @@ class TestMigracaoTransferencia:
         rodar("upgrade", "head")
 
         assert _consultar(db_path, "SELECT * FROM alembic_version") == [
-            ("0032_attempt_tipo_transferencia",)
+            ("0033_diagnostic_item_confianca",)
         ]
         cols = {r[1]: r for r in _consultar(db_path, "PRAGMA table_info(attempt)")}
         assert "tipo_transferencia" in cols
@@ -87,7 +87,7 @@ class TestMigracaoTransferencia:
         rodar("upgrade", "head")
         _executar(db_path, "UPDATE attempt SET tipo_transferencia = 1")
 
-        rodar("downgrade", "-1")
+        rodar("downgrade", "0031_questao_academica")
         cols = {r[1] for r in _consultar(db_path, "PRAGMA table_info(attempt)")}
         assert "tipo_transferencia" not in cols
         assert _consultar(db_path, "SELECT count(*) FROM attempt")[0][0] == 1

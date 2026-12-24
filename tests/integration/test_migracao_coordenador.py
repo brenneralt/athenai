@@ -45,13 +45,15 @@ def _tabelas(db_path: Path) -> set[str]:
 
 
 def test_cadeia_atual_e_0032():
-    """A cadeia real termina em 0032 (transferência, Fase 3.4) sobre a 0031
-    (questão acadêmica, ADR-014), a 0030 (competências), a 0029 (jornadas,
-    ADR-015) e a 0028 (tags disciplina/assunto, ADR-014)."""
+    """A cadeia real termina em 0033 (confiança do diagnóstico) sobre a 0032
+    (transferência, Fase 3.4), a 0031 (questão acadêmica, ADR-014), a 0030
+    (competências), a 0029 (jornadas, ADR-015) e a 0028 (tags de matéria)."""
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0032_attempt_tipo_transferencia"
+    assert script.get_current_head() == "0033_diagnostic_item_confianca"
+    confianca = script.get_revision("0033_diagnostic_item_confianca")
+    assert confianca.down_revision == "0032_attempt_tipo_transferencia"
     revisao = script.get_revision("0032_attempt_tipo_transferencia")
     assert revisao.down_revision == "0031_questao_academica"
     academica = script.get_revision("0031_questao_academica")
@@ -79,6 +81,9 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
+    rodar("downgrade", "-1")              # 0033 → 0032: confiança do diagnóstico some
+    assert "confianca" not in _cols(db_path, "diagnostic_item")
+    assert "competency" in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0032 → 0031: coluna de transferência some
     assert "competency" in _tabelas(db_path)
     rodar("downgrade", "-1")              # 0031 → 0030: NOT NULL volta; competências seguem
@@ -202,8 +207,11 @@ def test_0024_coordinator_config_schema_e_defaults(alembic_env):
                for nome in indices)
 
     # downgrade da 0024 remove só a tabela nova; re-upgrade recria.
-    # (head atual é a 0032: -1 volta à 0031, -2 à 0030, -3 à 0029, -4 à 0028,
-    #  -5 à 0027, -6 à 0026, -7 à 0025, -8 à 0024 e -9 sai da etapa 2)
+    # (head atual é a 0033: -1 volta à 0032, -2 à 0031, -3 à 0030,
+    #  -4 à 0029, -5 à 0028, -6 à 0027, -7 à 0026, -8 à 0025,
+    #  -9 à 0024 e -10 sai da etapa 2)
+    rodar("downgrade", "-1")                        # 0033 → 0032 (confiança)
+    assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0032 → 0031 (transferência)
     assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0031 → 0030 (questão acadêmica)

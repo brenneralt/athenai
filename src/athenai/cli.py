@@ -2221,13 +2221,20 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--criar-itens", action="store_true", help="criar itens automaticamente (modo não-interativo)")
     diag.add_argument("--continuar", type=int, default=None, help="continuar sessão pelo ID")
     diag.add_argument("--relatorio", type=int, default=None, help="gerar relatório da sessão pelo ID")
+    diag.add_argument("--concluir", type=int, default=None, help="concluir sessão pelo ID")
     diag.add_argument("--listar", action="store_true", help="listar sessões")
     diag.add_argument("--sessao", type=int, default=None, help="ID da sessão (para --item)")
     diag.add_argument("--item", type=int, default=None, help="ver item específico do diagnóstico (navegação questão-a-questão)")
     diag.add_argument("--responder", type=int, default=None, help="responder item pelo ID (requer --sessao)")
     diag.add_argument("--resposta", type=str, default=None, help="resposta: A/B/C/D/E/PULEI")
     diag.add_argument("--tempo", type=int, default=None, help="tempo em segundos (opcional)")
-    diag.add_argument("--confianca", type=int, default=None, help="confiança declarada 0-5 (opcional)")
+    diag.add_argument(
+        "--confianca",
+        type=str,
+        choices=["chutei", "acho", "certeza"],
+        default=None,
+        help="confiança declarada (opcional)",
+    )
     diag.add_argument("--json", action="store_true", help="saída JSON para GUI")
 
     # Coordenador de estudos (ADR-011, etapa 1 aprovada em 12/12/2026)
@@ -4031,10 +4038,36 @@ def cmd_diagnostico(
             for d in rel["disciplinas"]:
                 escrever(
                     f"  {d['disciplina']}: {d['acertos']}/{d['total']} = {d['taxa_acerto']}% "
-                    f"({d['nivel_evidencia']})"
+                    f"(puladas: {d.get('pulados', 0)}, pendentes: {d.get('pendentes', 0)}, {d['nivel_evidencia']})"
                 )
+            if rel.get("assuntos"):
+                escrever("  Por assunto:")
+                for assunto in rel["assuntos"]:
+                    escrever(
+                        f"    {assunto['assunto']}: {assunto['acertos']}/{assunto['total']} "
+                        f"= {assunto['taxa_acerto']}% "
+                        f"(puladas: {assunto.get('pulados', 0)}, pendentes: {assunto.get('pendentes', 0)})"
+                    )
             g = rel["resumo_geral"]
             escrever(f"  Geral: {g['acertos']}/{g['total']} = {g['taxa']}%")
+            return 0
+
+        if getattr(args, "concluir", None) is not None:
+            try:
+                sessao = concluir_diagnostico(db, args.concluir)
+                db.commit()
+            except ErroDiagnostico as e:
+                escrever(f"Erro: {e}")
+                return 2
+
+            if args.json:
+                import json
+                escrever(json.dumps({
+                    "sessao_id": sessao.id,
+                    "estado": sessao.estado,
+                }, ensure_ascii=False))
+            else:
+                escrever(f"Sessão #{sessao.id} concluída.")
             return 0
 
         if args.iniciar:
@@ -4194,13 +4227,19 @@ def cmd_diagnostico(
                     "sessao_id": sessao.id,
                     "edital_chave": sessao.edital_chave,
                     "item_id": item.id,
+                    "ordem": args.item,
+                    "total_questoes": len(sessao.itens),
                     "disciplina": item.disciplina,
+                    "assunto": questao.assunto,
                     "enunciado": questao.enunciado,
-                    "gabarito": questao.gabarito,
+                    "alternativas": questao.alternativas,
+                    "texto_apoio": questao.texto_apoio,
+                    "gabarito": questao.gabarito if item.resposta else None,
                     "resposta_usuario": resposta_usuario,
                     "acerto": acerto_str,
                     "tempo_segundos": item.tempo_segundos,
                     "confianca_declarada": item.confianca_declarada,
+                    "confianca": getattr(item, "confianca", None),
                 }
                 escrever(json.dumps(dados, ensure_ascii=False))
             else:
@@ -4278,7 +4317,7 @@ def cmd_diagnostico(
                 item.question_id,
                 resposta_norm,
                 tempo_segundos=args.tempo,
-                confianca_declarada=args.confianca,
+                confianca=args.confianca,
             )
             db.commit()
 
@@ -4296,7 +4335,7 @@ def cmd_diagnostico(
                     "resposta": resposta_norm,
                     "acerto": acerto_str,
                     "tempo_segundos": args.tempo,
-                    "confianca_declarada": args.confianca,
+                    "confianca": args.confianca,
                 }, ensure_ascii=False))
             else:
                 escrever(f"Item #{item.id} registrado: {resposta_norm}")

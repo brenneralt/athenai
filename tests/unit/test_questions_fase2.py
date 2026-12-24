@@ -760,6 +760,40 @@ class TestDiagnostico:
             assert item.resposta == "A"
             assert item.acerto is True  # gabarito é A
 
+    def test_registrar_item_diagnostico_com_confianca(self):
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
+            db.commit()
+
+            q = db.query(Question).filter_by(disciplina="Dir").first()
+            item = registrar_item_diagnostico(
+                db,
+                sessao.id,
+                q.id,
+                "A",
+                tempo_segundos=12,
+                confianca="certeza",
+            )
+            db.commit()
+
+            assert item.tempo_segundos == 12
+            assert item.confianca == "certeza"
+
+    def test_registrar_item_diagnostico_rejeita_confianca_invalida(self):
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
+            db.commit()
+
+            q = db.query(Question).filter_by(disciplina="Dir").first()
+            with pytest.raises(ErroDiagnostico, match="Confiança inválida"):
+                registrar_item_diagnostico(
+                    db,
+                    sessao.id,
+                    q.id,
+                    "A",
+                    confianca="muito_seguro",
+                )
+
     def test_concluir_diagnostico(self):
         with self.Sessao() as db:
             sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
@@ -803,6 +837,23 @@ class TestDiagnostico:
             # Nível de evidência
             assert "baixa" in dir_rel["nivel_evidencia"].lower()  # 2 questões
             assert "baixa" in port_rel["nivel_evidencia"].lower()
+
+    def test_relatorio_separa_pendentes_de_pulados(self):
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 2, criar_itens=True)
+            db.commit()
+
+            itens = list(db.query(DiagnosticItem).filter_by(sessao_id=sessao.id).all())
+            assert itens
+
+            registrar_item_diagnostico(db, sessao.id, itens[0].question_id, "PULEI")
+            db.commit()
+
+            rel = gerar_relatorio_diagnostico(db, sessao.id)
+
+            dir_rel = next(d for d in rel["disciplinas"] if d["disciplina"] == "Dir")
+            assert dir_rel["pulados"] == 1
+            assert dir_rel["pendentes"] >= 1
 
     def test_continuar_diagnostico_exclui_respondidas(self):
         """Continuação deve excluir questões já respondidas e buscar novas."""

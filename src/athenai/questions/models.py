@@ -69,6 +69,10 @@ CausaErro = Literal["desconhecimento", "interpretacao", "atencao", "aplicacao", 
 ORIGEM_CAUSA: tuple[str, ...] = ("inferida", "confirmada")
 OrigemCausa = Literal["inferida", "confirmada"]
 
+# --- Confiança declarada na resolução de diagnóstico (QConcursos-style) ---
+# Opções escolhidas pelo usuário na tela de questão; opcional (NULL).
+CONFIANCA_OPCOES: tuple[str, ...] = ("chutei", "acho", "certeza")
+
 # --- Tipo de sessão de estudo ---
 TIPO_SESSAO: tuple[str, ...] = (
     "estudo",      # bloco de estudo novo/prática
@@ -309,6 +313,9 @@ class DiagnosticItem(Base):
     acerto: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     tempo_segundos: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Confiança declarada na resolução ("chutei" | "acho" | "certeza");
+    # NULL quando o usuário não declarou (opcional).
+    confianca: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

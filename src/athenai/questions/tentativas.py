@@ -712,12 +712,18 @@ def registrar_item_diagnostico(
     *,
     tempo_segundos: int | None = None,
     confianca_declarada: int | None = None,
+    confianca: str | None = None,
 ) -> DiagnosticItem:
     """Registra resposta de um item do diagnóstico.
 
     Se o item já existir (pré-criado), atualiza; caso contrário, cria novo.
+
+    `confianca` é a opção de 3 (QConcurso-style): "chutei" | "acho"
+    | "certeza"; NULL = não declarada (opcional).
     """
     from sqlalchemy import select
+
+    from athenai.questions.models import CONFIANCA_OPCOES
 
     sessao = db.get(DiagnosticSession, sessao_id)
     if sessao is None:
@@ -744,6 +750,11 @@ def registrar_item_diagnostico(
     if resposta_norm != "PULEI":
         acerto = (resposta_norm == questao.gabarito.upper().strip())
 
+    if confianca is not None and confianca not in CONFIANCA_OPCOES:
+        raise ErroDiagnostico(
+            f"Confiança inválida: {confianca!r} (use um de {list(CONFIANCA_OPCOES)})"
+        )
+
     if item is None:
         # Criar novo item (modo legado interativo)
         item = DiagnosticItem(
@@ -754,6 +765,7 @@ def registrar_item_diagnostico(
             acerto=acerto,
             tempo_segundos=tempo_segundos,
             confianca_declarada=confianca_declarada,
+            confianca=confianca,
         )
         db.add(item)
     else:
@@ -762,19 +774,77 @@ def registrar_item_diagnostico(
         item.acerto = acerto
         item.tempo_segundos = tempo_segundos
         item.confianca_declarada = confianca_declarada
+        item.confianca = confianca
 
     db.flush()
     return item
 
 
 def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
-    """Marca o diagnóstico como concluído."""
+    """Marca o diagnóstico como concluído e atualiza a prioridade do ciclo.
+
+    O resultado entra na memória pedagógica por assunto: agrega acertos dos
+    itens respondidos, atualiza `Topic.dominio` dos tópicos cujo texto casa
+    com o assunto da questão, e recalcula `Topic.prioridade_evidencia` nos
+    planos ativos do edital da sessão.
+
+    Sem medição suficiente ou sem tópico correspondente, a mudança é NULL/honesta
+    e nunca inventa domínio médio.
+    """
     sessao = db.get(DiagnosticSession, sessao_id)
     if sessao is None:
         raise ErroDiagnostico(f"Sessão {sessao_id} não encontrada")
+
     sessao.estado = "concluido"
     sessao.concluido_em = _utcnow()
     db.flush()
+
+    try:
+        from collections import defaultdict
+
+        from athenai.contests.models import NoticeVersion, Position, Topic
+        from athenai.contests.ciclo import recalcular_prioridades_evidencia
+        from athenai.questions.models import PreparationPlan
+
+        por_assunto: dict[str, list[bool]] = defaultdict(list)
+        itens = list(db.execute(
+            select(DiagnosticItem).where(DiagnosticItem.sessao_id == sessao_id)
+        ).scalars())
+        for item in itens:
+            if item.acerto is None:
+                continue
+            questao = item.questao
+            if questao is not None:
+                por_assunto[_normalizar_texto(questao.assunto)].append(bool(item.acerto))
+
+        topics = list(db.execute(select(Topic)).scalars())
+        for topico in topics:
+            valores = por_assunto.get(_normalizar_texto(topico.texto))
+            if valores:
+                topico.dominio = round(sum(1 for valor in valores if valor) / len(valores), 3)
+
+        versoes = list(db.execute(
+            select(NoticeVersion).where(NoticeVersion.chave == sessao.edital_chave)
+        ).scalars())
+        versao_ids = [versao.id for versao in versoes]
+        posicoes = list(db.execute(
+            select(Position).where(Position.notice_version_id.in_(versao_ids))
+        ).scalars()) if versao_ids else []
+        posicao_ids = [posicao.id for posicao in posicoes]
+
+        planos = list(db.execute(
+            select(PreparationPlan).where(
+                PreparationPlan.estado == "ativo",
+                PreparationPlan.position_id.in_(posicao_ids),
+            )
+        ).scalars()) if posicao_ids else []
+        for plano in planos:
+            recalcular_prioridades_evidencia(db, plano)
+
+        db.flush()
+    except Exception:
+        logger.warning("diagnóstico concluído, mas integração ao ciclo falhou", exc_info=True)
+
     return sessao
 
 
@@ -803,19 +873,32 @@ def gerar_relatorio_diagnostico(db: Session, sessao_id: int) -> dict:
     itens = list(db.execute(stmt).scalars())
 
     from collections import defaultdict
-    por_disc: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0, "pulados": 0})
+    por_disc: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0, "pulados": 0, "pendentes": 0})
+    por_assunto: dict[str, dict] = defaultdict(lambda: {"total": 0, "acertos": 0, "pulados": 0, "pendentes": 0})
 
     for item in itens:
         d = item.disciplina
         por_disc[d]["total"] += 1
-        if item.acerto is True:
-            por_disc[d]["acertos"] += 1
-        elif item.acerto is None:
+        if item.resposta is None:
+            por_disc[d]["pendentes"] += 1
+        elif item.resposta.upper().strip() == "PULEI":
             por_disc[d]["pulados"] += 1
+        elif item.acerto is True:
+            por_disc[d]["acertos"] += 1
+
+        assunto = item.questao.assunto if item.questao is not None else "Não informado"
+        por_assunto[assunto]["total"] += 1
+        if item.resposta is None:
+            por_assunto[assunto]["pendentes"] += 1
+        elif item.resposta.upper().strip() == "PULEI":
+            por_assunto[assunto]["pulados"] += 1
+        elif item.acerto is True:
+            por_assunto[assunto]["acertos"] += 1
 
     relatorio = {
         "edital_chave": sessao.edital_chave,
         "disciplinas": [],
+        "assuntos": [],
         "resumo_geral": {"total": 0, "acertos": 0, "taxa": 0.0},
     }
 
@@ -823,7 +906,7 @@ def gerar_relatorio_diagnostico(db: Session, sessao_id: int) -> dict:
     acertos_geral = 0
 
     for disc in sessao.disciplinas:
-        vals = por_disc.get(disc, {"total": 0, "acertos": 0, "pulados": 0})
+        vals = por_disc.get(disc, {"total": 0, "acertos": 0, "pulados": 0, "pendentes": 0})
         total = vals["total"]
         acertos = vals["acertos"]
         pulados = vals["pulados"]
@@ -846,12 +929,25 @@ def gerar_relatorio_diagnostico(db: Session, sessao_id: int) -> dict:
             "total": total,
             "acertos": acertos,
             "pulados": pulados,
+            "pendentes": vals["pendentes"],
             "taxa_acerto": taxa,
             "nivel_evidencia": evidencia,
         })
 
         total_geral += total
         acertos_geral += acertos
+
+    for assunto, vals in sorted(por_assunto.items(), key=lambda par: par[0].casefold()):
+        total = vals["total"]
+        acertos = vals["acertos"]
+        relatorio["assuntos"].append({
+            "assunto": assunto,
+            "total": total,
+            "acertos": acertos,
+            "pulados": vals["pulados"],
+            "pendentes": vals["pendentes"],
+            "taxa_acerto": round(acertos / total * 100, 1) if total > 0 else 0.0,
+        })
 
     relatorio["resumo_geral"]["total"] = total_geral
     relatorio["resumo_geral"]["acertos"] = acertos_geral
