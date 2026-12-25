@@ -12,11 +12,12 @@ Checklist com arquivos exatos e o que fazer em cada um.
 - [x] Partial compartilhado `_questao_tela.html` usado por Diagnóstico, Questões e Simulados.
 - [x] Migration aditiva `0033_diagnostic_item_confianca` criada e testada em banco temporário.
 - [x] Aplicar `0033` ao banco real somente após backup e autorização separada.
-- [ ] Aplicar `0034_diagnostic_item_attempt` ao banco real (backup novo em
-      `~/athenai-preservacao-2026-12-25/` + autorização expressa) e rodar
-      `reconciliar_diagnostico_para_tentativas` na sessão #1; validado em
-      cópia (5 tentativas, idempotente). Casamento assunto→competência
-      ("Porcentagem"/"Probabilidade condicional") segue pendente.
+- [x] Aplicar `0034_diagnostic_item_attempt` ao banco real (backup novo em
+      `~/athenai-preservacao-2026-12-25/athenai-pre0034.db` + autorização
+      expressa) e rodar `reconciliar_diagnostico_para_tentativas` na
+      sessão #1 (5 tentativas IDs 14–18, idempotente). Casamento
+      assunto→competência ("Porcentagem"/"Probabilidade condicional")
+      segue pendente.
 - [x] Corrigir continuidade quando há sessão vazia mais recente.
 - [ ] Validar visualmente a resolução completa das 5 questões no navegador.
 - [ ] Commitar e publicar esta etapa na branch de trabalho.
