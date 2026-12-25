@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% set pagina = 'diagnostico' %}
+{% block title %}Resultado do Diagnóstico - AthenAI{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Resultado do diagnóstico</h1>
+        <p class="subtitulo">Resumo automático da sessão concluída.</p>
+    </div>
+</div>
+
+<div class="panel revelar">
+    <h2 class="panel-titulo"><i class="bi bi-check-circle"></i> Sessão concluída</h2>
+    <div class="output-area p-3">
+        {% if relatorio_texto %}<pre class="mb-0">{{ relatorio_texto }}</pre>{% endif %}
+    </div>
+
+    <div class="d-flex gap-2 mt-3">
+        <a href="/diagnostico" class="btn btn-primary"><i class="bi bi-arrow-repeat"></i> Fazer outro diagnóstico</a>
+        <a href="/ciclo" class="btn btn-outline-primary"><i class="bi bi-list-ol"></i> Ver novo bloco sugerido</a>
+    </div>
+</div>
+{% endblock %}

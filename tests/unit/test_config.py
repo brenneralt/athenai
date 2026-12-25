@@ -72,3 +72,70 @@ def test_repo_root_congelado_sem_xdg_usa_home_padrao(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
     assert repo_root() == tmp_path / ".local" / "share" / "athenai"
+
+
+# ===== salvar_env_var (09/12/2026 — GUI salvar chave no .env) =====
+
+
+def test_salvar_env_var_cria_arquivo_com_permissao_restrita(tmp_path):
+    from athenai.core.config import salvar_env_var
+
+    arquivo = tmp_path / ".env"
+    salvar_env_var(arquivo, "GEMINI_API_KEY", "AIzaFake")
+
+    assert arquivo.read_text(encoding="utf-8") == "GEMINI_API_KEY=AIzaFake\n"
+    assert (os.stat(arquivo).st_mode & 0o777) == 0o600  # só o dono lê
+
+
+def test_salvar_env_var_atualiza_preservando_o_resto(tmp_path):
+    from athenai.core.config import salvar_env_var
+
+    arquivo = tmp_path / ".env"
+    arquivo.write_text(
+        "# comentário\n"
+        "\n"
+        "FREELLM_API_KEY=outra_chave\n"
+        "GEMINI_API_KEY=antiga\n"
+        "ATHENAI_DB_PATH=storage/athenai.db\n",
+        encoding="utf-8",
+    )
+
+    salvar_env_var(arquivo, "GEMINI_API_KEY", "nova")
+
+    texto = arquivo.read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=nova" in texto
+    assert "antiga" not in texto
+    assert "FREELLM_API_KEY=outra_chave" in texto      # outra chave preservada
+    assert "# comentário" in texto                     # comentário preservado
+    assert "ATHENAI_DB_PATH=storage/athenai.db" in texto
+    assert texto.count("GEMINI_API_KEY=") == 1         # nunca duplica
+
+
+def test_salvar_env_var_sem_linha_existente_adiciona_no_fim(tmp_path):
+    from athenai.core.config import salvar_env_var
+
+    arquivo = tmp_path / ".env"
+    arquivo.write_text("OUTRA=1\n", encoding="utf-8")
+
+    salvar_env_var(arquivo, "GEMINI_API_KEY", "AIzaNova")
+
+    texto = arquivo.read_text(encoding="utf-8")
+    assert texto.splitlines()[0] == "OUTRA=1"
+    assert texto.splitlines()[-1] == "GEMINI_API_KEY=AIzaNova"
+
+
+def test_salvar_env_var_remove_duplicatas_antigas(tmp_path):
+    from athenai.core.config import salvar_env_var
+
+    arquivo = tmp_path / ".env"
+    arquivo.write_text(
+        "GEMINI_API_KEY=primeira\nOUTRA=1\nGEMINI_API_KEY=segunda\n",
+        encoding="utf-8",
+    )
+
+    salvar_env_var(arquivo, "GEMINI_API_KEY", "unica")
+
+    linhas = arquivo.read_text(encoding="utf-8").splitlines()
+    assert linhas.count("GEMINI_API_KEY=unica") == 1
+    assert not any(l.startswith("GEMINI_API_KEY=") and l != "GEMINI_API_KEY=unica" for l in linhas)
+    assert "OUTRA=1" in linhas

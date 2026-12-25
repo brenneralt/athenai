@@ -48,18 +48,20 @@ Trilhas de Cargo - AthenAI
         <a class="btn btn-outline" href="/editais">
             <i class="bi bi-journal-text"></i> Editais
         </a>
-        <button class="btn btn-outline" data-bs-toggle="modal" data-bs-target="#modalCriar">
+        {# O botão carrega o formulário no container abaixo: sem modal
+           inexistente e sem depender de clique dentro do próprio container
+           (o gatilho padrão do HTMX é `click`, e este botão está fora dele). #}
+        <button class="btn btn-outline"
+                hx-get="/trilhas/_form-criar"
+                hx-target="#criar-trilha"
+                hx-swap="innerHTML">
             <i class="bi bi-plus-lg"></i> Nova Trilha
         </button>
     </div>
 </div>
 
-{# Formulário de criação - carrega via HTMX #}
-<div id="criar-trilha" 
-     hx-get="/trilhas/_form-criar"
-     hx-target="this"
-     hx-swap="innerHTML">
-</div>
+{# Formulário de criação - carrega via HTMX pelo botão "Nova Trilha" #}
+<div id="criar-trilha"></div>
 
 {# Lista de trilhas #}
 <div class="grid">
@@ -76,6 +78,13 @@ Trilhas de Cargo - AthenAI
             <div class="panel-acoes">
                 <span class="chip chip-info">{{ trilha_detalhe.escolaridade or 'Sem escolaridade' }}</span>
                 <span class="chip">{{ trilha_detalhe.total_posicoes }} posições</span>
+                <button class="btn btn-sm btn-outline"
+                        hx-get="/trilhas/_form-editar/{{ trilha_detalhe.nome }}"
+                        hx-target="#criar-trilha"
+                        hx-swap="innerHTML"
+                        title="Editar trilha">
+                    <i class="bi bi-pencil"></i>
+                </button>
             </div>
         </div>
         
@@ -163,6 +172,13 @@ Trilhas de Cargo - AthenAI
             <div class="panel-acoes">
                 <span class="chip chip-info">{{ trilha.escolaridade or 'Sem escolaridade' }}</span>
                 <span class="chip">{{ trilha.total_posicoes }} posições</span>
+                <button class="btn btn-sm btn-outline"
+                        hx-get="/trilhas/_form-editar/{{ trilha.nome }}"
+                        hx-target="#criar-trilha"
+                        hx-swap="innerHTML"
+                        title="Editar trilha">
+                    <i class="bi bi-pencil"></i>
+                </button>
             </div>
         </div>
         
@@ -251,9 +267,6 @@ Trilhas de Cargo - AthenAI
 {% block extra_scripts %}
 <script>
 document.addEventListener('DOMContentLoaded', function() {
-    // Abrir formulário de criação
-    var btnCriar = document.querySelector('[data-bs-toggle="modal"]');
-    
     // Handler para remover posição
     document.addEventListener('click', function(e) {
         if (e.target && e.target.closest && e.target.closest('.remover-posicao')) {
@@ -274,6 +287,18 @@ document.addEventListener('DOMContentLoaded', function() {
                     }
                 })
                 .catch(function(d) { alert(d.erro || 'Erro ao remover posição'); });
+            }
+        }
+    });
+    
+    // Handler para associar posição (botão .adicionar-posicao)
+    document.addEventListener('click', function(e) {
+        if (e.target && e.target.closest && e.target.closest('.adicionar-posicao')) {
+            var btn = e.target.closest('.adicionar-posicao');
+            var trilha = btn.dataset.trilha;
+            if (trilha) {
+                // Navega para a página de posições disponíveis dessa trilha
+                window.location.href = '/trilhas/' + encodeURIComponent(trilha) + '/posicoes-disponiveis';
             }
         }
     });

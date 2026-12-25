@@ -3,6 +3,8 @@
 {% block title %}Questões - AthenAI{% endblock %}
 
 {% block content %}
+{% set aviso = aviso|default(none) %}
+{% set filtro = filtro|default(none) %}
 <div class="page-head revelar">
     <div>
         <h1 class="titulo">Banco de questões</h1>
@@ -13,19 +15,79 @@
     </div>
 </div>
 
+{% if filtro %}
+<div class="chip chip-ok mb-3" role="status">
+    <i class="bi bi-funnel"></i>
+    Filtro ativo:
+    {% if filtro.disciplina %}<strong>{{ filtro.disciplina }}</strong>{% endif %}
+    {% if filtro.disciplina and filtro.assunto %} — {% endif %}
+    {% if filtro.assunto %}<strong>{{ filtro.assunto }}</strong>{% endif %}
+    · {{ questoes|length }} questão(ões) praticável(is) ·
+    anuladas e sem gabarito ficam de fora
+    <a href="/questoes" class="ms-2 text-decoration-underline">limpar filtro</a>
+</div>
+{% endif %}
+
+{% if aviso %}
+<div class="chip chip-warn mb-3"><i class="bi bi-exclamation-triangle"></i> {{ aviso }}</div>
+{% endif %}
+
 <div class="card mb-4">
-    <div class="card-header"><h5 class="mb-0"><i class="bi bi-upload"></i> Importar Questões (JSON)</h5></div>
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-upload"></i> Importar Questões (JSON ou PDF)</h5></div>
     <div class="card-body">
         <div class="row g-3">
-            <div class="col-md-4"><input type="text" class="form-control" name="arquivo" id="q-arquivo" value="tests/fixtures/questoes_ibge_recenseador_2026.json" placeholder="Arquivo JSON"></div>
-            <div class="col-md-2"><input type="text" class="form-control" name="banca" id="q-banca" value="Cebraspe" placeholder="Banca"></div>
-            <div class="col-md-2"><input type="number" class="form-control" name="ano" id="q-ano" value="2026" placeholder="Ano"></div>
-            <div class="col-md-2"><input type="text" class="form-control" name="orgao" id="q-orgao" value="IBGE" placeholder="Órgão"></div>
-            <div class="col-md-2"><input type="text" class="form-control" name="cargo" id="q-cargo" value="Recenseador" placeholder="Cargo"></div>
+            <div class="col-md-4">
+                <label for="q-arquivo" class="form-label">Arquivo (.json ou .pdf)</label>
+                <input type="file" class="form-control" name="arquivo" id="q-arquivo"
+                       accept=".json,.pdf" required>
+            </div>
+            <div class="col-md-2">
+                <label for="q-banca" class="form-label">Banca</label>
+                <input type="text" class="form-control" name="banca" id="q-banca" value="Cebraspe">
+            </div>
+            <div class="col-md-2">
+                <label for="q-ano" class="form-label">Ano</label>
+                <input type="number" class="form-control" name="ano" id="q-ano" value="2026">
+            </div>
+            <div class="col-md-2">
+                <label for="q-orgao" class="form-label">Órgão</label>
+                <input type="text" class="form-control" name="orgao" id="q-orgao" value="IBGE">
+            </div>
+            <div class="col-md-2">
+                <label for="q-cargo" class="form-label">Cargo</label>
+                <input type="text" class="form-control" name="cargo" id="q-cargo" value="Recenseador">
+            </div>
         </div>
-        <button class="btn btn-primary mt-3" hx-post="/questoes/importar" hx-include="#q-arquivo,#q-banca,#q-ano,#q-orgao,#q-cargo" hx-target="#q-result">
+        <div class="row g-3 mt-1">
+            <div class="col-md-4">
+                <label for="q-disciplina" class="form-label">Disciplina (para PDF)</label>
+                <input type="text" class="form-control" name="disciplina" id="q-disciplina"
+                       placeholder="Ex.: Língua Portuguesa" value="Não especificada">
+            </div>
+            <div class="col-md-4">
+                <label for="q-assunto" class="form-label">Assunto (para PDF)</label>
+                <input type="text" class="form-control" name="assunto" id="q-assunto"
+                       placeholder="Ex.: Compreensão de texto" value="Não especificado">
+            </div>
+            <div class="col-md-4 d-flex align-items-end">
+                <a href="/questoes/template" class="btn btn-outline-secondary" download>
+                    <i class="bi bi-download"></i> Baixar JSON de exemplo
+                </a>
+            </div>
+        </div>
+        <div class="form-check mt-3">
+            <input class="form-check-input" type="checkbox" name="academica" id="q-academica" value="true">
+            <label class="form-check-label" for="q-academica">
+                Questões acadêmicas (lista de faculdade — sem banca/órgão/cargo/ano; vale para .json)
+            </label>
+        </div>
+        <button class="btn btn-primary mt-3" hx-post="/questoes/importar"
+                hx-encoding="multipart/form-data"
+                hx-include="#q-arquivo,#q-banca,#q-ano,#q-orgao,#q-cargo,#q-disciplina,#q-assunto,#q-academica"
+                hx-target="#q-result">
             <i class="bi bi-cloud-upload"></i> Importar
         </button>
+        <small class="text-muted ms-2">Aceita .json (formato do exemplo) ou .pdf (enunciados numerados com alternativas A–E).</small>
     </div>
 </div>
 
@@ -35,9 +97,23 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-pencil"></i> Responder Questão</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-4"><input type="number" class="form-control" name="questao_id" id="resp-qid" placeholder="ID questão"></div>
-                    <div class="col-4"><input type="text" class="form-control" name="resposta" id="resp-resposta" placeholder="A/B/C/D" maxlength="1"></div>
-                    <div class="col-4">
+                    <div class="col-7">
+                        <select class="form-select" name="questao_id" id="resp-qid"
+                                onchange="carregarAlternativas(this)">
+                            {% if questoes %}
+                            <option value="" selected>Selecione a questão…</option>
+                            {% for q in questoes %}
+                            <option value="{{ q.id }}">{{ q.label }}</option>
+                            {% endfor %}
+                            {% else %}
+                            <option value="" selected>Nenhuma questão no banco</option>
+                            {% endif %}
+                        </select>
+                        {% if not questoes %}
+                        <div class="form-text">Importe um JSON no card acima para responder.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-5">
                         <select class="form-select" name="assistencia" id="resp-assistencia">
                             <option value="independente">Independente</option>
                             <option value="com_ajuda">Com ajuda</option>
@@ -46,7 +122,9 @@
                         </select>
                     </div>
                 </div>
-                <button class="btn btn-outline-primary mt-2 w-100" hx-post="/questoes/responder" hx-include="#resp-qid,#resp-resposta,#resp-assistencia" hx-target="#q-result">
+                {# Alternativas reais da questão escolhida, carregadas via HTMX #}
+                <div id="resp-alternativas" class="mt-2"></div>
+                <button class="btn btn-outline-primary mt-2 w-100" hx-post="/questoes/responder" hx-include="#resp-qid,#resp-alternativas,#resp-assistencia" hx-target="#q-result">
                     <i class="bi bi-send"></i> Enviar Resposta
                 </button>
             </div>
@@ -58,8 +136,22 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-x-circle"></i> Registrar Erro</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-4"><input type="number" class="form-control" name="attempt_id" id="erro-aid" placeholder="ID tentativa"></div>
-                    <div class="col-4">
+                    <div class="col-6">
+                        <select class="form-select" name="attempt_id" id="erro-aid">
+                            {% if tentativas %}
+                            <option value="" selected>Selecione a tentativa…</option>
+                            {% for t in tentativas %}
+                            <option value="{{ t.id }}">{{ t.label }}</option>
+                            {% endfor %}
+                            {% else %}
+                            <option value="" selected>Nenhuma resposta errada registrada</option>
+                            {% endif %}
+                        </select>
+                        {% if not tentativas %}
+                        <div class="form-text">Responda uma questão acima primeiro; erros aparecem aqui.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-3">
                         <select class="form-select" name="causa" id="erro-causa">
                             <option value="desconhecimento">Desconhecimento</option>
                             <option value="leitura">Leitura</option>
@@ -69,7 +161,7 @@
                             <option value="tempo">Tempo</option>
                         </select>
                     </div>
-                    <div class="col-4">
+                    <div class="col-3">
                         <select class="form-select" name="origem" id="erro-origem">
                             <option value="confirmada">Confirmada</option>
                             <option value="hipotese">Hipótese</option>
@@ -78,6 +170,38 @@
                 </div>
                 <button class="btn btn-outline-danger mt-2 w-100" hx-post="/questoes/erro" hx-include="#erro-aid,#erro-causa,#erro-origem" hx-target="#q-result">
                     <i class="bi bi-flag"></i> Registrar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-6 mb-4">
+        <div class="card h-100">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-trash"></i> Deletar Questão</h5></div>
+            <div class="card-body">
+                <div class="row g-2">
+                    <div class="col-12">
+                        <select class="form-select" name="questao_id" id="del-qid">
+                            {% if questoes %}
+                            <option value="" selected>Selecione a questão…</option>
+                            {% for q in questoes %}
+                            <option value="{{ q.id }}">{{ q.label }}</option>
+                            {% endfor %}
+                            {% else %}
+                            <option value="" selected>Nenhuma questão no banco</option>
+                            {% endif %}
+                        </select>
+                        {% if not questoes %}
+                        <div class="form-text">Importe um JSON ou PDF no card acima para deletar.</div>
+                        {% else %}
+                        <div class="form-text" id="del-aviso">Selecione uma questão para habilitar a exclusão.</div>
+                        {% endif %}
+                    </div>
+                </div>
+                <button class="btn btn-danger mt-2 w-100" id="del-botao" disabled
+                        hx-post="/questoes/deletar" hx-include="#del-qid" hx-target="#q-result"
+                        hx-confirm="Tem certeza? Esta ação apaga a questão e todo o histórico dela (tentativas, erros e revisões) e não pode ser desfeita.">
+                    <i class="bi bi-trash"></i> Deletar
                 </button>
             </div>
         </div>
@@ -149,7 +273,14 @@
                 </div>
                 <div class="row g-2 mb-2">
                     <div class="col-6"><input type="text" class="form-control" name="assunto" id="prof-assunto" placeholder="Assunto (opcional)"></div>
-                    <div class="col-6"><input type="number" class="form-control" name="questao" id="prof-questao" placeholder="ID Questão (opcional)"></div>
+                    <div class="col-6">
+                        <select class="form-select" name="questao" id="prof-questao">
+                            <option value="">Questão (opcional)</option>
+                            {% for q in questoes %}
+                            <option value="{{ q.id }}">{{ q.label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
                 </div>
                 <div class="row g-2 mb-2">
                     <div class="col-12">
@@ -170,8 +301,42 @@
     </div>
 </div>
 
+{% if leitura %}
+<div class="card mb-4">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-book"></i> No acervo, sem gabarito (leitura)</h5></div>
+    <div class="card-body">
+        <p class="form-text mb-3">
+            Questões importadas de PDF (enunciados sem gabarito). Não aparecem em
+            "Responder Questão" nem nas métricas. Use para leitura e revisão do enunciado.
+        </p>
+        <div class="list-group">
+            {% for q in leitura %}
+            <div class="list-group-item">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div>
+                        <strong>{{ q.label }}</strong>
+                        <br><small class="text-muted">{{ q.disciplina }} — {{ q.assunto }}</small>
+                    </div>
+                    <span class="badge bg-secondary">Sem gabarito</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endif %}
+
 <div class="card">
     <div class="card-header"><h5 class="mb-0"><i class="bi bi-terminal"></i> Resultado</h5></div>
     <div class="card-body"><div id="q-result" class="output-area p-3 monospace"></div></div>
 </div>
+<script>
+    // Carrega as alternativas reais da questão escolhida (radio buttons).
+    // O ID fica só no value enviado; na tela o usuário lê o rótulo (ADR-005).
+    function carregarAlternativas(seletor) {
+        var alvo = document.getElementById('resp-alternativas');
+        if (!seletor.value) { alvo.innerHTML = ''; return; }
+        htmx.ajax('GET', '/questoes/' + seletor.value + '/alternativas', '#resp-alternativas');
+    }
+</script>
 {% endblock %}

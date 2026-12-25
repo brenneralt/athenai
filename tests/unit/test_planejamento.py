@@ -155,20 +155,52 @@ class TestExtrairDisciplinasPosicao:
 
 
 class TestCalcularPrioridades:
-    def test_prioridade_peso_dominio(self):
+    def test_sem_mediacao_nao_assume_50_por_cento(self):
+        """ADR-010: ausência de dados ≠ domínio 50%.
+
+        Sem medição, `dominio` fica `None` ("não medido") e a prioridade usa
+        lacuna total (peso × 1.0) — o plano agenda estudo em vez de assumir
+        domínio médio. Antes da correção o padrão era `DOMINIO_PADRAO = 0.5`
+        (prioridade = peso × 0.5), o que escondia a falta de evidência.
+        """
         disciplinas = [
             {"nome": "A", "peso": 2.0, "topicos": []},
             {"nome": "B", "peso": 1.0, "topicos": []},
         ]
-        # Domínio padrão = 0.5
         resultado = _calcular_prioridades(disciplinas, {})
+
         assert len(resultado) == 2
-        # Prioridade = peso * (1 - 0.5) = peso * 0.5
-        assert resultado[0].prioridade == 1.0  # 2.0 * 0.5
-        assert resultado[1].prioridade == 0.5  # 1.0 * 0.5
-        # Ordenado decrescente
+        for d in resultado:
+            assert d.dominio is None, "sem medição → None (nunca 0.5)"
+            assert d.prioridade == pytest.approx(
+                d.peso * ParametrosPlanejamento.LACUNA_SEM_MEDIACAO
+            )
+        # Ordenado por prioridade decrescente (lacuna total × peso)
         assert resultado[0].nome == "A"
+        assert resultado[0].prioridade == pytest.approx(2.0)
         assert resultado[1].nome == "B"
+        assert resultado[1].prioridade == pytest.approx(1.0)
+        # Regressão: o valor antigo (peso × 0.5) NÃO pode voltar
+        assert resultado[0].prioridade != 1.0
+        assert ParametrosPlanejamento.DOMINIO_NAO_MEDIDO is None
+
+    def test_mistura_disciplina_medida_e_nao_medida(self):
+        """Medição real manda na prioridade; sem medição, lacuna total."""
+        disciplinas = [
+            {"nome": "A", "peso": 2.0, "topicos": []},  # medido 0.8 → lacuna 0.2
+            {"nome": "B", "peso": 1.0, "topicos": []},  # sem medição → lacuna 1.0
+        ]
+        resultado = _calcular_prioridades(disciplinas, {"a": 0.8})
+        por_nome = {d.nome: d for d in resultado}
+
+        assert por_nome["A"].dominio == 0.8
+        assert por_nome["A"].prioridade == pytest.approx(2.0 * 0.2)  # 0.4
+        assert por_nome["B"].dominio is None
+        assert por_nome["B"].prioridade == pytest.approx(1.0)
+        # B (sem medição, lacuna total) fica à frente de A (medido em 0.8):
+        # ausência de evidência não pode parecer "metade dominada".
+        assert resultado[0].nome == "B"
+        assert resultado[1].nome == "A"
 
     def test_dominio_medido(self):
         disciplinas = [
@@ -181,6 +213,43 @@ class TestCalcularPrioridades:
         # B: 1.0 * (1-0.2) = 0.8
         assert resultado[0].nome == "B"  # B tem prioridade maior
         assert resultado[1].nome == "A"
+
+
+class TestImprimirPlano:
+    def test_disciplina_sem_mediacao_exibe_nao_medido(self):
+        """ADR-010: exibição honesta — "não medido", nunca 50%."""
+        from athenai.contests.planejamento import imprimir_plano
+
+        plano = PlanoSemanal(
+            posicao_id=1,
+            cargo="Recenseador",
+            data_prova=date.today() + timedelta(days=60),
+            hoje=date.today(),
+            dias_restantes=40,
+            horas_liquidas_totais=100.0,
+            horas_estudo_novo=60.0,
+            horas_revisao=20.0,
+            horas_simulado=10.0,
+            horas_folga=10.0,
+            disciplinas=[
+                DisciplinaPlano(
+                    nome="Informática",
+                    peso=1.0,
+                    dominio=None,  # sem medição (ADR-010)
+                    prioridade=1.0,
+                    horas_sugeridas=2.0,
+                    topicos=[],
+                )
+            ],
+            semanas=[],
+        )
+
+        linhas: list[str] = []
+        imprimir_plano(plano, linhas.append)
+        texto = "\n".join(linhas)
+
+        assert "não medido" in texto
+        assert "50%" not in texto
 
 
 class TestDistribuirHoras:
@@ -258,6 +327,22 @@ class TestGerarPlanoSemanal:
         plano = gerar_plano_semanal(db, pos)
         
         assert "disciplina" in plano.avisos[0].lower()
+
+    def test_disciplinas_sem_mediacao_ficam_nao_medido(self):
+        """ADR-010: plano sem diagnóstico não marca 50% de domínio.
+
+        Ausência de dados fica `None` ("não medido") e a prioridade usa
+        lacuna total — o plano agenda estudo em vez de assumir domínio médio.
+        """
+        pos = _make_position()
+        db = _make_db({"tempo.semana_horas": "3", "tempo.fim_semana_horas": "4"})
+        plano = gerar_plano_semanal(db, pos)
+
+        assert len(plano.disciplinas) == 3
+        for d in plano.disciplinas:
+            assert d.dominio is None
+            assert d.prioridade == pytest.approx(d.peso)  # lacuna total
+        assert plano.parametros["dominio_ausente"] == "nao_medido"
 
 
 class TestParametros:

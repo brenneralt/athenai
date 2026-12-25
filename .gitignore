@@ -43,6 +43,9 @@ storage/editais/*
 *.sqlite3
 *.db
 *.db2
+# arquivos auxiliares do SQLite WAL (aparecem ao lado de *.db)
+*.db-shm
+*.db-wal
 .cache/
 .pytest_cache/
 

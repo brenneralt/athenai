@@ -69,6 +69,16 @@ class Document(Base):
     mime_type: Mapped[str] = mapped_column(String(128), nullable=False)
     doc_type: Mapped[DocumentType] = mapped_column(SQLEnum(DocumentType), nullable=False)
 
+    # Tags de estudo fora de edital (ADR-014, Decisão 1): material de
+    # disciplina/assunto sem moldura de concurso. Nullable — materiais de
+    # edital e imports antigos permanecem sem tag (nenhum backfill).
+    disciplina_nome: Mapped[Optional[str]] = mapped_column(
+        String(200), nullable=True, comment="Disciplina do material (ex.: Cálculo I)"
+    )
+    assunto_texto: Mapped[Optional[str]] = mapped_column(
+        String(200), nullable=True, comment="Assunto/tópico do material (ex.: Funções)"
+    )
+
     # Conteúdo extraído
     total_pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
     <link rel="stylesheet" href="/static/vendor/bootstrap-icons.css">
     <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/vendor/bootstrap.bundle.min.js" defer></script>
     <script src="/static/vendor/htmx.min.js" defer></script>
     <script src="/static/app.js" defer></script>
     {% block head %}{% endblock %}
@@ -38,7 +39,11 @@
                 ('professores', '/professores', 'bi-people', 'Professores'),
                 ('simulado', '/simulado', 'bi-clipboard-check', 'Simulados'),
                 ('questoes', '/questoes', 'bi-question-circle', 'Questões'),
+                ('estudar', '/estudar', 'bi-play-circle', 'Estudar'),
+                ('diagnostico', '/diagnostico', 'bi-bullseye', 'Diagnóstico'),
                 ('ciclo', '/ciclo', 'bi-arrow-repeat', 'Ciclo'),
+                ('foco', '/foco', 'bi-shield-lock', 'Foco'),
+                ('coordenador', '/coordenador', 'bi-compass', 'Coordenador'),
                 ('plano', '/plano', 'bi-calendar-week', 'Planejamento'),
                 ('conhecimento', '/conhecimento', 'bi-database', 'Conhecimento'),
                 ('editais', '/editais', 'bi-journal-text', 'Editais e Trilhas'),
@@ -73,6 +78,9 @@
         </header>
 
         <main class="content" id="conteudo" tabindex="-1">
+            {# Falha de requisição HTMX (422/5xx/sem conexão) vira aviso visível
+               aqui — nunca erro silencioso (R1, auditoria C1). Populado por app.js. #}
+            <div class="aviso-htmx" id="avisoHtmx" role="alert" aria-live="assertive" hidden></div>
             {% block content %}{% endblock %}
 
             <footer class="rodape">

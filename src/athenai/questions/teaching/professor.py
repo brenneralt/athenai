@@ -11,9 +11,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Callable, Literal, Optional
 
+from pydantic import BaseModel, field_validator
+
 from athenai.questions.models import (
     Question,
     Attempt,
+    ErrorAnalysis,
+    StudyDifficulty,
     NIVEL_ASSISTENCIA,
     NivelAssistencia,
     DiagnosticItem,
@@ -112,12 +116,13 @@ def _encontrar_fontes_para_assunto(
         assunto: Nome do assunto
         limite: Número máximo de resultados
         buscar_fn: Função opcional de busca (para injeção de dependência/testes).
-                   Se None, retorna lista vazia (sem Knowledge Engine).
+                   Se None, NENHUMA busca é feita — o chamador deve informar
+                   isso ao usuário (GEMINI 4.7); o CLI do Professor sempre
+                   fornece a busca real do Knowledge Engine.
     """
     if buscar_fn is None:
         return []
-    
-    query = f"{disciplina} {assunto}"
+
     return buscar_fn(edital_chave, disciplina, assunto, limite)
 
 
@@ -267,13 +272,25 @@ def corrigir_com_feedback(
         for f in fontes[:2]
     ]
     
+    # Falha honesta (GEMINI 4.7, 10.4): sem fonte recuperada, NUNCA simular
+    # documento do Knowledge Engine — o motivo precisa distinguir
+    # "nada foi consultado" de "a busca rodou e não achou nada".
     if not fontes_formatted:
-        fontes_formatted = [{
-            "documento": "banco_de_questoes",
-            "pagina": "n/a",
-            "trecho": f"Questão {questao.id} - {questao.disciplina}: {questao.assunto}",
-        }]
-    
+        if buscar_fn is None:
+            motivo = (
+                "Nenhuma busca no Knowledge Engine foi configurada, "
+                "então nenhuma fonte foi consultada."
+            )
+        else:
+            motivo = (
+                f"A busca no acervo foi executada para "
+                f"\"{questao.disciplina} — {questao.assunto}\" e não retornou "
+                "nenhum trecho (sem documentos para este assunto ou falha de "
+                "consulta — o motivo, se houve, está nos logs). Indexe material "
+                "na área de Conhecimento para ter referência verificável."
+            )
+        mensagem += f"\n\n*Sem fonte direta no Knowledge Engine. {motivo}*"
+
     return RespostaProfessor(
         mensagem=mensagem,
         nivel_assistencia=nivel_assistencia,
@@ -367,6 +384,21 @@ def gerar_aula_estruturada(
             f"**Fonte principal:** {fontes[0].documento}, pág. {fontes[0].pagina}"
         )
     else:
+        # Falha honesta (GEMINI 4.7, 10.4): o motivo precisa distinguir
+        # "nada foi consultado" de "a busca rodou e não achou nada".
+        if buscar_fn is None:
+            motivo = (
+                "Nenhuma busca no Knowledge Engine foi configurada para esta "
+                "aula, então nenhuma fonte foi consultada."
+            )
+        else:
+            motivo = (
+                f"A busca no acervo foi executada para \"{disciplina} — {assunto}\" "
+                "e não retornou nenhum trecho (sem documentos para este assunto "
+                "ou falha de consulta — o motivo, se houve, está nos logs). "
+                "Indexe material na área de Conhecimento para ter aula com "
+                "referência verificável."
+            )
         teoria = (
             f"# {disciplina} — {assunto}\n\n"
             f"## Conceito fundamental\n"
@@ -375,7 +407,7 @@ def gerar_aula_estruturada(
             f"1. Identifique o tipo de questão e o conceito envolvido\n"
             f"2. Aplique a regra ou fórmula correspondente\n"
             f"3. Verifique a coerência da resposta\n\n"
-            f"*Sem fonte direta no Knowledge Engine.*"
+            f"*Sem fonte direta no Knowledge Engine. {motivo}*"
         )
     
     # Buscar questões do banco para exemplos/exercícios se db disponível
@@ -457,6 +489,23 @@ Gabarito: {questao.gabarito}"""
     
     if fontes:
         mensagem += f"\n\nReferência: {fontes[0].documento}, pág. {fontes[0].pagina}"
+    else:
+        # Falha honesta (GEMINI 4.7, 10.4): distinguir "nada foi consultado"
+        # de "a busca rodou e não achou nada" — nunca seguir em silêncio.
+        if buscar_fn is None:
+            motivo = (
+                "Nenhuma busca no Knowledge Engine foi configurada para esta "
+                "resolução, então nenhuma fonte foi consultada."
+            )
+        else:
+            motivo = (
+                f"A busca no acervo foi executada para "
+                f"\"{questao.disciplina} — {questao.assunto}\" e não retornou "
+                "nenhum trecho (sem documentos para este assunto ou falha de "
+                "consulta — o motivo, se houve, está nos logs). Indexe material "
+                "na área de Conhecimento para ter referência verificável."
+            )
+        mensagem += f"\n\n*Sem fonte direta no Knowledge Engine. {motivo}*\n"
     
     return RespostaProfessor(
         mensagem=mensagem,
@@ -515,6 +564,276 @@ def propor_desafio_deliberado(
     )
 
 
+def montar_resumo_historico(
+    db: object | None,
+    disciplina: str | None = None,
+    assunto: str | None = None,
+    *,
+    max_chars: int = 2400,
+) -> str:
+    """Resumo SOMENTE-LEITURA do histórico existente, com rótulos epistêmicos.
+
+    Não usa a fundação nova (snapshots/assertivas) nem estimativas legadas
+    de domínio: trabalha sobre `Attempt`/`ErrorAnalysis`/cartões/
+    dificuldades já registrados, sempre em contagens e datas — nunca em
+    percentuais de "domínio". Seções:
+
+    - FATOS REGISTRADOS: contagens por assistência, última atividade,
+      sessões com tentativa, cartões vencidos no escopo.
+    - PADRÕES OBSERVADOS (HIPÓTESES): causas de erro recorrentes,
+      separando inferida de confirmada — linguagem de hipótese a verificar.
+    - EVIDÊNCIA INSUFICIENTE: declarado quando há <3 tentativas
+      independentes avaliadas no escopo.
+
+    Sem tentativas no escopo (ou sem banco), retorna "" — nunca número
+    inventado. Assistência registrada é condição da tentativa, não causa
+    do resultado: nenhuma alegação causal é gerada aqui.
+    """
+    if db is None:
+        return ""
+
+    from collections import Counter
+
+    from sqlalchemy import select
+
+    stmt = (
+        select(Attempt, Question)
+        .join(Question, Attempt.question_id == Question.id)
+        .order_by(Attempt.data, Attempt.id)
+    )
+    if disciplina:
+        stmt = stmt.where(Question.disciplina == disciplina)
+    if assunto:
+        stmt = stmt.where(Question.assunto == assunto)
+    linhas_banco = list(db.execute(stmt).all())  # type: ignore[attr-defined]
+    if not linhas_banco:
+        return ""
+
+    independentes = {"independente", "avaliacao"}
+    tentativas = [a for a, _q in linhas_banco]
+    indep = [a for a in tentativas if a.nivel_assistencia in independentes]
+    indep_avaliadas = [a for a in indep if a.acerto is not None]
+    sessoes = {a.study_session_id for a in tentativas if a.study_session_id}
+
+    escopo_parts = []
+    if disciplina:
+        escopo_parts.append(f"disciplina {disciplina}")
+    if assunto:
+        escopo_parts.append(f"assunto {assunto}")
+    escopo = " / ".join(escopo_parts) if escopo_parts else "histórico geral"
+
+    instrucao = (
+        "INSTRUÇÃO SOBRE ESTE HISTÓRICO: cite fatos com contagens; trate "
+        "padrões como hipóteses a testar com pergunta diagnóstica; se faltar "
+        "evidência, declare; nunca afirme domínio comprovado nem causalidade "
+        "(assistência é condição da tentativa, não causa do resultado)."
+    )
+
+    saida: list[str] = [
+        "HISTÓRICO DE APRENDIZAGEM DO ALUNO (evidências já registradas):",
+        "FATOS REGISTRADOS:",
+        (
+            f"- Escopo ({escopo}): {len(tentativas)} tentativa(s), "
+            f"{len(indep)} independente(s)/avaliação e "
+            f"{len(tentativas) - len(indep)} assistida(s); independentes "
+            f"avaliadas: {sum(1 for a in indep_avaliadas if a.acerto)} acerto(s), "
+            f"{sum(1 for a in indep_avaliadas if not a.acerto)} erro(s); "
+            f"vinculadas a {len(sessoes)} sessão(ões) de estudo."
+        ),
+    ]
+
+    ultima = tentativas[-1].data
+    if ultima is not None:
+        # O SQLite devolve datetime naive; comparar com `datetime.now(tz)` daria
+        # TypeError (antes silenciado, fazendo a linha desaparecer). Mesma
+        # normalização de `contests/ciclo._como_utc`.
+        if ultima.tzinfo is None:
+            ultima = ultima.replace(tzinfo=timezone.utc)
+        else:
+            ultima = ultima.astimezone(timezone.utc)
+        dias = max(0, (datetime.now(timezone.utc) - ultima).days)
+        saida.append(
+            f"- Última tentativa registrada há {dias} dia(s) "
+            f"({ultima.date()})."
+        )
+
+    if assunto is None:
+        por_assunto: Counter = Counter()
+        indep_por_assunto: Counter = Counter()
+        for a, q in linhas_banco:
+            por_assunto[q.assunto] += 1
+            if a.nivel_assistencia in independentes and a.acerto is not None:
+                indep_por_assunto[q.assunto] += 1
+        principais = sorted(por_assunto.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        if principais:
+            detalhe = "; ".join(
+                f"{nome}: {total} tentativa(s)"
+                for nome, total in principais
+            )
+            saida.append(f"- Assuntos mais registrados: {detalhe}.")
+
+    # Cartões de revisão vencidos (vencimento registrado ≠ retenção provada).
+    stmt_card = (
+        select(SpacedRepetitionCard)
+        .where(SpacedRepetitionCard.escopo_tipo == "assunto")
+        .where(SpacedRepetitionCard.proxima_revisao <= date.today())
+    )
+    if disciplina and assunto:
+        stmt_card = stmt_card.where(
+            SpacedRepetitionCard.escopo_chave == f"assunto:{disciplina}:{assunto}"
+        )
+    elif disciplina:
+        stmt_card = stmt_card.where(
+            SpacedRepetitionCard.escopo_chave.startswith(f"assunto:{disciplina}:")
+        )
+    vencidos = len(list(db.execute(stmt_card).scalars()))  # type: ignore[attr-defined]
+    if vencidos:
+        saida.append(
+            f"- Cartões de revisão vencidos no escopo: {vencidos} "
+            "(vencimento registrado; não é prova de retenção)."
+        )
+
+    # Padrões de erro: hipótese, separando inferida de confirmada.
+    stmt_erro = (
+        select(ErrorAnalysis.causa, ErrorAnalysis.origem_causa)
+        .join(Attempt, ErrorAnalysis.attempt_id == Attempt.id)
+        .join(Question, ErrorAnalysis.question_id == Question.id)
+    )
+    if disciplina:
+        stmt_erro = stmt_erro.where(Question.disciplina == disciplina)
+    if assunto:
+        stmt_erro = stmt_erro.where(Question.assunto == assunto)
+    contagens: dict[str, Counter] = {}
+    for causa, origem in db.execute(stmt_erro).all():  # type: ignore[attr-defined]
+        contagens.setdefault(causa, Counter())[origem] += 1
+    padroes = [
+        (causa, cont)
+        for causa, cont in contagens.items()
+        if sum(cont.values()) >= 2
+    ]
+    if padroes:
+        padroes.sort(key=lambda kv: (-sum(kv[1].values()), kv[0]))
+        saida.append("PADRÕES OBSERVADOS (HIPÓTESES A VERIFICAR, NÃO DIAGNÓSTICO):")
+        for causa, cont in padroes[:3]:
+            partes = ", ".join(
+                f"{cont[origem]} {origem}(s)"
+                for origem in ("inferida", "confirmada")
+                if cont.get(origem)
+            ) + (
+                f", {sum(cont.values()) - cont.get('inferida', 0) - cont.get('confirmada', 0)} sem origem"
+                if sum(cont.values()) - cont.get("inferida", 0) - cont.get("confirmada", 0)
+                else ""
+            )
+            saida.append(
+                f"- Erros com causa provável {causa}: {sum(cont.values())} "
+                f"({partes}) — hipótese a verificar, não diagnóstico."
+            )
+
+    # Dificuldades relatadas em sessão (texto do estudante/registro, não conclusão).
+    stmt_dif = select(StudyDifficulty.motivo).order_by(
+        StudyDifficulty.criado_em.desc(), StudyDifficulty.id.desc()
+    )
+    if disciplina:
+        stmt_dif = stmt_dif.where(StudyDifficulty.disciplina_nome == disciplina)
+    if assunto:
+        stmt_dif = stmt_dif.where(StudyDifficulty.topico_texto == assunto)
+    dificuldades = [
+        " ".join(str(m).split())[:160]
+        for (m,) in db.execute(stmt_dif.limit(3)).all()  # type: ignore[attr-defined]
+        if str(m).strip()
+    ]
+    if dificuldades:
+        saida.append("DIFICULDADES REGISTRADAS EM SESSÃO (relato, não diagnóstico):")
+        saida.extend(f"- {d}" for d in dificuldades)
+
+    # Fase 1 (fundação 0030): interpretação atual por competência, lida do
+    # snapshot mais recente — rótulo explícito de interpretação revisável,
+    # nunca misturada aos fatos acima. Sem tabelas/snapshots, nada entra.
+    try:
+        from athenai.questions.integracao_memoria import linhas_interpretacao
+
+        assuntos_escopo = {q.assunto for _a, q in linhas_banco if q.assunto}
+        interpretacao = linhas_interpretacao(db, assuntos_escopo)  # type: ignore[arg-type]
+    except Exception:
+        interpretacao = []
+    if interpretacao:
+        saida.append(
+            "INTERPRETAÇÃO ATUAL POR COMPETÊNCIA (snapshots — interpretação revisável, não fato):"
+        )
+        saida.extend(interpretacao)
+
+    if len(indep_avaliadas) < 3:
+        saida.append(
+            "EVIDÊNCIA INSUFICIENTE: menos de 3 tentativas independentes "
+            f"avaliadas no escopo ({len(indep_avaliadas)}) — não afirme domínio "
+            "nem dificuldade consolidada neste assunto."
+        )
+
+    # Truncamento com prioridade: NUNCA remover a declaração de evidência
+    # insuficiente nem a instrução (senão um "não há dados" poderia virar
+    # afirmação categórica de domínio só por corte de texto). Detalhes
+    # opcionais (padrões/dificuldades) saem primeiro, em blocos inteiros.
+    insuficiente = next(
+        (linha for linha in saida if linha.startswith("EVIDÊNCIA INSUFICIENTE:")),
+        None,
+    )
+    essenciais = [saida[0], saida[1]] + [
+        linha
+        for linha in saida[2:]
+        if linha.startswith("- Escopo") or linha.startswith("- Última tentativa")
+    ]
+    opcionais = [
+        linha
+        for linha in saida[2:]
+        if linha not in essenciais
+        and not linha.startswith("EVIDÊNCIA INSUFICIENTE:")
+        and linha != insuficiente
+    ]
+    blocos: list[list[str]] = []
+    atual: list[str] | None = None
+    for linha in opcionais:
+        if (
+            linha.startswith("PADRÕES OBSERVADOS")
+            or linha.startswith("DIFICULDADES REGISTRADAS")
+            or linha.startswith("INTERPRETAÇÃO ATUAL")
+        ):
+            atual = [linha]
+            blocos.append(atual)
+        elif linha.startswith("- ") and atual is not None and not atual[0].startswith("- "):
+            atual.append(linha)
+        else:
+            blocos.append([linha])
+            atual = None
+
+    def _montar(selecionados: list[list[str]]) -> str:
+        linhas = list(essenciais)
+        if insuficiente:
+            linhas.append(insuficiente)
+        for bloco in selecionados:
+            linhas.extend(bloco)
+        linhas.append(instrucao)
+        return "\n".join(linhas)
+
+    selecionados: list[list[str]] = []
+    for bloco in blocos:
+        tentativa = selecionados + [bloco]
+        if len(_montar(tentativa)) <= max_chars:
+            selecionados = tentativa
+    texto = _montar(selecionados)
+    if len(texto) > max_chars:
+        # Caso extremo: só os essenciais já excedem o limite. Encurta as
+        # linhas de fatos, preservando íntegras a insuficiência e a instrução.
+        fixos = ([insuficiente] if insuficiente else []) + [instrucao]
+        espaco = max_chars - len("\n".join([saida[0], saida[1]] + fixos))
+        fatos: list[str] = []
+        for linha in essenciais[2:]:
+            reste = espaco - sum(len(f) + 1 for f in fatos)
+            if reste > 8:
+                fatos.append(linha[: max(0, reste - 7)].rstrip() + " [...]")
+        texto = "\n".join([saida[0], saida[1]] + fatos + fixos)
+    return texto
+
+
 def calcular_dependencia_ajuda(
     contexto: ProfessorContext,
     disciplina: str,
@@ -531,10 +850,15 @@ def calcular_dependencia_ajuda(
         from sqlalchemy import select, func
         from athenai.questions.models import Attempt, Question
         
-        stmt = select(Attempt).join(Question).where(
-            Question.disciplina == disciplina,
-            Question.assunto == assunto,
-            Attempt.nivel_assistencia.is_not(None),
+        stmt = (
+            select(Attempt)
+            .join(Question)
+            .where(
+                Question.disciplina == disciplina,
+                Question.assunto == assunto,
+                Attempt.nivel_assistencia.is_not(None),
+            )
+            .order_by(Attempt.data, Attempt.id)
         )
         tentativas = list(db.execute(stmt).scalars())
         
@@ -651,5 +975,127 @@ def gerar_revisao_sm2(
             "proxima_revisao": card.proxima_revisao.isoformat() if card.proxima_revisao else None,
             "nivel_assistencia_sugerido": "revisao",
         })
-    
+
     return sessao
+
+
+# =============================================================================
+# Questão isomórfica (Fase 3.3) — mesma habilidade, problema novo
+# =============================================================================
+
+
+class QuestaoIsomorficaGerada(BaseModel):
+    """Saída estruturada validada da geração isomórfica (GEMINI 4.3)."""
+
+    enunciado: str
+    alternativas: dict[str, str]
+    gabarito: str
+    justificativa: str
+
+    @field_validator("enunciado")
+    @classmethod
+    def _enunciado_nao_vazio(cls, v: str) -> str:
+        if not v or len(v.strip()) < 20:
+            raise ValueError("enunciado muito curto para uma questão")
+        return v.strip()
+
+    @field_validator("alternativas")
+    @classmethod
+    def _alternativas_validas(cls, v: dict[str, str]) -> dict[str, str]:
+        chaves = {str(k).strip().upper(): str(val).strip() for k, val in (v or {}).items()}
+        if len(chaves) < 4:
+            raise ValueError("alternativas devem ter ao menos 4 itens")
+        if set(chaves) - set("ABCDE"):
+            raise ValueError("alternativas devem usar apenas letras A-E")
+        if not all(chaves.values()):
+            raise ValueError("alternativa vazia não é válida")
+        return chaves
+
+    @field_validator("gabarito")
+    @classmethod
+    def _gabarito_letra(cls, v: str) -> str:
+        g = str(v).strip().upper()
+        if g not in set("ABCDE"):
+            raise ValueError("gabarito deve ser uma letra A-E")
+        return g
+
+    @field_validator("justificativa")
+    @classmethod
+    def _justificativa_nao_vazia(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("justificativa é obrigatória (revisão humana precisa dela)")
+        return v.strip()
+
+
+def gerar_questao_isomorfica(questao: Question, gateway):
+    """Gera uma questão isomórfica: mesmo princípio, números/contexto novos.
+
+    Não salva nada — quem chama decide salvar após revisar a candidata
+    (o gabarito gerado pode estar errado; salvar sem revisão seria
+    ensinar erro). Retorna a candidata validada pelo schema.
+    """
+    alternativas_txt = ""
+    if isinstance(questao.alternativas, dict) and questao.alternativas:
+        alternativas_txt = "\n".join(
+            f"{k}) {v}" for k, v in sorted(questao.alternativas.items())
+        )
+    prompt = (
+        "Gere UMA questão de múltipla escolha ISOMÓRFICA à questão abaixo: "
+        "mesma habilidade/princípio cobrado, mas enunciado novo, com "
+        "números e/ou contexto diferentes (não copie o enunciado nem as "
+        "alternativas). Mantenha o mesmo número de alternativas da base "
+        "(sem alternativas na base: use A-E). O gabarito deve ser a "
+        "alternativa correta da SUA questão nova. Inclua uma justificativa "
+        "curta do raciocínio que leva ao gabarito.\n\n"
+        f"Disciplina: {questao.disciplina}\nAssunto: {questao.assunto}\n"
+        f"Enunciado-base:\n{questao.enunciado}\n"
+        + (f"Alternativas-base:\n{alternativas_txt}\n" if alternativas_txt else "")
+        + f"Gabarito-base: {questao.gabarito}\n\n"
+        "Responda somente com o JSON no esquema pedido, sem texto fora dele."
+    )
+    gerada, _resposta = gateway.gerar_estruturado(
+        tarefa="professor",
+        prompt=prompt,
+        schema=QuestaoIsomorficaGerada,
+        sistema=(
+            "Você é um gerador de questões de concurso. Gere apenas a "
+            "questão isomórfica pedida, em JSON válido, sem comentários."
+        ),
+    )
+    if gerada.gabarito not in gerada.alternativas:
+        raise ValueError("gabarito gerado não está entre as alternativas")
+    normalizado_base = " ".join((questao.enunciado or "").split()).casefold()
+    normalizado_nova = " ".join(gerada.enunciado.split()).casefold()
+    if normalizado_base == normalizado_nova:
+        raise ValueError("a questão gerada é idêntica à base — não é isomórfica")
+    return gerada
+
+
+def salvar_questao_isomorfica(db, questao_base: Question, gerada: QuestaoIsomorficaGerada):
+    """Salva a candidata revisada como questão `gerado_ia` (nunca `oficial`).
+
+    Banca/órgão/cargo/ano ficam None (migration 0031); a proveniência
+    fica em `fonte_arquivo` (`isomorfica:questao-<id-base>`). O chamador
+    comita. Recusa enunciado idêntico ao da base.
+    """
+    normalizado_base = " ".join((questao_base.enunciado or "").split()).casefold()
+    if normalizado_base == " ".join(gerada.enunciado.split()).casefold():
+        raise ValueError("enunciado idêntico ao da questão-base — recusa de salvamento")
+    nova = Question(
+        banca=None,
+        ano=None,
+        orgao=None,
+        cargo=None,
+        disciplina=questao_base.disciplina,
+        assunto=questao_base.assunto,
+        enunciado=gerada.enunciado,
+        gabarito=gerada.gabarito,
+        anulada=False,
+        alternativas=dict(gerada.alternativas),
+        texto_apoio=questao_base.texto_apoio,
+        origem="gerado_ia",
+        fonte_arquivo=f"isomorfica:questao-{questao_base.id}",
+    )
+    db.add(nova)
+    db.flush()
+    return nova

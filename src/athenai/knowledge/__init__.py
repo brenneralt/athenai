@@ -6,6 +6,7 @@ Módulos:
 - ingestion: extração de texto, chunking, indexação
 - search: busca FTS5, busca híbrida
 - qa: perguntas sobre documentos com citações
+- evaluation: avaliação de recuperação (retrieval evaluation)
 - cli: comandos `athenai conhecimento`
 """
 
@@ -29,6 +30,16 @@ from athenai.knowledge.qa import (
     ask_question as perguntar,
     QAResponse,
     Citation,
+)
+from athenai.knowledge.evaluation import (
+    evaluate_retrieval,
+    load_ground_truth,
+    save_ground_truth,
+    create_ground_truth_template,
+    print_evaluation_summary,
+    RetrievalMetrics,
+    EvaluationResult,
+    GroundTruthItem,
 )
 from athenai.knowledge.cli import (
     listar_documentos,
@@ -55,6 +66,15 @@ __all__ = [
     "perguntar",
     "QAResponse",
     "Citation",
+    # Evaluation
+    "evaluate_retrieval",
+    "load_ground_truth",
+    "save_ground_truth",
+    "create_ground_truth_template",
+    "print_evaluation_summary",
+    "RetrievalMetrics",
+    "EvaluationResult",
+    "GroundTruthItem",
     # CLI helpers
     "listar_documentos",
     "obter_documento",

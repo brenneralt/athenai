@@ -18,6 +18,7 @@ Regras (9.2):
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -357,6 +358,69 @@ def obter_valor_final(extracao: dict, correcoes: dict | None, caminho: str) -> A
     return obj
 
 
+def _exigir_sem_historico(db: Session, posicao: Position) -> None:
+    """Impede rematerialização que apagaria histórico de estudo da posição.
+
+    A rematerialização deleta `Position`/`Discipline` para reconstruí-las da
+    extração. Com plano, bloco, sessão, dificuldade ou tentativa ligados,
+    o cascade destruiria evidência histórica. A recusa é explícita e
+    orienta a arquivar o plano antes — não há deleção silenciosa.
+    """
+    from sqlalchemy import func, select
+
+    from athenai.questions.models import (
+        Attempt,
+        PreparationPlan,
+        StudyBlock,
+        StudyDifficulty,
+        StudySession,
+    )
+
+    planos = list(
+        db.execute(
+            select(PreparationPlan.id).where(
+                PreparationPlan.position_id == posicao.id
+            )
+        ).scalars()
+    )
+    if planos:
+        blocos = list(
+            db.execute(
+                select(func.count(StudyBlock.id)).where(
+                    StudyBlock.plano_id.in_(planos)
+                )
+            ).scalars()
+        )
+        sessoes = list(
+            db.execute(
+                select(func.count(StudySession.id)).where(
+                    StudySession.block_id.in_(
+                        select(StudyBlock.id).where(StudyBlock.plano_id.in_(planos))
+                    )
+                )
+            ).scalars()
+        )
+        if any(blocos) or any(sessoes):
+            raise ValueError(
+                "materializar_positions: a posição "
+                f"'{posicao.nome}' tem plano/ciclo com histórico "
+                f"({sum(blocos)} bloco(s), {sum(sessoes)} sessão(ões)); "
+                "arquive o plano antes de rematerializar o edital"
+            )
+    dificuldades = db.execute(
+        select(func.count(StudyDifficulty.id))
+        .join(StudyBlock, StudyDifficulty.block_id == StudyBlock.id)
+        .join(PreparationPlan, StudyBlock.plano_id == PreparationPlan.id)
+        .where(PreparationPlan.position_id == posicao.id)
+    ).scalar()
+    if dificuldades or 0:
+        raise ValueError(
+            "materializar_positions: a posição "
+            f"'{posicao.nome}' tem histórico de tentativas/dificuldades; "
+            "rematerialização recusada para preservar evidências"
+        )
+
+
 def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]:
     """Cria/atualiza Position a partir de extracao + correcoes (estado 'conferido')."""
     if edital.extracao_estado != "conferido":
@@ -366,7 +430,10 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
     correcoes = edital.correcoes or {}
 
     # Apaga positions antigas desta versão (retificação = nova versão, não sobrescreve)
+    # MAS nunca apaga silenciosamente posição com histórico de estudo ligado:
+    # o cascade levaria plano → blocos → sessões → dificuldades registradas.
     for p in list(edital.posicoes):
+        _exigir_sem_historico(db, p)
         db.delete(p)
 
     cargos = extracao.get("cargo", [])
@@ -414,6 +481,35 @@ def materializar_positions(db: Session, edital: NoticeVersion) -> list[Position]
     return criados
 
 
+_MARCADOR_PROGRAMA_RE = re.compile(
+    r"(?:^|(?<=\.\s))(IX|X{1,3}|VI{1,3}|IV|V|I{1,3})\s*[-–—]\s+"
+)
+
+
+def _dividir_itens_programa(texto: str) -> list[str]:
+    """Divide um bloco de programa em tópicos pelos itens numerados (I-, II-, …).
+
+    A extração nem sempre separa o conteúdo programático em itens: às
+    vezes vem o programa inteiro como um único campo. Com 3+ marcadores
+    romanos em sequência, cada segmento vira um tópico (sem o marcador);
+    sem marcadores suficientes, o texto permanece um tópico só — nunca
+    se inventa divisão onde o edital não numerou.
+    """
+    if not texto:
+        return []
+    marcas = list(_MARCADOR_PROGRAMA_RE.finditer(texto))
+    if len(marcas) < 3:
+        return [texto]
+    partes: list[str] = []
+    for i, marca in enumerate(marcas):
+        inicio = marca.end()
+        fim = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
+        trecho = texto[inicio:fim].strip().rstrip(".").strip()
+        if trecho:
+            partes.append(trecho)
+    return partes if len(partes) >= 3 else [texto]
+
+
 def _materializar_disciplinas_cargo(
     db: Session,
     pos: Position,
@@ -425,8 +521,34 @@ def _materializar_disciplinas_cargo(
 
     Apaga disciplinas antigas desta posição e recria a partir da extração + correções.
     """
-    # Apaga disciplinas antigas desta posição
+    from sqlalchemy import func, select
+
+    from athenai.questions.models import StudyBlock, StudyDifficulty
+
+    # Apaga disciplinas antigas desta posição; se houver histórico ligado
+    # (bloco/sessão/dificuldade por tópico), a cascata apagaria evidências.
     for d in list(pos.disciplinas):
+        topicos_ids = [t.id for t in d.topicos]
+        historico = False
+        if topicos_ids:
+            blocos = db.execute(
+                select(func.count(StudyBlock.id)).where(
+                    StudyBlock.topico_id.in_(topicos_ids)
+                )
+            ).scalar()
+            difs = db.execute(
+                select(func.count(StudyDifficulty.id)).where(
+                    StudyDifficulty.topico_id.in_(topicos_ids)
+                )
+            ).scalar()
+            historico = bool(blocos or difs)
+        if historico:
+            raise ValueError(
+                "materializar_positions: a disciplina "
+                f"'{d.nome}' tem histórico de estudo (bloco/dificuldade "
+                "por tópico); rematerialização recusada para preservar "
+                "evidências — arquive o plano antes"
+            )
         db.delete(d)
 
     disciplinas = extracao.get("cargo", [{}])[idx_cargo].get("disciplinas", [])
@@ -461,13 +583,17 @@ def _materializar_disciplinas_cargo(
                 texto = correcao_encontrada if correcao_encontrada else item.get("valor")
                 pagina = item.get("pagina")
                 if texto:
-                    db.add(
-                        Topic(
-                            discipline_id=disciplina.id,
-                            texto=texto,
-                            pagina=pagina,
+                    # Programa inteiro num campo só (extração em bloco)
+                    # vira um tópico por item numerado — ver
+                    # `_dividir_itens_programa`.
+                    for parte in _dividir_itens_programa(texto):
+                        db.add(
+                            Topic(
+                                discipline_id=disciplina.id,
+                                texto=parte,
+                                pagina=pagina,
+                            )
                         )
-                    )
 
 
 def _materializar_requirements_cargo(

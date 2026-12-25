@@ -24,12 +24,16 @@
         <div class="card h-100">
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-upload"></i> Importar PDF</h5></div>
             <div class="card-body">
-                <div class="mb-2"><input type="text" class="form-control" name="arquivo" id="c-arquivo" placeholder="Caminho do PDF"></div>
+                <div class="mb-2"><input type="text" class="form-control" name="arquivo" id="c-arquivo" placeholder="Caminho do PDF" required></div>
                 <div class="row g-2">
-                    <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade" value="1" placeholder="Oportunidade ID"></div>
-                    <div class="col-6"><input type="number" class="form-control" name="edital" id="c-edital" value="1" placeholder="Edital ID"></div>
+                    <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade" placeholder="Oportunidade ID (opcional)"></div>
+                    <div class="col-6"><input type="number" class="form-control" name="edital" id="c-edital" placeholder="Edital ID (opcional)"></div>
                 </div>
-                <button class="btn btn-primary mt-2 w-100" hx-post="/conhecimento/importar" hx-include="#c-arquivo,#c-oportunidade,#c-edital" hx-target="#c-result">
+                <div class="row g-2">
+                    <div class="col-6"><input type="text" class="form-control" name="disciplina" id="c-disciplina" placeholder="Disciplina (opcional)"></div>
+                    <div class="col-6"><input type="text" class="form-control" name="assunto" id="c-assunto" placeholder="Assunto (opcional)"></div>
+                </div>
+                <button class="btn btn-primary mt-2 w-100" hx-post="/conhecimento/importar" hx-include="#c-arquivo,#c-oportunidade,#c-edital,#c-disciplina,#c-assunto" hx-target="#c-result">
                     <i class="bi bi-cloud-upload"></i> Importar
                 </button>
             </div>
@@ -40,10 +44,10 @@
         <div class="card h-100">
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-search"></i> Buscar (FTS5)</h5></div>
             <div class="card-body">
-                <div class="mb-2"><input type="text" class="form-control" name="query" id="c-query" placeholder="Termos de busca"></div>
+                <div class="mb-2"><input type="text" class="form-control" name="query" id="c-query" placeholder="Termos de busca" required data-rascunho="conhecimento-busca"></div>
                 <div class="row g-2">
-                    <div class="col-6"><input type="number" class="form-control" name="top_k" id="c-topk-busca" value="10" placeholder="Top-K"></div>
-                    <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade-busca" placeholder="Oportunidade (opcional)"></div>
+                    <div class="col-6"><input type="number" class="form-control" name="top_k" id="c-topk-busca" value="10" min="1" max="100" placeholder="Top-K" title="Número de resultados (mínimo 1)" data-rascunho="conhecimento-busca-topk" data-rascunho-forcar></div>
+                    <div class="col-6"><input type="number" class="form-control" name="oportunidade" id="c-oportunidade-busca" min="1" placeholder="Oportunidade (opcional)"></div>
                 </div>
                 <button class="btn btn-outline-primary mt-2 w-100" hx-post="/conhecimento/buscar" hx-include="#c-query,#c-topk-busca,#c-oportunidade-busca" hx-target="#c-result">
                     <i class="bi bi-search"></i> Buscar
@@ -57,14 +61,47 @@
             <div class="card-header"><h5 class="mb-0"><i class="bi bi-chat-dots"></i> Perguntar (Q&A com citações)</h5></div>
             <div class="card-body">
                 <div class="row g-2">
-                    <div class="col-md-8"><input type="text" class="form-control" name="query" id="c-pergunta" placeholder="Sua pergunta"></div>
-                    <div class="col-md-2"><input type="number" class="form-control" name="top_k" id="c-topk-pergunta" value="5" placeholder="Top-K"></div>
+                    <div class="col-md-8"><input type="text" class="form-control" name="query" id="c-pergunta" placeholder="Sua pergunta" required data-rascunho="conhecimento-pergunta"></div>
+                    <div class="col-md-2"><input type="number" class="form-control" name="top_k" id="c-topk-pergunta" value="5" min="1" max="100" placeholder="Top-K" title="Trechos considerados (mínimo 1)" data-rascunho="conhecimento-pergunta-topk" data-rascunho-forcar></div>
                     <div class="col-md-2 d-flex align-items-end">
                         <button class="btn btn-info w-100" hx-post="/conhecimento/perguntar" hx-include="#c-pergunta,#c-topk-pergunta" hx-target="#c-result">Perguntar</button>
                     </div>
                 </div>
             </div>
         </div>
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header"><h5 class="mb-0"><i class="bi bi-collection"></i> Documentos no acervo ({{ documentos|default([])|length }})</h5></div>
+    <div class="card-body">
+        {% if erro_documentos %}
+            <p class="text-muted mb-0"><i class="bi bi-exclamation-triangle"></i> Não foi possível listar os documentos: {{ erro_documentos }}</p>
+        {% elif documentos %}
+            {% for doc in documentos %}
+            <div class="d-flex justify-content-between align-items-center border-bottom py-2">
+                <div>
+                    <strong>{{ doc.filename }}</strong>
+                    <span class="text-muted">
+                        {{ doc.total_chunks }} trecho(s) · {{ doc.total_pages }} pág(s)
+                        {% if doc.disciplina_nome %} · {{ doc.disciplina_nome }}{% endif %}
+                        {% if doc.assunto_texto %} · {{ doc.assunto_texto }}{% endif %}
+                    </span>
+                </div>
+                <button class="btn btn-sm btn-outline-danger ms-2"
+                        title="Excluir documento do acervo"
+                        hx-post="/conhecimento/remover"
+                        hx-vals='{"doc_id": {{ doc.id }}}'
+                        hx-confirm="Excluir '{{ doc.filename }}' e {{ doc.total_chunks }} trecho(s) do acervo do Professor?"
+                        hx-target="#c-result"
+                        hx-on::after-request="if(event.detail.successful){location.reload();}">
+                    <i class="bi bi-trash"></i> Excluir
+                </button>
+            </div>
+            {% endfor %}
+        {% else %}
+            <p class="text-muted mb-0">Nenhum documento importado ainda — use “Importar PDF” acima.</p>
+        {% endif %}
     </div>
 </div>
 

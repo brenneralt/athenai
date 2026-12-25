@@ -15,6 +15,7 @@ Honestidade epistêmica (4.7):
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Callable, Literal, Optional
 
@@ -28,6 +29,23 @@ from athenai.llm.provedores import criar_provedores_padrao
 from athenai.llm.registro import gravar_llm_usage
 
 StatusConversa = Literal["ok", "sem_documentos", "sem_provedor", "erro"]
+
+# Motivos de falha vão para os logs (GEMINI 6.4), nunca só para a tela.
+logger = logging.getLogger(__name__)
+
+# Orçamento do CONTEXTO enviado ao modelo, em caracteres. É separado do
+# `max_tokens` do professor (que limita a resposta, não a entrada): no
+# histórico do projeto os dois estavam trocados — 3000 "tokens" viravam
+# 3000 chars de contexto (≈750 tokens), pouco para 5 trechos de edital.
+# 1 token ≈ 4 chars; piso e teto evitam contexto minúsculo ou gigante.
+CHARS_POR_TOKEN = 4
+CHARS_CONTEXTO_MIN = 4000
+CHARS_CONTEXTO_MAX = 16000
+
+
+def _orcamento_contexto(max_tokens: int) -> int:
+    """Converte o limite do professor (tokens) em chars de contexto."""
+    return min(CHARS_CONTEXTO_MAX, max(CHARS_CONTEXTO_MIN, int(max_tokens) * CHARS_POR_TOKEN))
 
 
 def _carregar_professor(db: Session, professor_id: int) -> Optional[dict]:
@@ -140,6 +158,26 @@ def _montar_contexto(
     return "; ".join(partes) if partes else "(nenhum contexto informado)"
 
 
+def _deduplicar_chunks(chunks: list) -> list:
+    """Remove trechos repetidos preservando a ordem de relevância.
+
+    O acervo pode conter o mesmo PDF indexado mais de uma vez (ex.: cópia
+    importada como edital duplicado) — sem dedupe, metade do orçamento de
+    contexto ia para o mesmo texto e a resposta citava fonte repetida.
+    """
+    vistos: set[str] = set()
+    unicos: list = []
+    for chunk in chunks:
+        chave = " ".join((chunk.text_clean or chunk.snippet or "").split()).lower()
+        if not chave:
+            continue
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        unicos.append(chunk)
+    return unicos
+
+
 def _montar_trechos(chunks, max_chars: int = 8000) -> tuple[str, list[FonteConsulta]]:
     """Formata os chunks para o prompt e devolve as fontes correspondentes."""
     if not chunks:
@@ -209,6 +247,48 @@ def _classificar_falha(erro: Exception) -> tuple[StatusConversa, str]:
     )
 
 
+def _tem_documentos_no_escopo(
+    db: Session,
+    document_ids: list[int] | None,
+    professor: dict | None,
+) -> bool:
+    """Verifica se há documentos **indexados** no escopo atual.
+
+    Returns True se houver, dentro do escopo de busca (document_ids
+    explícitos ou documentos vinculados ao professor), ao menos um
+    documento `READY` com chunks — os únicos presentes no índice FTS.
+    Documento pendente/falho (`PENDING`/`ERROR`) ou sem chunks não conta:
+    dizer "há materiais indexados" sobre ele seria mentira
+    (ADR-006 item 5: honestidade epistêmica).
+
+    Escopo: `document_ids` (explícito, já intersecionado com o professor
+    em `conversar`) prevalece; sem ele, os `document_ids` do professor;
+    sem nenhum dos dois, busca global.
+    """
+    from sqlalchemy import select, func
+
+    from athenai.knowledge.models import Document, DocumentStatus
+
+    ids = document_ids
+    if ids is None and professor is not None:
+        ids = list(professor.get("document_ids") or [])
+
+    # Só READY com chunks: fora isso o documento não está no índice FTS.
+    indexado = (Document.status == DocumentStatus.READY) & (Document.total_chunks > 0)
+
+    if ids is not None:
+        # Lista vazia já é tratada antes (document_ids sem documento),
+        # mas garante segurança aqui também.
+        if not ids:
+            return False
+        stmt = select(func.count(Document.id)).where(indexado, Document.id.in_(ids))
+    else:
+        stmt = select(func.count(Document.id)).where(indexado)
+
+    total = db.execute(stmt).scalar() or 0
+    return total > 0
+
+
 def conversar(
     db: Session,
     pergunta: str,
@@ -232,6 +312,9 @@ def conversar(
 
     - `professor_id` ativo: os documentos vinculados ao professor são o
       escopo padrão da busca — nunca há busca global com professor ativo;
+    - `professor_id` informado mas inexistente/inativo: erro explícito
+      (`professor_invalido`), nada é consultado — nunca busca global
+      silenciosa com outro prompt (prompt 01, lote 5);
     - `document_ids` (menções `@`): restringem ainda mais; o conjunto
       final é `document_ids ∩ documentos_do_professor`;
     - interseção vazia responde `sem_documentos` com motivo explícito —
@@ -259,6 +342,21 @@ def conversar(
     professor = None
     if professor_id is not None:
         professor = _carregar_professor(db, professor_id)
+        if professor is None:
+            # ID informado mas inexistente/inativo: falha honesta, sem
+            # busca e sem LLM. Cair para o comportamento padrão faria uma
+            # busca global com o prompt genérico — escopo que o usuário
+            # nunca autorizou (prompt 01, lote 5).
+            return RespostaConversa(
+                pergunta=pergunta,
+                resposta=(
+                    f"O professor #{professor_id} não foi encontrado ou está "
+                    "inativo — nada foi consultado. Selecione um professor "
+                    "ativo ou remova a seleção para perguntar sem professor."
+                ),
+                status="sem_documentos",
+                detalhe="professor_invalido",
+            )
 
     # Usar configurações do professor se disponível
     limit_chunks = professor["limit_chunks"] if professor else top_k
@@ -282,7 +380,9 @@ def conversar(
             pergunta=pergunta,
             resposta=(
                 "Sem trechos na seleção: as fontes mencionadas não possuem "
-                "documentos indexados no acervo."
+                "documentos indexados no acervo. Confira os IDs das fontes "
+                "mencionadas ou remova a seleção para buscar no acervo do "
+                "professor ativo."
             ),
             status="sem_documentos",
             detalhe="fontes_selecionadas_sem_documentos",
@@ -338,22 +438,53 @@ def conversar(
                 chunks = search_chunks(
                     db, alternativa, limit=max(1, limit_chunks), document_ids=document_ids
                 )
-    except Exception as erro:  # banco sem tabela de FTS, consulta inválida
+        if not chunks and (disciplina or assunto):
+            # Última tentativa: inclui a disciplina/assunto informados na
+            # consulta relaxada — cobre pergunta que cita mais de uma
+            # disciplina ("Português e Matemática") ou não cita a disciplina
+            # escolhida. Continua no MESMO escopo (document_ids).
+            base = " ".join(t for t in (pergunta, disciplina, assunto) if t)
+            alternativa = consulta_relaxada(base)
+            if alternativa:
+                chunks = search_chunks(
+                    db, alternativa, limit=max(1, limit_chunks), document_ids=document_ids
+                )
+        # Dedupe depois da busca: o limite de `limit_chunks` vale para
+        # trechos distintos que entram no prompt.
+        chunks = _deduplicar_chunks(chunks)
+    except Exception as erro:  # banco sem tabela de FTS, falha de infraestrutura
+        # Motivo nos logs (requisito de falha honesta); para o usuário, o
+        # texto vira mensagem amigável com a etapa indicada lá embaixo.
+        logger.warning("busca no acervo falhou (etapa: busca FTS5): %s", erro)
         chunks = []
-        busca_falhou = f"A busca no acervo falhou: {erro}"
+        busca_falhou = True
     else:
-        busca_falhou = None
+        busca_falhou = False
 
-    # Usar max_tokens do professor para limitar trechos
-    trechos, fontes = _montar_trechos(chunks, max_chars=max_tokens)
+    # Orçamento de contexto do professor (separado de `max_tokens`, que
+    # limita a resposta):5 trechos precisam de espaço real para caber.
+    trechos, fontes = _montar_trechos(chunks, max_chars=_orcamento_contexto(max_tokens))
     if busca_falhou and not chunks:
-        trechos = f"{trechos}\n({busca_falhou})"
+        trechos = f"{trechos}\n(a busca no acervo falhou — motivo nos logs)"
+    try:
+        from athenai.questions.teaching.professor import montar_resumo_historico
+
+        resumo_historico = montar_resumo_historico(db, disciplina, assunto)
+    except Exception:  # histórico é contexto extra: nunca derruba a conversa
+        logger.warning("resumo histórico do aluno falhou", exc_info=True)
+        resumo_historico = ""
     contexto = _montar_contexto(
         disciplina=disciplina,
         assunto=assunto,
         edital_chave=edital_chave,
         questao_texto=questao_texto,
     )
+    if resumo_historico:
+        contexto = (
+            f"{contexto}\n{resumo_historico}"
+            if contexto != "(nenhum contexto informado)"
+            else resumo_historico
+        )
 
     # Construir system prompt com template do professor se disponível
     if professor and professor.get("instrucoes_pedagogicas"):
@@ -407,6 +538,9 @@ def conversar(
     try:
         resposta = gateway.gerar(tarefa="professor", prompt=pergunta, sistema=sistema)
     except (ErroIndisponibilidade, ErroProvedor, ErroGateway) as erro:
+        # Motivo nos logs (requisito de falha honesta); para o usuário, a
+        # mensagem amigável em _mensagem_de_falha traz etapa e ação.
+        logger.warning("geração da resposta falhou (etapa: geração do Professor): %s", erro)
         status, detalhe = _classificar_falha(erro)
         return RespostaConversa(
             pergunta=pergunta,
@@ -423,24 +557,66 @@ def conversar(
         # escopo restrito (professor ou seleção de fontes), a mensagem diz
         # de onde veio a restrição — nunca sugere que o acervo foi varrido
         # (ADR-006 item 5: honestidade epistêmica; ADR-007: sem fallback
-        # global).
-        if escopo_professor:
+        # global). Toda variante traz motivo + ação de recuperação.
+        # R6 (pós-freeze 20/12/2026): se o índice FTS tem documentos, não
+        # declarar "fora dos documentos". Usar _tem_documentos_no_escopo para
+        # distinguir "nenhum documento indexado" de "query não corresponde".
+        if busca_falhou:
+            # Etapa falhou (busca no acervo): motivo nos logs; aqui, só a
+            # mensagem amigável com o que o aluno pode fazer.
+            texto = (
+                "Não consegui consultar o acervo agora — a falha foi na "
+                "etapa de busca (o motivo está nos logs). Tente novamente "
+                "em instantes ou reformule a pergunta.\n\n"
+                f"{resposta.texto}"
+            )
+        elif escopo_professor:
             texto = (
                 "Os materiais do professor ativo não retornaram trechos para "
                 "esta pergunta; a resposta abaixo vem do modelo, sem citação "
-                f"de fonte.\n\n{resposta.texto}"
+                "de fonte. Reformule a pergunta com outras palavras ou "
+                "vincule mais materiais ao professor na área de Professores."
+                f"\n\n{resposta.texto}"
             )
         elif document_ids is not None:
+            # As fontes foram selecionadas mas não retornaram trechos.
+            # R6: se há documentos no índice (mesmo que esta query não
+            # tenha correspondido), indicar que materiais existem.
+            if _tem_documentos_no_escopo(db, document_ids, professor):
+                texto = (
+                    "A busca não retornou trechos para esta pergunta no "
+                    "acervo atual — há materiais indexados, mas a consulta "
+                    "não encontrou correspondência. Reformule a pergunta "
+                    "com outras palavras ou ajuste os filtros de busca.\n\n"
+                    f"{resposta.texto}"
+                )
+            else:
+                texto = (
+                    "Sem trechos na seleção: as fontes mencionadas não possuem "
+                    "documentos indexados no acervo. Confira os IDs das fontes "
+                    "mencionadas ou remova a seleção para buscar no acervo do "
+                    "professor ativo.\n\n"
+                    f"{resposta.texto}"
+                )
+        elif not _tem_documentos_no_escopo(db, document_ids, professor):
+            # Nenhum documento no escopo global: mensagem honesta de
+            # ausência de acervo.
             texto = (
-                "Sem trechos na seleção: as fontes mencionadas não retornaram "
-                "trechos no acervo; a resposta abaixo vem do modelo, sem "
-                "citação de fonte.\n\n"
+                "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
+                "a resposta abaixo vem do modelo, sem citação de fonte. "
+                "Reformule a pergunta com outras palavras ou indexe mais "
+                "documentos na área de Conhecimento.\n\n"
                 f"{resposta.texto}"
             )
         else:
+            # Há documentos no escopo global, mas a query não correspondeu.
+            # R6: não declare "fora dos documentos". Indique que materiais
+            # existem mas a correspondência não foi encontrada.
             texto = (
-                "Nenhum documento do seu acervo foi recuperado para esta pergunta; "
-                "a resposta abaixo vem do modelo, sem citação de fonte.\n\n"
+                "A busca não retornou trechos para esta pergunta no "
+                "acervo atual — há materiais indexados, mas a consulta "
+                "não encontrou correspondência. Reformule a pergunta "
+                "com outras palavras ou ajuste os filtros de busca.\n\n"
                 f"{resposta.texto}"
             )
         status: StatusConversa = "sem_documentos"
@@ -469,7 +645,12 @@ def _mensagem_de_falha(status: StatusConversa, detalhe: str) -> str:
             "gerar uma resposta agora.\n\n"
             f"{detalhe}"
         )
-    return f"Não consegui responder agora.\n\n{detalhe}"
+    return (
+        "Não consegui responder agora — a falha foi na etapa de geração "
+        "(o motivo está nos logs). Tente novamente em instantes; se persistir, "
+        "confira a configuração de provedores no `.env` (adicione a chave que "
+        f"faltar) e reinicie a interface.\n\n{detalhe}"
+    )
 
 
 def resposta_para_json(resposta: RespostaConversa) -> dict:

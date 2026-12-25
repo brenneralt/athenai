@@ -208,3 +208,59 @@ class TestMaterializarDisciplinas:
 
         assert len(positions) == 1
         assert positions[0].nome == "Cargo Válido"
+
+
+class TestDividirItensPrograma:
+    """Fase 3.0: programa inteiro num campo só vira um tópico por item
+    numerado (I-, II-, …); sem marcadores suficientes, não divide."""
+
+    def test_divide_programa_em_bloco(self):
+        from athenai.contests.revisao import _dividir_itens_programa
+
+        texto = (
+            "I - Compreensão de texto. II - Significação das palavras. "
+            "III - Pontuação. Estrutura de frases. IV - Ortografia oficial. "
+            "V - Classes das palavras."
+        )
+        partes = _dividir_itens_programa(texto)
+        assert partes == [
+            "Compreensão de texto",
+            "Significação das palavras",
+            "Pontuação. Estrutura de frases",
+            "Ortografia oficial",
+            "Classes das palavras",
+        ]
+
+    def test_sem_marcadores_mantem_um_topico(self):
+        from athenai.contests.revisao import _dividir_itens_programa
+
+        assert _dividir_itens_programa("Conteúdo único sem numeração") == [
+            "Conteúdo único sem numeração"
+        ]
+        assert _dividir_itens_programa("") == []
+        # menos de 3 marcadores: nunca inventa divisão
+        assert _dividir_itens_programa("I - Um. II - Dois.") == ["I - Um. II - Dois."]
+
+    def test_materializar_divide_item_unico_em_topicos(self):
+        from athenai.contests.revisao import _dividir_itens_programa  # noqa: F401
+
+        ev = _make_edital_com_disciplinas()
+        ev.extracao["cargo"][0]["disciplinas"][0]["conteudo_programatico"] = [
+            {
+                "valor": (
+                    "I - Compreensão de texto. II - Concordância verbal. "
+                    "III - Regência verbal. IV - Crase."
+                ),
+                "pagina": 31,
+            }
+        ]
+        db = _make_db(ev)
+        materializar_positions(db, ev)
+
+        topicos = [o for o in db._added if isinstance(o, Topic)]
+        textos = [t.texto for t in topicos]
+        assert "Compreensão de texto" in textos
+        assert "Concordância verbal" in textos
+        assert "Regência verbal" in textos
+        assert "Crase" in textos
+        assert not any(t.startswith("I -") for t in textos)

@@ -740,6 +740,40 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
 .saida-status.ok { background: var(--c-ok-soft); color: var(--c-ok); }
 .saida-status.erro { background: var(--c-danger-soft); color: var(--c-danger); }
 
+/* Detalhe técnico acessível, não na frente do usuário (ADR-013 P0-2):
+   a mensagem principal é de uso; o traceback/exit fica em "ver detalhes". */
+.detalhes-tecnicos {
+  margin-top: var(--s-2);
+  font-family: var(--fonte);
+  font-size: var(--t-xs);
+}
+.detalhes-tecnicos > summary {
+  cursor: pointer;
+  color: var(--c-fg-muted, #8b98ad);
+  user-select: none;
+}
+.detalhes-tecnicos > summary:hover { color: var(--c-fg, #e6edf7); }
+.detalhes-tecnicos .saida { margin-top: var(--s-2); font-size: var(--t-xs); }
+
+/* Aviso global de falha de requisição (R1, auditoria C1): 422/5xx/conexão
+   viram mensagem visível no topo do conteúdo — nunca erro silencioso.
+   Populado e ocultado por app.js (htmx:responseError / htmx:sendError). */
+.aviso-htmx {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  margin-bottom: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
+  border: 1px solid #f6d9cc;
+  border-radius: var(--r-md);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+.aviso-htmx:empty { display: none; }
+.aviso-htmx[hidden] { display: none; }
+
 /* --- 15. Estados vazios ---------------------------------------------------- */
 .vazio {
   display: flex;
@@ -876,12 +910,31 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* texto do modelo exibido como veio (plain text, escapado no servidor) */
-.msg-corpo { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* texto do Professor já vem renderizado do servidor (filtro `markdown_safe`:
+   HTML escapado primeiro, depois tags de Markdown) — por isso `normal`: as
+   quebras saem como <br> e os blocos (<p>, <ul>, <pre>) têm seu próprio
+   espaçamento. O fallback sem formatação também emite <br>. */
+.msg-corpo { white-space: normal; overflow-wrap: anywhere; }
 .msg-balao p { margin: 0 0 0.6em; }
 .msg-balao p:last-child { margin-bottom: 0; }
 .msg-balao ul, .msg-balao ol { margin: 0.4em 0; padding-left: 1.2em; }
 .msg-balao li { margin-bottom: 0.2em; }
+.msg-balao h1, .msg-balao h2, .msg-balao h3,
+.msg-balao h4, .msg-balao h5, .msg-balao h6 {
+  font-size: var(--t-lg);
+  font-weight: 700;
+  margin: 0.8em 0 0.4em;
+  line-height: 1.3;
+}
+.msg-balao h1:first-child, .msg-balao h2:first-child,
+.msg-balao h3:first-child { margin-top: 0; }
+.msg-balao blockquote {
+  margin: 0.4em 0;
+  padding: 0.1em 0 0.1em var(--s-3);
+  border-left: 3px solid var(--c-accent);
+  color: #475569;
+}
+.msg-balao a { color: var(--c-accent-hover); text-decoration: underline; }
 .msg-balao code { font-size: 0.86em; }
 .msg-balao pre {
   background: #0f1c30;
@@ -952,6 +1005,22 @@ legend { font-size: var(--t-sm); font-weight: 650; padding: 0 0.4rem; color: #33
   0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-4px); }
 }
+
+/* espera explícita do Professor — o estado se diz em palavras, não só no
+   botão (R5, auditoria C1). O HTMX alterna .htmx-request na duração da
+   requisição (hx-indicator no formulário) e o texto some sozinho. */
+.aguarde {
+  display: none;
+  align-items: center;
+  gap: 0.5em;
+  padding: var(--s-2) var(--s-3);
+  background: var(--c-accent-soft);
+  color: var(--c-accent-hover);
+  border-radius: var(--r-md);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+.aguarde.htmx-request { display: flex; }
 
 .chat-vazio {
   margin: auto;

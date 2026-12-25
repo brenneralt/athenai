@@ -37,8 +37,11 @@ from athenai.knowledge.models import Document, DocumentChunk, DocumentStatus, Do
 
 # Tipos de chat da exportação do Telegram Desktop.
 # Públicos por padrão (canais + supergrupos públicos); privados só com flag.
-TIPOS_PUBLICOS = ("channel", "public_supergroup")
-TIPOS_PRIVADOS = ("private_supergroup", "private_group")
+# "channel" aparece em exports antigos (ex.: Kotatogram); o Telegram Desktop
+# oficial rotula canais públicos como "public_channel" e canais privados como
+# "private_channel" (Lote 2 — consolidar o re-export oficial).
+TIPOS_PUBLICOS = ("channel", "public_supergroup", "public_channel")
+TIPOS_PRIVADOS = ("private_supergroup", "private_group", "private_channel")
 
 # Extensões de mídia indexáveis dentro da pasta da exportação.
 EXTENSOES_ARQUIVO = (".pdf", ".txt", ".md", ".markdown")

@@ -3,7 +3,9 @@
 {% block title %}Editais e Trilhas - AthenAI{% endblock %}
 
 {% block topo %}
-<span class="chip"><i class="bi bi-journal-text"></i> {{ lista|length }} edital(is)</span>
+<span class="chip"><i class="bi bi-journal-text"></i>
+    {{ lista|map(attribute='chave')|unique|list|length }} edital(is)
+</span>
 {% endblock %}
 
 {% block content %}
@@ -33,7 +35,7 @@
             <div class="mb-3">
                 <label class="form-label" for="identificacao">Identificação</label>
                 <input class="form-control" id="identificacao" name="identificacao"
-                       maxlength="200" required
+                       maxlength="200" required data-rascunho="edital-identificacao"
                        placeholder="IBGE — Recenseador 2026">
             </div>
             <div class="mb-3">

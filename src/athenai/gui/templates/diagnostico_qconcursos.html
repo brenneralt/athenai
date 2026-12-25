@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% set pagina = 'diagnostico' %}
+{% block title %}Diagnóstico - Questão {{ questao_atual }} - AthenAI{% endblock %}
+
+{% block content %}
+{% if erro %}
+<div class="saida-status erro" role="alert">
+    <i class="bi bi-exclamation-triangle"></i> {{ erro }}
+</div>
+{% else %}
+<div class="diagnostico-qc" data-sessao-id="{{ sessao_id }}" data-item-id="{{ item.item_id }}" data-ordem="{{ questao_atual }}" data-total="{{ total_questoes }}">
+    {% set item = item.copy() %}
+    {% set _ = item.update({'ordem': questao_atual, 'total': total_questoes}) %}
+    {% set modo = 'diagnostico' %}
+    {% include "_questao_tela.html" %}
+</div>
+
+<script>
+(function () {
+    const raiz = document.querySelector('.diagnostico-qc');
+    if (!raiz) return;
+
+    const sessaoId = Number(raiz.dataset.sessaoId);
+    const itemId = Number(raiz.dataset.itemId);
+    const ordem = Number(raiz.dataset.ordem);
+    const total = Number(raiz.dataset.total);
+    let inicio = Date.now();
+
+    setInterval(function () {
+        const el = raiz.querySelector('.questao-tempo');
+        if (el) el.textContent = String(Math.floor((Date.now() - inicio) / 1000));
+    }, 1000);
+
+    function mensagem(html, tipo) {
+        const alvo = raiz.querySelector('.questao-mensagem');
+        alvo.innerHTML = '<div class="saida-status ' + tipo + '">' + html + '</div>';
+    }
+
+    function confiancaSelecionada() {
+        const el = document.querySelector('input[name="confianca"]:checked');
+        return el ? el.value : '';
+    }
+
+    function navegarAposResposta() {
+        if (ordem >= total) {
+            const form = new FormData();
+            form.append('sessao_id', String(sessaoId));
+            fetch('/diagnostico/concluir', { method: 'POST', body: form })
+                .then(function (r) { return r.text(); })
+                .finally(function () { window.location.href = '/diagnostico/' + sessaoId + '/resultado'; });
+        } else {
+            window.location.href = '/diagnostico/' + sessaoId + '/item/' + (ordem + 1);
+        }
+    }
+
+    function responder(pulado) {
+        let resposta = pulado ? 'PULEI' : null;
+        if (!pulado) {
+            const marcada = document.querySelector('input[name="resposta"]:checked');
+            if (!marcada) {
+                mensagem('Selecione uma alternativa antes de responder.', 'erro');
+                return;
+            }
+            resposta = marcada.value;
+        }
+
+        const tempo = Math.floor((Date.now() - inicio) / 1000);
+        const form = new FormData();
+        form.append('sessao_id', String(sessaoId));
+        form.append('item_id', String(itemId));
+        form.append('resposta', resposta);
+        form.append('tempo_segundos', String(tempo));
+        const confianca = confiancaSelecionada();
+        if (confianca) form.append('confianca', confianca);
+
+        fetch('/diagnostico/responder', { method: 'POST', body: form })
+            .then(function (r) { return r.json(); })
+            .then(function (dados) {
+                if (dados.acerto === 'acerto') mensagem('✅ Resposta correta.', 'ok');
+                else if (dados.acerto === 'erro') mensagem('❌ Resposta incorreta.', 'erro');
+                else mensagem('⏭️ Questão pulada.', 'aviso');
+                setTimeout(navegarAposResposta, 500);
+            })
+            .catch(function () { mensagem('Não foi possível registrar a resposta. Tente novamente.', 'erro'); });
+    }
+
+    raiz.querySelector('.questao-responder').addEventListener('click', function () { responder(false); });
+    raiz.querySelector('.questao-pular').addEventListener('click', function () { responder(true); });
+    raiz.querySelector('.questao-proxima').addEventListener('click', function () {
+        mensagem('Responda esta questão ou use Pular antes de avançar.', 'aviso');
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -190,9 +190,149 @@
     if (digitando) digitando.classList.remove("ativo");
   });
 
-  document.addEventListener("htmx:responseError", function () {
+  /* Falha de requisição → aviso visível no topo do conteúdo (R1, C1).
+     O detalhe técnico (status + corpo) vai só para o console: o usuário vê
+     linguagem de uso, não jargão nem traceback. */
+  function mostrarAvisoHtmx(mensagem) {
+    var regiao = document.getElementById("avisoHtmx");
+    if (!regiao) return;
+    regiao.textContent = mensagem;
+    regiao.hidden = false;
+    window.clearTimeout(mostrarAvisoHtmx._ocultar);
+    mostrarAvisoHtmx._ocultar = window.setTimeout(function () {
+      regiao.hidden = true;
+      regiao.textContent = "";
+    }, 9000);
+  }
+
+  function mensagemDeFalha(xhr) {
+    var status = xhr ? xhr.status : 0;
+    if (status === 422) {
+      // Tenta extrair o nome do campo do response (FastAPI: detail=[{"loc":["body","campo"],"msg":"...",...}])
+      var detalhe = "";
+      var campo = "";
+      var rotulo = "";
+      if (xhr && xhr.responseText) {
+        try {
+          var resp = JSON.parse(xhr.responseText);
+          if (resp && resp.detail && Array.isArray(resp.detail) && resp.detail.length > 0) {
+            var err = resp.detail[0];
+            if (err.loc && Array.isArray(err.loc) && err.loc.length >= 2) {
+              // loc = ["body", "nome_do_campo"]
+              campo = err.loc[1];
+            }
+            detalhe = err.msg || "";
+          }
+        } catch (e) {
+          // response não é JSON válido — ignora
+        }
+      }
+      // Mapeia nome do campo para rótulo legível
+      var rotulos = {
+        "edital_chave": "Edital (chave)",
+        "versao": "Versão",
+        "cargo": "Cargo",
+        "disciplina": "Disciplina",
+        "assunto": "Assunto",
+        "pergunta": "Pergunta",
+        "resposta": "Resposta",
+        "questao_id": "Questão",
+        "attempt_id": "Tentativa",
+        "causa": "Causa",
+        "origem": "Origem",
+        "arquivo": "Arquivo",
+        "banca": "Banca",
+        "ano": "Ano",
+        "orgao": "Órgão",
+        "query": "Busca",
+        "top_k": "Top-K",
+        "oportunidade": "Oportunidade",
+        "edital": "Edital",
+        "nome": "Nome",
+        "qtd": "Quantidade",
+        "seed": "Seed",
+        "duracao": "Duração",
+        "resultado": "Resultado",
+        "motivo": "Motivo",
+        "tipo": "Tipo",
+        "tipo_desafio": "Tipo de desafio",
+        "professor_id": "Professor",
+        "fontes_json": "Fontes",
+        "historico": "Histórico",
+        "confianca": "Confiança",
+        "tempo": "Tempo",
+        "assistencia": "Assistência",
+        "limite": "Limite",
+        "qualidade": "Qualidade",
+        "registrar": "Registrar",
+        "listar": "Listar",
+        "exportar": "Exportar",
+        "fracos": "Fracos",
+        "perfil": "Perfil",
+        "dominios": "Domínios",
+        "processos": "Processos",
+        "bloquear_chrome": "Bloquear Chrome",
+        "bloquear_firefox": "Bloquear Firefox",
+        "estado": "Estado",
+        "id": "ID",
+      };
+      rotulo = rotulos[campo] || campo;
+      if (campo) {
+        // Marca o campo como inválido e foca nele
+        var input = document.querySelector(
+          '[name="' + campo + '"], ' +
+          '[id="' + campo + '"]'
+        );
+        if (input) {
+          input.setAttribute("aria-invalid", "true");
+          input.classList.add("is-invalid");
+          // Foca o campo após um pequeno delay para garantir que o DOM está pronto
+          setTimeout(function () { input.focus(); }, 50);
+          // Remove a marcação quando o usuário interage
+          input.addEventListener("input", function limparInvalido() {
+            input.removeAttribute("aria-invalid");
+            input.classList.remove("is-invalid");
+            input.removeEventListener("input", limparInvalido);
+          });
+          input.addEventListener("change", function limparInvalido() {
+            input.removeAttribute("aria-invalid");
+            input.classList.remove("is-invalid");
+            input.removeEventListener("change", limparInvalido);
+          });
+        }
+        return "Falta preencher: " + rotulo + " — " + (detalhe || "campo obrigatório");
+      }
+      return "Formulário incompleto ou inválido — confira os campos obrigatórios e tente novamente.";
+    }
+    if (status === 404) {
+      return "Endereço não encontrado. Recarregue a página e tente de novo.";
+    }
+    if (status === 500) {
+      return "Erro interno ao executar a operação — tente novamente. Detalhe técnico no console do navegador.";
+    }
+    if (!status) {
+      return "Falha de conexão com o servidor local — verifique se o AthenAI está rodando.";
+    }
+    return "A operação falhou (HTTP " + status + "). Tente novamente.";
+  }
+
+  document.addEventListener("htmx:responseError", function (evt) {
     var digitando = document.querySelector(".digitando");
     if (digitando) digitando.classList.remove("ativo");
+    var xhr = evt.detail && evt.detail.xhr;
+    if (xhr) {
+      console.error(
+        "[athenai] requisição falhou:", xhr.status,
+        (xhr.responseText || "").slice(0, 500)
+      );
+    }
+    mostrarAvisoHtmx(mensagemDeFalha(xhr));
+  });
+
+  document.addEventListener("htmx:sendError", function () {
+    var digitando = document.querySelector(".digitando");
+    if (digitando) digitando.classList.remove("ativo");
+    mostrarAvisoHtmx(mensagemDeFalha(null));
   });
 
   /* --- 5. Trocas do HTMX (chat, resultados) ------------------------------- */
@@ -211,6 +351,8 @@
     // o que acabou de chegar entra com o mesmo tratamento do resto da página
     if (alvo) ativarMetricas(alvo);
     observarRevelacao();
+    // conteúdo novo (troca HTMX) também recupera rascunhos salvos
+    if (alvo) restaurarRascunhos(alvo);
 
     // resultado de comando: destaque breve (feedback visual real)
     var saida = alvo && alvo.querySelector ? alvo.querySelector(".saida-status") : null;
@@ -323,10 +465,141 @@
     fecharSidebar();
   });
 
-  /* --- 8. Liga a página --------------------------------------------------- */
+  /* --- 8. Deletar questão: botão só habilita com alvo escolhido ----------
+     A confirmação real (mostrar o que será apagado) é do `hx-confirm` do
+     botão; aqui só controlamos habilitação e o texto nomeando a questão
+     (ADR-013 P0-2 — nada de "Confirmar (não perguntar)" pré-marcado). */
+  document.addEventListener("change", function (evt) {
+    var sel = evt.target;
+    if (!sel || sel.id !== "del-qid") return;
+    var botao = document.getElementById("del-botao");
+    if (!botao) return;
+    var opcao = sel.options[sel.selectedIndex];
+    var rotulo = opcao && sel.value ? opcao.textContent.trim() : "";
+    botao.disabled = !rotulo;
+    botao.setAttribute(
+      "hx-confirm",
+      rotulo
+        ? 'Apagar a questão "' + rotulo + '"? Isso remove também tentativas, ' +
+          "erros e revisões dela — não pode ser desfeito."
+        : "Selecione uma questão primeiro."
+    );
+  });
+
+  /* --- 9. Rascunhos de formulário (ADR-013 P0-2) --------------------------
+     Campos com `data-rascunho="chave"` preservam o valor digitado em
+     localStorage: recarregar, voltar ou falhar não apaga o que o usuário
+     escreveu (A3-RECUPERACAO-01). File inputs não são restauráveis
+     (limitação do navegador). O rascunho é limpo só quando o envio
+     termina com sucesso. */
+  var PREFIXO_RASCUNHO = "athenai:rascunho:";
+
+  function lerRascunho(chave) {
+    try { return localStorage.getItem(PREFIXO_RASCUNHO + chave); } catch (e) { return null; }
+  }
+  function gravarRascunho(chave, valor) {
+    try { localStorage.setItem(PREFIXO_RASCUNHO + chave, valor); } catch (e) { /* cota/privado */ }
+  }
+  function apagarRascunho(chave) {
+    try { localStorage.removeItem(PREFIXO_RASCUNHO + chave); } catch (e) { /* ok */ }
+  }
+
+  document.addEventListener("submit", function (evt) {
+    // Formulário comum (não HTMX): marca o envio como pendente. O rascunho
+    // só morre se a página voltar SEM erro de validação do servidor — se
+    // voltar com erro, o texto digitado é preservado (A3-TRILHAS-01).
+    var form = evt.target;
+    if (!form || !form.querySelectorAll) return;
+    var campos = form.querySelectorAll("[data-rascunho]");
+    var chaves = [];
+    for (var i = 0; i < campos.length; i++) {
+      if (campos[i].type === "file") continue;
+      chaves.push(campos[i].dataset.rascunho);
+    }
+    if (!chaves.length) return;
+    try { sessionStorage.setItem("athenai:rascunho:pendente", JSON.stringify(chaves)); }
+    catch (e) { /* sem sessionStorage: comportamento antigo */ }
+  });
+
+  function resolverRascunhoPendente() {
+    var bruto;
+    try { bruto = sessionStorage.getItem("athenai:rascunho:pendente"); }
+    catch (e) { return; }
+    if (!bruto) return;
+    try { sessionStorage.removeItem("athenai:rascunho:pendente"); } catch (e) { /* ok */ }
+    var chaves;
+    try { chaves = JSON.parse(bruto); } catch (e) { return; }
+    if (!Array.isArray(chaves)) return;
+    // erro do servidor na volta do envio → mantém o rascunho;
+    // volta sem erro → envio aceito, descarta o rascunho
+    var houveErro = document.querySelector(".alerta-erro, .alerta-danger, .saida-status.erro");
+    if (houveErro) return;
+    for (var i = 0; i < chaves.length; i++) apagarRascunho(chaves[i]);
+  }
+
+  document.addEventListener("input", function (evt) {
+    var campo = evt.target;
+    if (!campo || !campo.dataset || !campo.dataset.rascunho) return;
+    if (campo.type === "file") return;
+    gravarRascunho(campo.dataset.rascunho, campo.value);
+  });
+
+  document.addEventListener("htmx:afterRequest", function (evt) {
+    if (!evt.detail || !evt.detail.successful) return;
+    var elt = evt.detail.elt;
+    var form = elt && (elt.form || (elt.closest ? elt.closest("form") : null));
+    if (!form) return;
+    var campos = form.querySelectorAll("[data-rascunho]");
+    for (var i = 0; i < campos.length; i++) {
+      if (campos[i].type === "file") continue;
+      apagarRascunho(campos[i].dataset.rascunho);
+      // volta ao valor do HTML (text: vazio; number com default: o default)
+      campos[i].value = campos[i].defaultValue || "";
+    }
+  });
+
+  function restaurarRascunhos(raiz) {
+    var campos = (raiz || document).querySelectorAll("[data-rascunho]");
+    for (var i = 0; i < campos.length; i++) {
+      if (campos[i].type === "file") continue;
+      var valor = lerRascunho(campos[i].dataset.rascunho);
+      // `data-rascunho-forcar`: campo com valor padrão no HTML (ex.: Top-K)
+      // também restaura — o padrão não pode apagar o que a pessoa escolheu
+      var forcar = campos[i].hasAttribute("data-rascunho-forcar");
+      if (valor !== null && valor !== "" && (!campos[i].value || forcar)) campos[i].value = valor;
+    }
+  }
+
+  /* --- 11. Tour "comece aqui" (ADR-013 P0-3) ------------------------------
+     O painel já nasce oculto no servidor quando não é para mostrá-lo.
+     Aqui: o botão "Ocultar" guarda a decisão e some com o painel — a
+     decisão sobrevive a recarregar sem depender do servidor. */
+  document.addEventListener("click", function (evt) {
+    var alvo = evt.target;
+    if (!alvo || !alvo.closest) return;
+    var botao = alvo.closest("#tourFechar");
+    if (!botao) return;
+    var painel = document.getElementById("tourComeceAqui");
+    if (painel) painel.remove();
+    try { localStorage.setItem("athenai:tour:oculto", "1"); } catch (e) { /* ok */ }
+  });
+
+  (function esconderTourSalvo() {
+    try {
+      if (localStorage.getItem("athenai:tour:oculto") !== "1") return;
+    } catch (e) { return; }
+    var painel = document.getElementById("tourComeceAqui");
+    if (painel) painel.remove();
+  })();
+
+  /* --- 12. Liga a página --------------------------------------------------- */
   function iniciar() {
     observarRevelacao();
     ativarMetricas(document);
+    // pendente antes de restaurar: envio aceito descarta o rascunho ANTES
+    // de ele ser recolocado no campo
+    resolverRascunhoPendente();
+    restaurarRascunhos(document);
   }
 
   if (document.readyState === "loading") {

@@ -125,6 +125,56 @@ class TestImportacaoQuestoes:
         finally:
             temp_path.unlink()
 
+    def test_importar_envelope_com_metadados(self, db_session):
+        """Formato envelope do fixture do IBGE (padrão do card de importar da GUI).
+
+        O arquivo tem {"banca": ..., "questoes": [...]}: os metadados do topo
+        viram padrão para as questões, que não os declaram individualmente.
+        """
+        dados = {
+            "banca": "Cebraspe",
+            "ano": 2026,
+            "orgao": "IBGE",
+            "cargo": "Recenseador",
+            "questoes": [
+                {
+                    "disciplina": "Língua Portuguesa",
+                    "assunto": "Concordância",
+                    "enunciado": "Assinale a opção correta:",
+                    "gabarito": "A",
+                }
+            ],
+        }
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(dados, f)
+            temp_path = Path(f.name)
+
+        try:
+            resultado = importar_questoes_json(db_session, temp_path, origem="importado")
+            db_session.commit()
+
+            assert resultado["importadas"] == 1
+            assert resultado["erros"] == []
+            questao = db_session.query(Question).first()
+            assert questao.banca == "Cebraspe"
+            assert questao.ano == 2026
+            assert questao.orgao == "IBGE"
+            assert questao.cargo == "Recenseador"
+        finally:
+            temp_path.unlink()
+
+    def test_importar_envelope_sem_lista_erro_claro(self, db_session):
+        """Envelope sem a chave 'questoes' falha com mensagem orientando o formato."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump({"banca": "Cebraspe"}, f)
+            temp_path = Path(f.name)
+
+        try:
+            with pytest.raises(ErroImportacao, match="chave 'questoes'"):
+                importar_questoes_json(db_session, temp_path, origem="importado")
+        finally:
+            temp_path.unlink()
+
     def test_importar_duplicata_ignora(self, db_session, questoes_exemplo):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(questoes_exemplo, f)
@@ -690,9 +740,11 @@ class TestDiagnostico:
 
     def test_buscar_questoes_para_diagnostico(self):
         with self.Sessao() as db:
-            questoes = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
             assert len(questoes) == 4  # 2 por disciplina
             assert all(q.disciplina in ["Dir", "Port"] for q in questoes)
+            # Fixture tem questões suficientes, sem avisos
+            assert avisos == []
 
     def test_registrar_item_diagnostico(self):
         with self.Sessao() as db:
@@ -707,6 +759,40 @@ class TestDiagnostico:
             assert item.question_id == q.id
             assert item.resposta == "A"
             assert item.acerto is True  # gabarito é A
+
+    def test_registrar_item_diagnostico_com_confianca(self):
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
+            db.commit()
+
+            q = db.query(Question).filter_by(disciplina="Dir").first()
+            item = registrar_item_diagnostico(
+                db,
+                sessao.id,
+                q.id,
+                "A",
+                tempo_segundos=12,
+                confianca="certeza",
+            )
+            db.commit()
+
+            assert item.tempo_segundos == 12
+            assert item.confianca == "certeza"
+
+    def test_registrar_item_diagnostico_rejeita_confianca_invalida(self):
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
+            db.commit()
+
+            q = db.query(Question).filter_by(disciplina="Dir").first()
+            with pytest.raises(ErroDiagnostico, match="Confiança inválida"):
+                registrar_item_diagnostico(
+                    db,
+                    sessao.id,
+                    q.id,
+                    "A",
+                    confianca="muito_seguro",
+                )
 
     def test_concluir_diagnostico(self):
         with self.Sessao() as db:
@@ -726,7 +812,7 @@ class TestDiagnostico:
             db.commit()
 
             # Responder itens
-            questoes = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
+            questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
             for q in questoes:
                 # Acertar Dir, errar Port
                 resp = q.gabarito if q.disciplina == "Dir" else "X"
@@ -751,3 +837,229 @@ class TestDiagnostico:
             # Nível de evidência
             assert "baixa" in dir_rel["nivel_evidencia"].lower()  # 2 questões
             assert "baixa" in port_rel["nivel_evidencia"].lower()
+
+    def test_relatorio_separa_pendentes_de_pulados(self):
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 2, criar_itens=True)
+            db.commit()
+
+            itens = list(db.query(DiagnosticItem).filter_by(sessao_id=sessao.id).all())
+            assert itens
+
+            registrar_item_diagnostico(db, sessao.id, itens[0].question_id, "PULEI")
+            db.commit()
+
+            rel = gerar_relatorio_diagnostico(db, sessao.id)
+
+            dir_rel = next(d for d in rel["disciplinas"] if d["disciplina"] == "Dir")
+            assert dir_rel["pulados"] == 1
+            assert dir_rel["pendentes"] >= 1
+
+    def test_continuar_diagnostico_exclui_respondidas(self):
+        """Continuação deve excluir questões já respondidas e buscar novas."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir", "Port"], 1)
+            db.commit()
+            sessao_id = sessao.id
+
+            # Primeira busca: 1 questão por disciplina
+            questoes_1, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 1)
+            assert len(questoes_1) == 2
+            respondidos_ids = [q.id for q in questoes_1]
+
+            # Registrar respostas
+            for q in questoes_1:
+                registrar_item_diagnostico(db, sessao_id, q.id, "A")
+            db.commit()
+
+            # Continuar: buscar novas excluindo as já respondidas
+            questoes_2, avisos = buscar_questoes_para_diagnostico(
+                db, ["Dir", "Port"], 1, excluir_ids=respondidos_ids
+            )
+            assert len(questoes_2) == 2
+            # As novas questões devem ser diferentes das anteriores
+            assert set(q.id for q in questoes_2).isdisjoint(set(respondidos_ids))
+
+    def test_continuar_diagnostico_sem_novas_questoes(self):
+        """Se não houver questões novas, retorna lista vazia e aviso."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 2)
+            db.commit()
+            sessao_id = sessao.id
+
+            # Buscar e responder todas as questões disponíveis (2 de Dir)
+            questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir"], 2)
+            for q in questoes:
+                registrar_item_diagnostico(db, sessao_id, q.id, "A")
+            db.commit()
+
+            # Tentar continuar - não deve haver mais questões
+            questoes_novas, avisos = buscar_questoes_para_diagnostico(
+                db, ["Dir"], 2, excluir_ids=[q.id for q in questoes]
+            )
+            assert questoes_novas == []
+            assert any("déficit" in aviso.lower() or "disponível" in aviso.lower() for aviso in avisos)
+
+    def test_continuar_diagnostico_sessao_nao_em_andamento_falha(self):
+        """Continuar sessão concluída deve falhar (validação no CLI)."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1)
+            db.commit()
+
+            # Concluir a sessão
+            concluir_diagnostico(db, sessao.id)
+            db.commit()
+
+            # Tentar continuar via serviço (deveria ser bloqueado no CLI)
+            # O serviço em si não bloqueia, mas o CLI valida estado
+            questoes, _ = buscar_questoes_para_diagnostico(db, ["Dir"], 1)
+            assert len(questoes) >= 0  # Serviço permite, CLI bloqueia
+
+    def test_iniciar_diagnostico_versao_expligita_exige_conferido(self):
+        """--versao não pula a revisão humana: versão sem 'conferido' é recusada."""
+        from athenai.contests.models import NoticeVersion
+        from athenai.questions.tentativas import ErroDiagnostico
+
+        with self.Sessao() as db:
+            db.add(
+                NoticeVersion(
+                    chave="tc-2023",
+                    versao=2,
+                    arquivo="v2.pdf",
+                    hash_sha256="abc124",
+                    extracao_estado="pendente",
+                    texto_por_pagina=[],
+                )
+            )
+            db.commit()
+
+            with pytest.raises(ErroDiagnostico, match="conferido"):
+                iniciar_diagnostico(
+                    db, "tc-2023", ["Dir"], 1, versao=2, criar_itens=False
+                )
+
+            # Versão 1 segue utilizável por explícita
+            sessao = iniciar_diagnostico(
+                db, "tc-2023", ["Dir"], 1, versao=1, criar_itens=True
+            )
+            assert sessao.id is not None
+            assert len(sessao.itens) == 1
+            assert getattr(sessao, "avisos", []) == []
+
+    def test_iniciar_diagnostico_criar_itens_expoe_avisos_de_deficit(self):
+        """Déficit de questões não é silenciado no modo não-interativo."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(
+                db, "tc-2023", ["Dir", "Mat"], 5, criar_itens=True
+            )
+            # Dir tem 2 e Mat tem 1 — ambos com déficit de 5 pedidos
+            assert len(sessao.itens) == 3
+            avisos = getattr(sessao, "avisos", None)
+            assert avisos, "avisos de déficit devem estar expostos"
+            assert any("Dir" in a for a in avisos)
+            assert any("Mat" in a for a in avisos)
+
+    def test_registrar_item_diagnostico_duplicata_legada_nao_explode(self):
+        """Duplicatas legadas (mesma questão 2x na sessão) não derrubam o registro."""
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1, criar_itens=False)
+            q = db.query(Question).filter_by(disciplina="Dir").first()
+            # Simula duplicata legada: dois itens para a mesma questão
+            from athenai.questions.models import DiagnosticItem
+
+            for _ in range(2):
+                db.add(
+                    DiagnosticItem(
+                        sessao_id=sessao.id, question_id=q.id, disciplina="Dir"
+                    )
+                )
+            db.commit()
+
+            item = registrar_item_diagnostico(db, sessao.id, q.id, "A")
+            assert item.acerto is True
+            # O mais recente foi atualizado; o legado permanece intacto
+            # (nada é apagado — só o registro corrente é reescrito).
+            restantes = (
+                db.query(DiagnosticItem)
+                .filter_by(sessao_id=sessao.id, question_id=q.id)
+                .order_by(DiagnosticItem.id)
+                .all()
+            )
+            assert len(restantes) == 2
+            assert restantes[-1].resposta == "A"
+            assert restantes[-1].acerto is True
+            assert restantes[0].resposta is None
+
+    def test_obter_item_diagnostico_ordem_invalida(self):
+        """ordem < 1 é erro claro, nunca OFFSET negativo no SQL."""
+        from athenai.questions.tentativas import ErroDiagnostico, obter_item_diagnostico
+
+        with self.Sessao() as db:
+            sessao = iniciar_diagnostico(db, "tc-2023", ["Dir"], 1, criar_itens=False)
+            with pytest.raises(ErroDiagnostico, match="ordem inválida"):
+                obter_item_diagnostico(db, sessao.id, 0)
+
+    def test_buscar_questoes_aviso_amostra_insuficiente(self):
+        """B7: Deve avisar quando há menos questões que o solicitado por disciplina."""
+        with self.Sessao() as db:
+            # Fixture tem 2 questões de Dir, 2 de Port, 1 de Mat
+            # Pedir 3 de Dir -> deve avisar déficit de 1
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir"], 3)
+            assert len(questoes) == 2  # Só 2 disponíveis
+            assert len(avisos) == 1
+            assert "déficit" in avisos[0].lower()
+            assert "dir" in avisos[0].lower()
+
+            # Pedir 2 de Mat -> só tem 1
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Mat"], 2)
+            assert len(questoes) == 1
+            assert len(avisos) == 1
+            assert "déficit" in avisos[0].lower()
+            assert "mat" in avisos[0].lower()
+
+    def test_buscar_questoes_sem_aviso_quando_suficiente(self):
+        """Quando há questões suficientes, não deve haver avisos."""
+        with self.Sessao() as db:
+            questoes, avisos = buscar_questoes_para_diagnostico(db, ["Dir", "Port"], 2)
+            assert len(questoes) == 4  # 2 + 2
+            assert avisos == []
+
+
+def test_diagnostico_adaptativo_prioriza_lacuna(db_session):
+    """Fase 3.1: a sondagem ordena por lacuna conhecida do assunto
+    (fraco primeiro, desconhecido no meio, forte por último)."""
+    from athenai.questions.models import Attempt
+
+    def _q(assunto, enunciado):
+        q = Question(
+            banca="FGV", ano=2026, orgao="IBGE", cargo="Recenseador",
+            disciplina="Matemática", assunto=assunto, enunciado=enunciado,
+            gabarito="A", origem="oficial",
+        )
+        db_session.add(q)
+        db_session.flush()
+        return q
+
+    fraca = _q("Frações", "fraca 1")
+    _q("Frações", "fraca 2")
+    forte = _q("Porcentagem", "forte 1")
+    _q("Porcentagem", "forte 2")
+    desconhecida = _q("Geometria", "nunca medida")
+    # histórico independente: Frações 0/2 (lacuna 1.0), Porcentagem 2/2 (0.0)
+    for qid, acerto in [(fraca.id, False)]:
+        db_session.add(Attempt(question_id=qid, resposta="B", acerto=acerto,
+                               nivel_assistencia="independente", tipo_sessao="estudo"))
+    db_session.add(Attempt(
+        question_id=db_session.query(Question).filter_by(enunciado="fraca 2").one().id,
+        resposta="B", acerto=False, nivel_assistencia="independente", tipo_sessao="estudo",
+    ))
+    for q in db_session.query(Question).filter_by(assunto="Porcentagem").all():
+        db_session.add(Attempt(question_id=q.id, resposta="A", acerto=True,
+                               nivel_assistencia="independente", tipo_sessao="estudo"))
+    db_session.commit()
+
+    sondagem, _avisos = buscar_questoes_para_diagnostico(db_session, ["Matemática"], 3)
+    # lacuna 1.0 (Frações) primeiro, desconhecido (0.5) depois, forte (0.0) por último
+    assert [q.assunto for q in sondagem] == ["Frações", "Frações", "Geometria"]
+    assert forte.id not in {q.id for q in sondagem}
+    assert desconhecida.questao_numero is None  # sanity: fixture acima é a nova

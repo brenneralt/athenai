@@ -9,7 +9,25 @@
 <div class="chip chip-warn mb-3" role="alert"><i class="bi bi-exclamation-triangle"></i> {{ erro }}</div>
 {% endif %}
 
-{% if not ciclo.ciclo %}
+{# Contexto da sessão aberta para os atalhos (prompt 02, lote 8):
+   disciplina+assunto estruturados do JSON — sem parsear rótulo. #}
+{% set filtro_sessao = "" %}
+{% if ciclo.sessao_em_andamento and ciclo.sessao_em_andamento.disciplina %}
+    {% set filtro_sessao = "?disciplina=" ~ (ciclo.sessao_em_andamento.disciplina|urlencode) ~ "&assunto=" ~ ((ciclo.sessao_em_andamento.topico or "")|urlencode) %}
+{% endif %}
+
+{% if ciclo.erro %}
+<div class="vazio">
+    <i class="bi bi-exclamation-triangle"></i>
+    <strong>Não foi possível ler o ciclo</strong>
+    <p>
+        O estado do ciclo falhou ao carregar — isso não significa que ele
+        não exista. O erro devolvido foi:
+    </p>
+    <p class="form-text" style="white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow: auto;">{{ ciclo.erro }}</p>
+</div>
+
+{% elif not ciclo.ciclo %}
 <div class="vazio">
     <i class="bi bi-arrow-repeat"></i>
     <strong>Nenhum ciclo ativo</strong>
@@ -86,6 +104,9 @@
                 {{ ciclo.proximo.duracao_realizada_min }} min já feitos ·
                 {{ ciclo.proximo.tipo }} · {{ ciclo.proximo.estado }}<br>
                 {{ ciclo.proximo.motivo }}
+                {% if ciclo.proximo.atividade_sugerida %}
+                <br><em>Atividade sugerida: {{ ciclo.proximo.atividade_sugerida }}</em>
+                {% endif %}
             </span>
         </span>
     </div>
@@ -98,9 +119,24 @@
         <button class="btn btn-primary" hx-post="/ciclo/bloco/iniciar" hx-target="#ciclo-painel" hx-swap="outerHTML">
             <i class="bi bi-play-fill"></i> Iniciar sessão
         </button>
+        <a class="btn btn-outline" href="/estudar">
+            <i class="bi bi-play-circle"></i> Estudar agora
+        </a>
         {% endif %}
 
         {% if ciclo.sessao_em_andamento %}
+        {# Sessão rodando sem destino de estudo era beco sem saída: o tópico
+           está no rótulo, mas não havia atalho para agir sobre ele
+           (validação de uso real 13/12/2026). #}
+        <a class="btn btn-primary" href="/estudar">
+            <i class="bi bi-play-circle"></i> Estudar agora
+        </a>
+        <a class="btn btn-outline" href="/questoes{{ filtro_sessao }}">
+            <i class="bi bi-pencil-square"></i> Resolver questões do assunto
+        </a>
+        <a class="btn btn-outline" href="/professor{{ filtro_sessao }}">
+            <i class="bi bi-mortarboard"></i> Estudar com o Professor
+        </a>
         <button class="btn btn-primary" hx-post="/ciclo/bloco/encerrar"
                 hx-vals='{"resultado": "concluido"}' hx-target="#ciclo-painel" hx-swap="outerHTML">
             <i class="bi bi-check2-circle"></i> Concluir bloco
@@ -112,6 +148,23 @@
                 <i class="bi bi-pause-fill"></i> Interromper (não avança)
             </button>
         </form>
+        {# Etapa 2: dificuldade fica ligada à sessão/bloco e ao alvo
+           (disciplina/tópico informados ou, por padrão, os do bloco) e gera
+           recomendação de reforço ao fim — nunca marca tópico como consolidado. #}
+        <form class="d-flex flex-wrap gap-2" hx-post="/ciclo/dificuldade" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <input type="text" class="form-control" name="motivo" placeholder="o que você não entendeu?" style="max-width:16rem" required>
+            <input type="text" class="form-control" name="disciplina" list="dificuldade-disciplinas" placeholder="disciplina (padrão: a do bloco)" style="max-width:13rem" aria-label="Disciplina da dificuldade">
+            <input type="text" class="form-control" name="topico" list="dificuldade-topicos" placeholder="tópico (padrão: o do bloco)" style="max-width:13rem" aria-label="Tópico da dificuldade">
+            <button class="btn btn-outline" type="submit">
+                <i class="bi bi-exclamation-diamond"></i> Registrar dificuldade
+            </button>
+        </form>
+        <datalist id="dificuldade-disciplinas">
+            {% for nome in ciclo.sequencia|map(attribute='disciplina')|unique %}<option value="{{ nome }}">{% endfor %}
+        </datalist>
+        <datalist id="dificuldade-topicos">
+            {% for texto in ciclo.sequencia|map(attribute='topico')|select|unique %}<option value="{{ texto }}">{% endfor %}
+        </datalist>
         {% endif %}
 
         {% if ciclo.proximo and not ciclo.sessao_em_andamento %}
@@ -128,6 +181,10 @@
             </button>
         </form>
         {% endif %}
+
+        <button class="btn btn-outline" hx-post="/ciclo/revisoes" hx-target="#ciclo-painel" hx-swap="outerHTML">
+            <i class="bi bi-arrow-repeat"></i> Sincronizar revisões vencidas
+        </button>
 
         <button class="btn btn-outline" hx-post="/ciclo/concluir" hx-target="#ciclo-painel" hx-swap="outerHTML">
             <i class="bi bi-box-arrow-right"></i> Encerrar ciclo

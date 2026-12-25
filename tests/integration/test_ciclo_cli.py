@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 
 from athenai.cli import main
 from athenai.core.database import make_engine, make_session_factory
@@ -170,10 +170,40 @@ class TestCenario2FluxoPelaCli:
         assert main(["ciclo", "bloco-iniciar"]) == 0
         assert "Sessão iniciada" in capsys.readouterr().out
 
+        # Registrar uma tentativa vinculada à sessão (R8: concluir exige evidência)
+        from athenai.questions.models import Attempt, Question, StudySession
+        from datetime import datetime, timezone
+        engine = make_engine(banco)
+        factory = make_session_factory(engine)
+        with factory() as db:
+            sessao = db.execute(select(StudySession)).scalar_one()
+            # Adicionar uma questão para a tentativa (disciplina Matemática)
+            questao = Question(
+                banca="Cebraspe", ano=2027, orgao="IBGE", cargo="Analista",
+                disciplina="Matemática", assunto="Porcentagem",
+                enunciado="Questão de teste para R8", gabarito="A", origem="oficial",
+                questao_numero=1,
+            )
+            db.add(questao)
+            db.flush()
+            db.add(Attempt(
+                study_session_id=sessao.id,
+                question_id=questao.id,
+                resposta="A", acerto=True,
+                nivel_assistencia="independente", tipo_sessao="estudo",
+                data=datetime.now(timezone.utc),
+            ))
+            db.commit()
+        engine.dispose()
+
         assert main(["ciclo", "bloco-encerrar", "--resultado", "concluido"]) == 0
         saida = capsys.readouterr().out
         assert "Bloco concluído" in saida
         assert "Próximo: Matemática — Porcentagem" in saida
+        # lote 7: o encerramento imprime o resumo factual da sessão
+        assert "Resumo da sessão:" in saida
+        # R8: evidência registrada - há tentativa vinculada (texto pode ser "1 tentativa(s) vinculada(s)" ou "1 tentativa(s) vinculadas")
+        assert "1 tentativa(s) vinculada" in saida
 
         assert main(["ciclo", "status", "--json"]) == 0
         dados = json.loads(capsys.readouterr().out)
@@ -192,6 +222,56 @@ class TestCenario2FluxoPelaCli:
             db.close()
             engine.dispose()
 
+    def test_concluir_sem_evidencia_converte_em_interrompido_com_aviso(
+        self, banco, capsys
+    ):
+        """Etapa 1 da ADR-015: sem evidência mínima, `concluido` é
+        convertido em `interrompido` com aviso honesto — sem avanço."""
+        _semear(banco)
+        assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0
+        capsys.readouterr()
+        assert main(["ciclo", "bloco-iniciar"]) == 0
+        capsys.readouterr()
+
+        # questão prática no tópico do 1º bloco + 1 tentativa (< 3)
+        from athenai.questions.models import Attempt, Question, StudySession
+        engine = make_engine(banco)
+        factory = make_session_factory(engine)
+        with factory() as db:
+            sessao = db.execute(select(StudySession)).scalar_one()
+            questao = Question(
+                banca="Cebraspe", ano=2027, orgao="IBGE", cargo="Analista",
+                disciplina="Língua Portuguesa", assunto="Interpretação de texto",
+                enunciado="Questão prática do gate?", gabarito="A",
+                origem="oficial", questao_numero=1,
+            )
+            db.add(questao)
+            db.flush()
+            db.add(Attempt(
+                study_session_id=sessao.id,
+                question_id=questao.id,
+                resposta="A", acerto=True,
+                nivel_assistencia="independente", tipo_sessao="estudo",
+                data=datetime.now(timezone.utc),
+            ))
+            db.commit()
+        engine.dispose()
+
+        assert main(["ciclo", "bloco-encerrar", "--resultado", "concluido"]) == 0
+        saida = capsys.readouterr().out
+        assert "Sem evidência mínima para concluir" in saida
+        assert "interrompido" in saida
+        assert "Bloco concluído" not in saida
+        # o aviso detalhado (com os números) vem na linha "Aviso:"
+        assert "Aviso:" in saida and "mínimo 3" in saida
+
+        assert main(["ciclo", "status", "--json"]) == 0
+        dados = json.loads(capsys.readouterr().out)
+        assert dados["ciclo"]["concluidos"] == 0
+        assert dados["proximo"]["ordem"] == 1  # continua no primeiro bloco
+        # o motivo honesto fica persistido no bloco interrompido
+        assert "evidência mínima" in dados["sequencia"][0]["justificativa"]
+
     def test_interromper_nao_avanca_e_permite_retomar(self, banco, capsys):
         _semear(banco)
         assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0
@@ -199,6 +279,15 @@ class TestCenario2FluxoPelaCli:
         assert main(["ciclo", "bloco-iniciar"]) == 0
         capsys.readouterr()
 
+        assert main(["ciclo", "bloco-encerrar", "--resultado", "interrompido",
+                     "--motivo", "chamou", "--json"]) == 0
+        dados_encerrar = json.loads(capsys.readouterr().out)
+        # lote 7: JSON do encerramento traz resumo_sessao estruturado
+        assert dados_encerrar["resumo_sessao"]["resultado"] == "interrompido"
+        assert dados_encerrar["resumo_sessao"]["tentativas_total"] == 0
+        assert "Língua Portuguesa" in dados_encerrar["resumo_sessao"]["rotulo"]
+        assert main(["ciclo", "bloco-iniciar"]) == 0
+        capsys.readouterr()
         assert main(["ciclo", "bloco-encerrar", "--resultado", "interrompido",
                      "--motivo", "chamou"]) == 0
         saida = capsys.readouterr().out
@@ -225,6 +314,111 @@ class TestCenario2FluxoPelaCli:
         codigo = main(["ciclo", "bloco-pular", "--motivo", "fora do edital"])
         assert codigo == 0
         assert "Bloco pulado" in capsys.readouterr().out
+
+
+# ---------- Etapa 2 pela CLI (cenários 7 e 9) ----------
+
+
+class TestEtapa2PelaCli:
+    """Dificuldade e revisões pelos mesmos subcomandos do ciclo."""
+
+    def test_dificuldade_na_sessao_aberta_e_recusada_fora_dela(self, banco, capsys):
+        _semear(banco)
+        assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0
+        capsys.readouterr()
+
+        # sem sessão aberta → recusado (exit 2), nada gravado
+        codigo = main(["ciclo", "dificuldade", "--motivo", "não entendi"])
+        assert codigo == 2
+        assert "sessão" in capsys.readouterr().out
+
+        assert main(["ciclo", "bloco-iniciar"]) == 0
+        capsys.readouterr()
+        codigo = main(["ciclo", "dificuldade", "--motivo", "não entendi a fórmula"])
+        assert codigo == 0
+        assert "Dificuldade registrada" in capsys.readouterr().out
+
+        engine, db = _sessao(banco)
+        try:
+            from athenai.questions.models import StudyDifficulty
+
+            difs = list(db.scalars(select(StudyDifficulty)))
+            assert len(difs) == 1
+            assert difs[0].motivo == "não entendi a fórmula"
+            # o tópico sai de `novo` — e nunca vira `consolidado`
+            topico = db.execute(select(Topic)).scalars().first()
+            assert topico.estado_pedagogico == "em_desenvolvimento"
+        finally:
+            db.close()
+            engine.dispose()
+
+    def test_dificuldade_gera_reforco_e_o_ciclo_avanca(self, banco, capsys):
+        _semear(banco)
+        assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0
+        capsys.readouterr()
+        assert main(["ciclo", "bloco-iniciar"]) == 0
+        capsys.readouterr()
+        assert main(["ciclo", "dificuldade", "--motivo", "erro de conceito"]) == 0
+        capsys.readouterr()
+
+        assert main(["ciclo", "bloco-encerrar", "--resultado", "concluido"]) == 0
+        saida = capsys.readouterr().out
+        # avança para o bloco seguinte, não fica travado no assunto difícil
+        assert "Próximo: Matemática — Porcentagem" in saida
+
+        assert main(["ciclo", "status", "--json"]) == 0
+        dados = json.loads(capsys.readouterr().out)
+        tipos = [b["tipo"] for b in dados["sequencia"]]
+        assert tipos.count("reforco") == 1
+        assert dados["sequencia"][-1]["tipo"] == "reforco"
+
+    def test_revisoes_vencidas_entram_na_sequencia(self, banco, capsys):
+        from datetime import timedelta as _td
+
+        from athenai.questions.models import SpacedRepetitionCard
+
+        _semear(banco)
+        assert main(["ciclo", "iniciar", "ibge-teste-2027"]) == 0
+        capsys.readouterr()
+
+        engine, db = _sessao(banco)
+        try:
+            db.add(SpacedRepetitionCard(
+                escopo_tipo="assunto", escopo_id=1,
+                escopo_chave="assunto:Matemática:Porcentagem",
+                intervalo_dias=6, repeticoes=2,
+                proxima_revisao=date.today() - _td(days=2),
+            ))
+            db.commit()
+        finally:
+            db.close()
+            engine.dispose()
+
+        assert main(["ciclo", "revisoes"]) == 0
+        assert "1 revisão(ões)" in capsys.readouterr().out
+
+        # idempotente: segunda chamada não duplica
+        assert main(["ciclo", "revisoes"]) == 0
+        assert "Nenhuma revisão vencida" in capsys.readouterr().out
+
+        assert main(["ciclo", "status", "--json"]) == 0
+        dados = json.loads(capsys.readouterr().out)
+        revisoes = [b for b in dados["sequencia"] if b["tipo"] == "revisao"]
+        assert len(revisoes) == 1
+        assert revisoes[0]["rotulo"] == "Matemática — Porcentagem"
+        # o cartão SM-2 não foi alterado pela inclusão
+        engine, db = _sessao(banco)
+        try:
+            card = db.scalars(select(SpacedRepetitionCard)).first()
+            assert card.proxima_revisao == date.today() - _td(days=2)
+        finally:
+            db.close()
+            engine.dispose()
+
+    def test_revisoes_sem_ciclo_ativo_e_recusado(self, banco, capsys):
+        codigo = main(["ciclo", "revisoes"])
+        assert codigo == 2
+        assert "nenhum ciclo ativo" in capsys.readouterr().out
 
 
 # ---------- Cenário 17 ----------
@@ -262,7 +456,17 @@ class TestCenario17MigracaoComDadosLegados:
                 db.add(disc)
                 db.flush()
                 for texto in topicos:
-                    db.add(Topic(discipline_id=disc.id, texto=texto))
+                    # legado 0011: `topic` ainda não tem `estado_pedagogico`
+                    # (SQL cru — a coluna não existe nesse esquema)
+                    db.execute(
+                        text(
+                            "INSERT INTO topic (discipline_id, texto, "
+                            "criado_em, atualizado_em) "
+                            "VALUES (:disc, :texto, datetime('now'), "
+                            "datetime('now'))"
+                        ),
+                        {"disc": disc.id, "texto": texto},
+                    )
             db.flush()
 
             # plano semanal legado (o `PreparationPlan` do GEMINI 8) — inserido
@@ -303,10 +507,14 @@ class TestCenario17MigracaoComDadosLegados:
         caminho, pos_id, plano_legado = legado
         engine, db = _sessao(caminho)
         try:
+            # leitura pré-migração em SQL cru: no esquema 0011 `topic` ainda
+            # não tem `estado_pedagogico`, que o modelo ORM já declara
             antes = {
                 "position": db.execute(select(Position)).scalars().all(),
                 "discipline": db.execute(select(Discipline)).scalars().all(),
-                "topic": db.execute(select(Topic)).scalars().all(),
+                "topic": db.execute(
+                    text("SELECT id FROM topic")
+                ).all(),
             }
         finally:
             db.close()

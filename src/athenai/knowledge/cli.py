@@ -12,10 +12,12 @@ Comandos:
 """
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from athenai.core.database import get_session
@@ -35,6 +37,17 @@ from athenai.knowledge.models import (
 from athenai.knowledge.qa import ask_question
 from athenai.knowledge.search import search_chunks, count_search_results
 from athenai.knowledge.telegram_import import importar_telegram_json, imprimir_relatorio
+from athenai.knowledge.evaluation import (
+    evaluate_retrieval,
+    load_ground_truth,
+    save_ground_truth,
+    create_ground_truth_template,
+    print_evaluation_summary,
+    GroundTruthItem,
+    EvaluationResult,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def cmd_importar(args: argparse.Namespace) -> int:
@@ -46,13 +59,41 @@ def cmd_importar(args: argparse.Namespace) -> int:
 
     with get_session() as db:
         try:
-            if path.is_file():
-                doc = ingest_file(
-                    db,
-                    str(path),
-                    opportunity_id=args.oportunidade,
-                    notice_version_id=args.edital,
+            # R3 — referência validada ANTES de qualquer INSERT: ID inexistente
+            # virava FK quebrada/registro órfão no banco (auditoria C1).
+            from athenai.contests.models import NoticeVersion, Opportunity
+
+            if args.oportunidade is not None and db.get(Opportunity, args.oportunidade) is None:
+                print(
+                    f"Erro: oportunidade {args.oportunidade} não existe — use "
+                    "`athenai oportunidade lista` para ver os IDs válidos.",
+                    file=sys.stderr,
                 )
+                return 1
+            if args.edital is not None and db.get(NoticeVersion, args.edital) is None:
+                print(
+                    f"Erro: edital {args.edital} não existe — use "
+                    "`athenai edital listar` para ver os IDs válidos.",
+                    file=sys.stderr,
+                )
+                return 1
+            kwargs = dict(
+                opportunity_id=args.oportunidade,
+                notice_version_id=args.edital,
+            )
+            # getattr + normalização: o subcomando pode ser invocado por
+            # API/CLI sem os flags (testes usam SimpleNamespace mínimo) e o
+            # formulário envia '' — vazio/whitespace vira None, nunca tag
+            # string vazia. Contrato de ingest_file não muda.
+            disciplina = (getattr(args, "disciplina", None) or "").strip() or None
+            assunto = (getattr(args, "assunto", None) or "").strip() or None
+            if disciplina is not None:
+                kwargs["disciplina_nome"] = disciplina
+            if assunto is not None:
+                kwargs["assunto_texto"] = assunto
+
+            if path.is_file():
+                doc = ingest_file(db, str(path), **kwargs)
                 print(f"✓ Documento importado: {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
             else:
                 docs = ingest_directory(
@@ -61,12 +102,41 @@ def cmd_importar(args: argparse.Namespace) -> int:
                     opportunity_id=args.oportunidade,
                     notice_version_id=args.edital,
                     recursive=args.recursivo,
+                    disciplina_nome=disciplina,
+                    assunto_texto=assunto,
                 )
+                for doc in docs:
+                    status = "✓" if doc.status == DocumentStatus.READY else "✗"
+                    print(f"  {status} {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
                 print(f"✓ {len(docs)} documento(s) importado(s):")
                 for doc in docs:
                     status = "✓" if doc.status == DocumentStatus.READY else "✗"
                     print(f"  {status} {doc.filename} (ID: {doc.id}, {doc.total_chunks} chunks)")
+        except UnicodeDecodeError:
+            # Arquivo binário/legível como texto: motivo claro, sem traceback
+            # e sem deixar transação pendente (R2, auditoria C1).
+            db.rollback()
+            print(
+                "Erro: não foi possível ler o arquivo como texto UTF-8 — "
+                "o conteúdo pode não ser o formato esperado (PDF/TXT/MD). "
+                "Verifique o arquivo e tente de novo.",
+                file=sys.stderr,
+            )
+            return 1
+        except IntegrityError:
+            db.rollback()
+            print(
+                "Erro: conflito de integridade ao gravar o documento "
+                "(duplicidade ou referência inválida). Nada foi mantido — "
+                "tente de novo.",
+                file=sys.stderr,
+            )
+            return 1
         except Exception as e:
+            # Detalhe técnico (traceback) vai para o log; a mensagem para o
+            # usuário é o motivo resumido (R2, auditoria C1).
+            db.rollback()
+            logger.exception("falha ao importar %s", path)
             print(f"Erro ao importar: {e}", file=sys.stderr)
             return 1
     return 0
@@ -82,7 +152,7 @@ def cmd_listar(args: argparse.Namespace) -> int:
         if args.oportunidade:
             query = query.filter(Document.opportunity_id == args.oportunidade)
         if args.edital:
-            query = query.filter(Document.edital_id == args.edital)
+            query = query.filter(Document.notice_version_id == args.edital)
         if args.status:
             query = query.filter(Document.status == args.status)
 
@@ -113,8 +183,9 @@ def cmd_listar(args: argparse.Namespace) -> int:
                     "processed_at": doc.processed_at.isoformat() if doc.processed_at else None,
                     "error_message": doc.error_message,
                     "opportunity_id": doc.opportunity_id,
-                    "edital_id": doc.edital_id,
                     "notice_version_id": doc.notice_version_id,
+                    "disciplina_nome": doc.disciplina_nome,
+                    "assunto_texto": doc.assunto_texto,
                 })
             print(json.dumps(linhas, ensure_ascii=False))
         else:
@@ -183,6 +254,68 @@ def cmd_remover(args: argparse.Namespace) -> int:
         db.delete(doc)
         db.commit()
         print(f"✓ Documento {doc.id} removido.")
+    return 0
+
+
+def cmd_popular_competencias(args: argparse.Namespace) -> int:
+    """Fase 3.0b: cria conceitos/competências propostos dos tópicos do edital."""
+    from athenai.contests.models import NoticeVersion, Position
+    from athenai.questions.integracao_memoria import popular_conceitos_competencias
+
+    with get_session() as db:
+        nv = (
+            db.query(NoticeVersion)
+            .filter(NoticeVersion.chave == args.chave)
+            .order_by(NoticeVersion.versao.desc())
+            .first()
+        )
+        if nv is None:
+            print(f"Edital '{args.chave}' não encontrado.", file=sys.stderr)
+            return 1
+        if nv.extracao_estado != "conferido":
+            print(
+                f"Edital '{args.chave}' não está conferido (estado: {nv.extracao_estado}) "
+                "— revise e finalize antes de popular competências.",
+                file=sys.stderr,
+            )
+            return 1
+        posicoes = db.query(Position).filter(Position.notice_version_id == nv.id).all()
+        if not posicoes:
+            print(f"Edital '{args.chave}' sem cargos materializados.", file=sys.stderr)
+            return 1
+        total = {"conceitos": 0, "competencias": 0, "vinculos": 0}
+        for pos in posicoes:
+            criados = popular_conceitos_competencias(db, pos.id)
+            for k in total:
+                total[k] += criados[k]
+            print(
+                f"✓ {pos.nome}: {criados['conceitos']} conceito(s), "
+                f"{criados['competencias']} competência(s), {criados['vinculos']} vínculo(s) novos"
+            )
+        db.commit()
+    return 0
+
+
+def cmd_validar_competencias(args: argparse.Namespace) -> int:
+    """Fase 3.0b: usuário aprovou a lista — propostas viram ativas."""
+    from athenai.core.audit import registrar_auditoria
+    from athenai.questions.integracao_memoria import validar_propostas
+
+    with get_session() as db:
+        contagem = validar_propostas(db)
+        registrar_auditoria(
+            db,
+            ator="humano",
+            acao="competencias_validadas",
+            entrada={"contagem": contagem},
+            reversivel=True,
+        )
+        db.commit()
+        print(
+            f"✓ Validadas: {contagem['conceitos']} conceito(s), "
+            f"{contagem['competencias']} competência(s), "
+            f"{contagem['vinculos']} vínculo(s) agora ativos"
+        )
     return 0
 
 
@@ -541,6 +674,57 @@ def cmd_professor_desvincular_doc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_avaliar(args: argparse.Namespace) -> int:
+    """Avalia qualidade de recuperação do Knowledge Engine."""
+    import json
+    
+    gt_path = Path(args.ground_truth)
+    if not gt_path.exists():
+        print(f"Erro: arquivo de ground truth não encontrado: {gt_path}", file=sys.stderr)
+        return 1
+    
+    # Carrega ground truth
+    ground_truth = load_ground_truth(gt_path)
+    if not ground_truth:
+        print("Erro: ground truth vazio ou inválido.", file=sys.stderr)
+        return 1
+    
+    print(f"Carregado {len(ground_truth)} perguntas de ground truth.")
+    print(f"Executando avaliação com k={args.k}...")
+    
+    with get_session() as db:
+        result = evaluate_retrieval(
+            db,
+            ground_truth,
+            k=args.k,
+            opportunity_id=args.oportunidade,
+            notice_version_id=args.edital,
+            document_ids=args.documentos,
+        )
+    
+    # Imprime resumo
+    print_evaluation_summary(result)
+    
+    # Salva resultado se solicitado
+    if args.saida:
+        output_path = Path(args.saida)
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(result.to_json())
+        print(f"\n✓ Resultado salvo em: {output_path}")
+    
+    return 0
+
+
+def cmd_avaliar_template(args: argparse.Namespace) -> int:
+    """Cria template de ground truth para o usuário preencher."""
+    output_path = Path(args.saida)
+    create_ground_truth_template(output_path, args.perguntas)
+    print(f"✓ Template criado em: {output_path}")
+    print(f"  Perguntas: {len(args.perguntas)}")
+    print("  Edite o arquivo e preencha 'relevant_chunk_ids' com os IDs dos chunks relevantes.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="athenai conhecimento",
@@ -553,6 +737,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_import.add_argument("caminho", help="Caminho do arquivo ou diretório")
     p_import.add_argument("--oportunidade", type=int, help="ID da oportunidade")
     p_import.add_argument("--edital", type=int, help="ID do edital")
+    p_import.add_argument("--disciplina", type=str, default=None, help="Disciplina associada ao material (opcional)")
+    p_import.add_argument("--assunto", type=str, default=None, help="Assunto/tópico do material (opcional)")
     p_import.add_argument("--recursivo", action="store_true", default=True, help="Buscar recursivamente (diretórios)")
     p_import.set_defaults(func=cmd_importar)
 
@@ -562,6 +748,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--edital", type=int, help="Filtrar por edital")
     p_list.add_argument("--status", choices=["pending", "processing", "ready", "error"], help="Filtrar por status")
     p_list.add_argument("--limite", type=int, default=50, help="Limite de resultados")
+    p_list.add_argument("--json", action="store_true", help="Saída estruturada para a interface")
     p_list.set_defaults(func=cmd_listar)
 
     # mostrar
@@ -575,6 +762,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("doc_id", type=int, help="ID do documento")
     p_rm.add_argument("--forcar", "-f", action="store_true", help="Não confirmar")
     p_rm.set_defaults(func=cmd_remover)
+
+    # popular competências (Fase 3.0b)
+    p_pop = sub.add_parser(
+        "popular-competencias",
+        help="Criar conceitos/competências propostos dos tópicos do edital conferido",
+    )
+    p_pop.add_argument("chave", help="Chave do edital (ex.: ibge-03-2026)")
+    p_pop.set_defaults(func=cmd_popular_competencias)
+
+    # validar propostas (Fase 3.0b: aprovação humana da lista popular)
+    p_val = sub.add_parser(
+        "validar-competencias",
+        help="Validar todas as propostas de conceitos/competências pendentes",
+    )
+    p_val.set_defaults(func=cmd_validar_competencias)
 
     # buscar
     p_search = sub.add_parser("buscar", help="Buscar nos documentos (FTS5)")
@@ -608,7 +810,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tg.add_argument(
         "--privados",
         action="store_true",
-        help="Incluir também grupos privados (padrão: só canais e supergrupos públicos)",
+        help="Incluir também grupos e canais privados (padrão: só canais e supergrupos públicos)",
     )
     p_tg.add_argument(
         "--termos",
@@ -682,6 +884,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_desvincular.add_argument("professor_id", type=int, help="ID do professor")
     p_desvincular.add_argument("document_id", type=int, help="ID do documento")
     p_desvincular.set_defaults(func=cmd_professor_desvincular_doc)
+
+    # ===== Avaliação de Recuperação =====
+
+    # avaliar
+    p_avaliar = sub.add_parser("avaliar", help="Avaliar qualidade de recuperação (retrieval evaluation)")
+    p_avaliar.add_argument("ground_truth", help="Arquivo JSON com ground truth (perguntas + chunk_ids relevantes)")
+    p_avaliar.add_argument("--k", type=int, default=10, help="Top-K para avaliação")
+    p_avaliar.add_argument("--oportunidade", type=int, help="Filtrar por oportunidade")
+    p_avaliar.add_argument("--edital", type=int, help="Filtrar por edital")
+    p_avaliar.add_argument("--documentos", type=int, nargs="+", help="IDs dos documentos para escopo")
+    p_avaliar.add_argument("--saida", help="Arquivo para salvar resultado JSON")
+    p_avaliar.set_defaults(func=cmd_avaliar)
+
+    # avaliar-template
+    p_template = sub.add_parser("avaliar-template", help="Criar template de ground truth a partir de perguntas")
+    p_template.add_argument("perguntas", nargs="+", help="Perguntas para criar template")
+    p_template.add_argument("--saida", required=True, help="Arquivo de saída JSON")
+    p_template.set_defaults(func=cmd_avaliar_template)
 
     return parser
 

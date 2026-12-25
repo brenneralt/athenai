@@ -7,7 +7,7 @@ diagnóstico de entrada.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import (
     Boolean,
@@ -15,23 +15,32 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from athenai.core.database import Base
+
+if TYPE_CHECKING:
+    # Topic mora em contests.models; import em tempo de execução criaria
+    # ciclo de import (contests/__init__ puxa vários módulos). Só para o
+    # type checker/SQLAlchemy resolver a anotação Mapped["Topic"].
+    from athenai.contests.models import Topic
 
 # --- Origem da questão (GEMINI 10.1) ---
 ORIGEM_QUESTAO: tuple[str, ...] = (
     "oficial",      # prova oficial de banca
     "importado",    # importado de arquivo (ex.: JSON do Concursando)
     "gerado_ia",    # gerado por IA — rotulado, não entra em estatísticas de banca
+    "academica",    # lista/exercício de disciplina (sem banca/órgão/cargo)
 )
-OrigemQuestao = Literal["oficial", "importado", "gerado_ia"]
+OrigemQuestao = Literal["oficial", "importado", "gerado_ia", "academica"]
 
 # --- Nível de assistência (GEMINI 5.6, 10.4) ---
 NIVEL_ASSISTENCIA: tuple[str, ...] = (
@@ -60,6 +69,10 @@ CausaErro = Literal["desconhecimento", "interpretacao", "atencao", "aplicacao", 
 ORIGEM_CAUSA: tuple[str, ...] = ("inferida", "confirmada")
 OrigemCausa = Literal["inferida", "confirmada"]
 
+# --- Confiança declarada na resolução de diagnóstico (QConcursos-style) ---
+# Opções escolhidas pelo usuário na tela de questão; opcional (NULL).
+CONFIANCA_OPCOES: tuple[str, ...] = ("chutei", "acho", "certeza")
+
 # --- Tipo de sessão de estudo ---
 TIPO_SESSAO: tuple[str, ...] = (
     "estudo",      # bloco de estudo novo/prática
@@ -85,11 +98,14 @@ class Question(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
-    # Identificação da prova
-    banca: Mapped[str] = mapped_column(String(120))
-    ano: Mapped[int] = mapped_column(Integer)
-    orgao: Mapped[str] = mapped_column(String(200))
-    cargo: Mapped[str] = mapped_column(String(200))
+    # Identificação da prova. Nullable desde a migration 0031 (Fase 2,
+    # ADR-014 Decisão 2 autorizada em 22/12/2026): questão de origem
+    # acadêmica (lista de faculdade) não tem banca/órgão/cargo — a
+    # identificação dela é disciplina/assunto (e a jornada, no plano).
+    banca: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    ano: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    orgao: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    cargo: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     # Classificação pedagógica
     disciplina: Mapped[str] = mapped_column(String(200))
@@ -97,7 +113,15 @@ class Question(Base):
 
     # Conteúdo
     enunciado: Mapped[str] = mapped_column(Text)
-    gabarito: Mapped[str] = mapped_column(String(10))  # A, B, C, D, E
+    # None = sem gabarito divulgado. Anulada é coisa separada (coluna
+    # `anulada`): questão anulada pela banca pode até ter tido gabarito
+    # provisório, mas não é correção válida — simulado/diagnóstico nunca
+    # a selecionam (prompt 01, lote 2.2).
+    gabarito: Mapped[str | None] = mapped_column(String(10), nullable=True)  # A, B, C, D, E
+    anulada: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("0"), default=False
+    )
+    alternativas: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"A": "texto", "B": "texto"}
     texto_apoio: Mapped[str | None] = mapped_column(Text, nullable=True)  # lei, imagem, tabela
 
     # Metadados
@@ -105,6 +129,10 @@ class Question(Base):
     fonte_arquivo: Mapped[str | None] = mapped_column(String(255), nullable=True)  # caminho/URL de origem
     pagina_fonte: Mapped[int | None] = mapped_column(Integer, nullable=True)
     questao_numero: Mapped[int | None] = mapped_column(Integer, nullable=True)  # número na prova original
+    # ID estável no sistema de origem (ex.: ID do catálogo Concursando).
+    # É a chave de dedup primária da importação por arquivo; NULL = questão
+    # sem identificador externo (dedup cai na constraint uq_questao_prova).
+    id_externo: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     atualizado_em: Mapped[datetime] = mapped_column(
@@ -121,6 +149,14 @@ class Question(Base):
     __table_args__ = (
         # evitar duplicata da mesma questão na mesma prova
         UniqueConstraint("banca", "ano", "orgao", "cargo", "questao_numero", name="uq_questao_prova"),
+        # mesmo id_externo = mesma questão. Índice ÚNICO PARCIAL: só indexa
+        # valores não nulos (SQLite não permite unicidade com várias NULL).
+        Index(
+            "uq_question_id_externo",
+            "id_externo",
+            unique=True,
+            sqlite_where=text("id_externo IS NOT NULL"),
+        ),
     )
 
 
@@ -143,6 +179,20 @@ class Attempt(Base):
     confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0–100
     nivel_assistencia: Mapped[str] = mapped_column(String(30))  # NivelAssistencia
     tipo_sessao: Mapped[str] = mapped_column(String(20))  # TipoSessao
+    # Fase 3.4 (migration 0032): derivação determinística da transferência —
+    # 0 = mesma questão repetida (T0), 1 = acerto independente anterior em
+    # questão distinta do mesmo assunto (T1), NULL = primeiro contato ou
+    # não classificado (T2/T3 não são derivados automaticamente).
+    tipo_transferencia: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Contexto de execução (ADR-010 §7, prompt 02): opcional, nunca
+    # retroativo — tentativas antigas ficam NULL. Só identifica em qual
+    # StudySession a resposta foi dada; a tentativa segue sendo a fonte
+    # de verdade da resposta e o ErrorAnalysis continua a análise do erro.
+    study_session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("study_session.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
 
     data: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -151,6 +201,7 @@ class Attempt(Base):
     )
 
     questao: Mapped[Question] = relationship(back_populates="tentativas")
+    sessao_estudo: Mapped["StudySession | None"] = relationship()
     erro: Mapped["ErrorAnalysis | None"] = relationship(
         back_populates="tentativa", uselist=False, cascade="all, delete-orphan"
     )
@@ -258,15 +309,25 @@ class DiagnosticItem(Base):
     )
     disciplina: Mapped[str] = mapped_column(String(200))
 
-    resposta: Mapped[str] = mapped_column(String(10))
+    resposta: Mapped[str | None] = mapped_column(String(10), nullable=True)
     acerto: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     tempo_segundos: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confianca_declarada: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Confiança declarada na resolução ("chutei" | "acho" | "certeza");
+    # NULL quando o usuário não declarou (opcional).
+    confianca: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Ponte diagnóstico → Attempt persistente (migration 0034): chave de
+    # idempotência da reconciliação — item com attempt_id nunca gera
+    # segunda tentativa. NULL = ainda não reconciliado.
+    attempt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("attempt.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     sessao: Mapped[DiagnosticSession] = relationship(back_populates="itens")
     questao: Mapped[Question] = relationship()
+    tentativa: Mapped["Attempt | None"] = relationship(foreign_keys=[attempt_id])
 
 
 # --- Tabelas que faltavam do GEMINI 8 ---
@@ -356,6 +417,16 @@ class PreparationPlan(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     position_id: Mapped[int] = mapped_column(
         ForeignKey("position.id", ondelete="CASCADE"), index=True
+    )
+    # Jornada dona do plano (ADR-015, Etapa 2): nullable para os planos
+    # legados — o backfill da migration 0029 liga todos à jornada IBGE.
+    # SET NULL: apagar a jornada não apaga o plano (a evidência é do
+    # conteúdo, não da jornada).
+    journey_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("learning_journey.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     versao_parametros: Mapped[str] = mapped_column(String(20), default="v1")  # ParametrosPlanejamento.VERSAO
     estado: Mapped[str] = mapped_column(String(20), default="rascunho")  # EstadoPlano
@@ -462,6 +533,15 @@ class StudyBlock(Base):
     duracao_planejada_min: Mapped[int] = mapped_column(Integer, default=0)
     duracao_realizada_min: Mapped[int] = mapped_column(Integer, default=0)
 
+    # Etapa 2 (ADR-010): quando o bloco é uma REVISÃO do ciclo, aponta para o
+    # cartão SM-2 que a originou (`spaced_repetition_card`) — é o que torna a
+    # sincronização idempotente sem inventar um segundo mecanismo de revisão.
+    card_id: Mapped[int | None] = mapped_column(
+        ForeignKey("spaced_repetition_card.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     estado: Mapped[str] = mapped_column(String(20), default="pendente")  # EstadoBloco
     justificativa: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -478,6 +558,10 @@ class StudyBlock(Base):
         cascade="all, delete-orphan",
         order_by="StudySession.inicio",
         foreign_keys="StudySession.block_id",
+    )
+    # Relationship to Topic (FK with SET NULL - Topic is in contests.models)
+    topico: Mapped["Topic"] = relationship(
+        foreign_keys=[topico_id],
     )
 
 
@@ -510,4 +594,37 @@ class StudySession(Base):
 
     bloco: Mapped[StudyBlock] = relationship(
         back_populates="sessoes", foreign_keys=[block_id]
+    )
+
+
+class StudyDifficulty(Base):
+    """Dificuldade registrada durante a sessão de um bloco (ADR-010, Etapa 2).
+
+    Fica associada ao BLOCO e à SESSÃO em que ocorreu (cenário 7) e ao
+    TÓPICO (FK + cópias desnormalizadas). É **histórico**: nada a apaga —
+    uma retomada posterior preserva o registro anterior.
+
+    Ela nunca marca o tópico como consolidado; no máximo o move de `novo`
+    para `em_desenvolvimento`.
+    """
+
+    __tablename__ = "study_difficulty"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    block_id: Mapped[int] = mapped_column(
+        ForeignKey("study_block.id", ondelete="CASCADE"), index=True
+    )
+    session_id: Mapped[int | None] = mapped_column(
+        ForeignKey("study_session.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    topico_id: Mapped[int | None] = mapped_column(
+        ForeignKey("topic.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    disciplina_nome: Mapped[str] = mapped_column(String(200))
+    topico_texto: Mapped[str | None] = mapped_column(Text, nullable=True)
+    motivo: Mapped[str] = mapped_column(Text)
+
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )

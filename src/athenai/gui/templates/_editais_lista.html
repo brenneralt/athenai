@@ -20,19 +20,39 @@
 </p>
 {% else %}
 <ul class="fontes-lista">
-    {% for e in lista %}
-    {% set acervo = e.acervo|default({}) %}
+    {# Uma linha por edital (chave): a versão mais recente em destaque e as
+       anteriores recuadas — a lista vem ordenada por chave, versão desc. #}
+    {% for grupo in lista|groupby('chave') %}
+    {% set e = grupo.list[0] %}
+    {# Acervo agregado da CHAVE: o documento pode estar indexado numa versão
+       anterior à mais recente (ex.: v25 pendente sem documento, v11 indexada).
+       `acervo_chave` vem do CLI; o fallback é o acervo da própria linha. #}
+    {% set acervo = e.acervo_chave|default(e.acervo, true) %}
+    {% set anteriores = grupo.list[1:] %}
     <li>
         <div style="display:flex;justify-content:space-between;gap:var(--s-3);
                     align-items:flex-start;flex-wrap:wrap">
             <div style="min-width:0">
                 <a href="/editais/{{ e.chave }}"><strong>{{ e.identificacao or e.chave }}</strong></a>
                 <div class="panel-sub" style="margin:0">
-                    v{{ e.versao }} · {{ e.paginas }} página(s) · hash {{ e.hash }}…
+                    v{{ e.versao }} de {{ grupo.list|length }} · {{ e.paginas }} página(s) · hash {{ e.hash }}…
                     {% if e.nome_original %} · {{ e.nome_original }}{% endif %}
                 </div>
+                {% if anteriores %}
+                <div class="panel-sub" style="margin:var(--s-1) 0 0 0">
+                    <i class="bi bi-layers"></i> versões anteriores:
+                    {% for v in anteriores %}
+                    v{{ v.versao }} ({{ {'conferido': 'conferido', 'extraido': 'extraído',
+                                        'falhou': 'falhou'}.get(v.extracao_estado, 'pendente') }})
+                    {{ '·' if not loop.last }}
+                    {% endfor %}
+                </div>
+                {% endif %}
             </div>
             <div style="display:flex;gap:var(--s-2);flex-wrap:wrap">
+                {% if grupo.list|length > 1 %}
+                <span class="chip"><i class="bi bi-layers"></i> {{ grupo.list|length }} versões</span>
+                {% endif %}
                 {% if e.escaneado %}
                 <span class="chip chip-warn"><i class="bi bi-upc-scan"></i> escaneado</span>
                 {% endif %}
@@ -40,6 +60,8 @@
                 <span class="chip chip-ok"><i class="bi bi-check2-circle"></i> conferido</span>
                 {% elif e.extracao_estado == 'extraido' %}
                 <span class="chip chip-acc"><i class="bi bi-eye"></i> extraído · falta revisar</span>
+                {% elif e.extracao_estado == 'falhou' %}
+                <span class="chip chip-danger"><i class="bi bi-exclamation-triangle"></i> extração falhou</span>
                 {% else %}
                 <span class="chip chip-warn"><i class="bi bi-hourglass-split"></i> extração pendente</span>
                 {% endif %}
@@ -52,8 +74,24 @@
                 {% else %}
                 <span class="chip"><i class="bi bi-database"></i> sem acervo</span>
                 {% endif %}
+                {% if e.extracao_estado in ('pendente', 'falhou') %}
+                {# Retry da extração SEM recarregar a página: a resposta honesta
+                   do CLI entra no container abaixo, com o link de atualização. #}
+                <button class="btn btn-sm btn-outline"
+                        hx-post="/editais/{{ e.chave }}/extrair"
+                        hx-target="#extrair-{{ e.chave }}"
+                        hx-swap="innerHTML"
+                        hx-indicator="#extraindo-{{ e.chave }}">
+                    <i class="bi bi-stars"></i>
+                    {{ 'Extrair estrutura' if e.extracao_estado == 'pendente' else 'Tentar extração novamente' }}
+                </button>
+                <span id="extraindo-{{ e.chave }}" class="htmx-indicator">
+                    <span class="chip chip-acc"><i class="bi bi-hourglass-split"></i> extraindo…</span>
+                </span>
+                {% endif %}
             </div>
         </div>
+        <div id="extrair-{{ e.chave }}" class="panel-sub" style="margin-top:var(--s-2)"></div>
     </li>
     {% endfor %}
 </ul>

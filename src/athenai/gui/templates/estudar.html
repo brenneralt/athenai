@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% set pagina = 'estudar' %}
+{% block title %}Estudar agora - AthenAI{% endblock %}
+
+{% block content %}
+<div class="page-head revelar">
+    <div>
+        <h1 class="titulo">Estudar agora</h1>
+        <p class="subtitulo">
+            Entender com o Professor, praticar questões, analisar os erros,
+            revisar e encerrar a sessão — tudo no mesmo espaço, com o contexto
+            do bloco em execução preservado de um passo ao outro.
+        </p>
+    </div>
+</div>
+
+{# Situações A/B/C + fluxo: fragmento único que as ações HTMX trocam. #}
+{% include "_estudar_estado.html" %}
+{% endblock %}

@@ -5,6 +5,7 @@ hash, falha honesta no acervo, herança de identificação na retificação e
 extração via gateway falso. Sem rede, sem LLM real.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,49 @@ def test_extrair_falha_honestamente_sem_desfazer_o_import(db, tmp_path, monkeypa
 
     assert resultado.extracao == EXTRACAO_FALHOU
     assert "nenhum provedor" in (resultado.extracao_detalhe or "")
-    assert resultado.versao.extracao_estado == "pendente"  # nunca finge extração
+    # estado reflete a REALIDADE: falhou, nunca pendente eterno (nem extraído)
+    assert resultado.versao.extracao_estado == "falhou"
     assert resultado.acervo == ACEVRO_INDEXADO  # acervo continua íntegro
     assert sessao.execute(text("SELECT COUNT(*) FROM notice_version")).scalar() == 1
+    # motivo da falha fica na auditoria (GEMINI 8) — etapa + motivo
+    auditoria = json.loads(
+        sessao.execute(
+            text("SELECT entrada FROM audit_log WHERE acao = 'edital_extracao_falhou'")
+        ).scalar()
+    )
+    assert "nenhum provedor" in auditoria["motivo"]
+    assert auditoria["etapa"] == "extracao"
+
+
+def test_extrair_falha_depois_nao_fica_pendente_nem_duplica(db, tmp_path, monkeypatch):
+    """Retry seguro: falhou → tentar de novo regrava a MESMA versão."""
+    sessao, _ = db
+    pdf = pdf_exemplo(tmp_path / "edital.pdf")
+    monkeypatch.setattr(
+        "athenai.llm.gateway.ModelGateway",
+        lambda *a, **k: _GatewayQuebrado(),
+    )
+    enviar_edital(
+        sessao, pdf, chave="ibge-03-2026", conhecimento=False, extrair=True,
+        escrever=lambda *_: None,
+    )
+
+    # provedor volta: nova tentativa sem reimportar nada
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "extracao_exemplo.json"
+    monkeypatch.setattr(
+        "athenai.llm.gateway.ModelGateway",
+        lambda *a, **k: _GatewayOk(fixture.read_text(encoding="utf-8")),
+    )
+    resultado = enviar_edital(
+        sessao, pdf, chave="ibge-03-2026", conhecimento=False, extrair=True,
+        escrever=lambda *_: None,
+    )
+
+    assert resultado.versao.extracao_estado == "extraido"
+    assert resultado.versao.extracao, "a extração da nova tentativa fica gravada"
+    # nada duplicado: uma versão só, e a auditoria registra as duas tentativas
+    assert sessao.execute(text("SELECT COUNT(*) FROM notice_version")).scalar() == 1
+    falhas = sessao.execute(
+        text("SELECT COUNT(*) FROM audit_log WHERE acao = 'edital_extracao_falhou'")
+    ).scalar()
+    assert falhas == 1

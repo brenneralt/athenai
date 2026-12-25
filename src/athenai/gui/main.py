@@ -13,22 +13,244 @@ Regras desta camada (GEMINI 4.7, 16.4):
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
+from markupsafe import Markup
+
+from athenai.core.config import repo_root, salvar_env_var
 
 app = FastAPI(title="AthenAI GUI", version="0.4.0")
 
+# Detalhe técnico de falha do CLI vai para o log do processo (terminal onde a
+# GUI abriu); a tela mostra só mensagem amigável (R2, auditoria C1).
+logger = logging.getLogger(__name__)
+
 BASE_DIR = Path(__file__).parent
+
+# Definir filtros antes de criar o objeto templates
+def _escape_html(text: str) -> str:
+    """Escapa HTML básico sem reinterpretação.
+
+    Só `&<>`: o apóstrofo é mantido literal (as saídas do CLI em `<pre>`
+    mostram o texto exatamente como veio). Aspas são escapadas onde viram
+    atributo — no link do Markdown.
+    """
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _markdown_link(m: "re.Match[str]") -> str:
+    """Link só para http/https; aspas escapadas (atributo inquebrável)."""
+    rotulo, url = m.group(1), m.group(2)
+    if not url.startswith(("http://", "https://")):
+        return m.group(0)
+    # `_escape_html` mantém aspas literais; aqui a URL vira valor de atributo.
+    url_segura = url.replace('"', "&quot;").replace("'", "&#39;")
+    return f'<a href="{url_segura}" target="_blank" rel="noopener">{rotulo}</a>'
+
+
+def _markdown_inline(texto: str) -> str:
+    """Formatação inline: código `...`, negrito, itálico e links.
+
+    O conteúdo entre crases é processado isolado — código nunca vira negrito.
+    """
+    partes = texto.split("`")
+    for indice in range(0, len(partes), 2):
+        pedaco = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", _markdown_link, partes[indice])
+        pedaco = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", pedaco)
+        pedaco = re.sub(r"(?<![*\w])\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", pedaco)
+        partes[indice] = pedaco
+    return "".join(
+        pedaco if indice % 2 == 0 else f"<code>{pedaco}</code>"
+        for indice, pedaco in enumerate(partes)
+    )
+
+
+_RE_TITULO = re.compile(r"^(#{1,6})\s+(.*)$")
+_RE_CITACAO = re.compile(r"^\s*&gt;\s?(.*)$")
+_RE_ITEM = re.compile(r"^\s*[-*]\s+(.*)$")
+_RE_ITEM_ORD = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_RE_PARADA_PARAGRAFO = re.compile(
+    r"^\s*(&gt;|[-*]|\d+[.)]|#{1,6}\s|```)"
+)
+
+
+def renderizar_markdown(texto: str) -> Markup:
+    """Converte Markdown básico para HTML **já seguro** (XSS prevenido).
+
+    Suporta: títulos (h1-h6), negrito, itálico, código inline e em bloco,
+    listas ordenadas e não ordenadas, citação e links http/https.
+
+    O texto é escapado ANTES de qualquer transformação: nenhuma tag vinda do
+    modelo sobrevive. O retorno é `Markup`, então o Jinja não re-escapa a
+    saída (sem `|safe` no template — o HTML renderizado aparece de verdade).
+    """
+    if not texto:
+        return Markup("")
+
+    texto = _escape_html(texto)
+
+    # Blocos de código extraídos antes do laço: um ``` que começa no meio de
+    # uma linha continua virando <pre> (senão as crases viram código inline).
+    blocos_codigo: list[str] = []
+
+    def _guardar_codigo(m: "re.Match[str]") -> str:
+        blocos_codigo.append("<pre><code>" + m.group(1) + "</code></pre>")
+        return f"\x00C{len(blocos_codigo) - 1}\x00"
+
+    texto = re.sub(r"```(.*?)```", _guardar_codigo, texto, flags=re.DOTALL)
+
+    linhas = texto.split("\n")
+    blocos: list[str] = []
+    indice = 0
+
+    while indice < len(linhas):
+        linha = linhas[indice]
+
+        # Bloco de código já extraído (ou ``` sem fechar: vai até o fim)
+        if "\x00" in linha:
+            partes_marcador = re.split(r"(\x00C\d+\x00)", linha)
+            blocos.append(
+                "".join(
+                    parte if parte.startswith("\x00") else _markdown_inline(parte)
+                    for parte in partes_marcador
+                )
+            )
+            indice += 1
+            continue
+
+        if linha.strip().startswith("```"):
+            corpo: list[str] = []
+            indice += 1
+            while indice < len(linhas) and not linhas[indice].strip().startswith("```"):
+                corpo.append(linhas[indice])
+                indice += 1
+            indice += 1  # delimitador final (ou fim do texto)
+            blocos.append("<pre><code>" + "\n".join(corpo) + "</code></pre>")
+            continue
+
+        # Título
+        titulo = _RE_TITULO.match(linha)
+        if titulo:
+            nivel = min(len(titulo.group(1)), 6)
+            blocos.append(
+                f"<h{nivel}>{_markdown_inline(titulo.group(2).strip())}</h{nivel}>"
+            )
+            indice += 1
+            continue
+
+        # Citação
+        citacao = _RE_CITACAO.match(linha)
+        if citacao:
+            partes: list[str] = []
+            while indice < len(linhas):
+                atual = _RE_CITACAO.match(linhas[indice])
+                if atual is None:
+                    break
+                partes.append(atual.group(1))
+                indice += 1
+            blocos.append(
+                "<blockquote>"
+                + "<br>".join(_markdown_inline(p) for p in partes)
+                + "</blockquote>"
+            )
+            continue
+
+        # Lista não ordenada
+        item = _RE_ITEM.match(linha)
+        if item:
+            itens: list[str] = []
+            while indice < len(linhas):
+                atual = _RE_ITEM.match(linhas[indice])
+                if atual is None:
+                    break
+                itens.append(atual.group(1))
+                indice += 1
+            blocos.append(
+                "<ul>"
+                + "".join(f"<li>{_markdown_inline(i)}</li>" for i in itens)
+                + "</ul>"
+            )
+            continue
+
+        # Lista ordenada
+        item_ord = _RE_ITEM_ORD.match(linha)
+        if item_ord:
+            itens_ord: list[str] = []
+            while indice < len(linhas):
+                atual = _RE_ITEM_ORD.match(linhas[indice])
+                if atual is None:
+                    break
+                itens_ord.append(atual.group(1))
+                indice += 1
+            blocos.append(
+                "<ol>"
+                + "".join(f"<li>{_markdown_inline(i)}</li>" for i in itens_ord)
+                + "</ol>"
+            )
+            continue
+
+        # Linha em branco separa blocos
+        if not linha.strip():
+            indice += 1
+            continue
+
+        # Parágrago: linhas seguidas que não abrem outro bloco
+        paragrafo: list[str] = [linha]
+        indice += 1
+        while (
+            indice < len(linhas)
+            and linhas[indice].strip()
+            and "\x00" not in linhas[indice]
+            and _RE_PARADA_PARAGRAFO.match(linhas[indice]) is None
+        ):
+            paragrafo.append(linhas[indice])
+            indice += 1
+        # Processa o parágrafo inteiro: negrito/itálico podem atravessar
+        # a quebra de linha ("**uma\nlinha**").
+        blocos.append(
+            "<p>" + _markdown_inline("\n".join(paragrafo)).replace("\n", "<br>") + "</p>"
+        )
+
+    html = "\n".join(blocos)
+    for numero, bloco in enumerate(blocos_codigo):
+        html = html.replace(f"\x00C{numero}\x00", bloco)
+    return Markup(html)
+
+
+def renderizar_com_rollback(texto: str) -> Markup:
+    """Renderiza Markdown; se algo falhar, devolve texto escapado com `<br>`.
+
+    Nunca lança exceção para a tela e nunca devolve tag viva.
+    """
+    try:
+        return renderizar_markdown(texto)
+    except Exception:  # pragma: no cover - defesa
+        return Markup(_escape_html(texto or "").replace("\n", "<br>\n"))
+
+
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+# Registrar filtros personalizados para os templates
+templates.env.filters["markdown"] = renderizar_markdown
+templates.env.filters["markdown_safe"] = renderizar_com_rollback
 
 # Banco efetivo da interface: fixado uma vez para que os subprocessos
 # `athenai ...` usem exatamente o mesmo arquivo que a interface lê.
@@ -55,11 +277,13 @@ def _comando_athenai() -> list[str]:
     return ["athenai"]
 
 
-def run_cli(args: list[str], timeout: int = 120) -> dict[str, Any]:
+def run_cli(args: list[str], timeout: int = 120, *, etapa: str | None = None) -> dict[str, Any]:
     """Executa o comando `athenai` e devolve exit_code/stdout/stderr.
 
     `timeout` sobe para importações com extração (PDF grande + LLM), onde
     120 s não bastam; o estado continua honesto: estourou = erro claro.
+    `etapa` nomeia a operação para a mensagem de tempo esgotado (o usuário
+    precisa saber o que parou e que repetir é seguro).
     """
     env = os.environ.copy()
     if _DB_PATH:
@@ -79,7 +303,18 @@ def run_cli(args: list[str], timeout: int = 120) -> dict[str, Any]:
             "success": result.returncode == 0,
         }
     except subprocess.TimeoutExpired:
-        return {"exit_code": -1, "stdout": "", "stderr": f"Timeout ({timeout}s)", "success": False}
+        rotulo = etapa or "operação"
+        return {
+            "exit_code": -1,
+            "stdout": "",
+            "timeout": True,
+            "stderr": (
+                f"Tempo esgotado na {rotulo}: não terminou em {timeout}s e foi "
+                "interrompida. Motivo nos logs do processo; tentar de novo é "
+                "seguro — nada é duplicado (idempotência por SHA-256)."
+            ),
+            "success": False,
+        }
     except FileNotFoundError:
         return {"exit_code": -1, "stdout": "", "stderr": "Comando 'athenai' não encontrado no PATH", "success": False}
     except Exception as exc:  # pragma: no cover - defesa
@@ -91,24 +326,113 @@ def _texto(result: dict[str, Any]) -> str:
     return result["stdout"].strip() or result["stderr"].strip() or "(sem saída)"
 
 
-def _escape_html(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+# Termos que denunciam saída técnica (SQL, traceback, jargão de instalação).
+# Nenhum deles é informação de uso para quem está aprendendo o app.
+_MARCADORES_TECNICOS = (
+    "traceback (most recent call last)",
+    "no such table",
+    "sqlalchemy",
+    "sqlite3",
+    "fts5",
+    "operationalerror",
+    "syntaxerror",
+    "module not found",
+    ".env",
+    "api_key",
+)
+
+
+def _mensagem_de_uso(texto: str, contexto: str) -> str:
+    """Mensagem que pode ir para a página/balão, em linguagem de uso (ADR-013 P0-2).
+
+    Páginas GET e o Professor mostram o que o CLI devolve — erro cru (SQL,
+    traceback, jargão de configuração) não é o que a pessoa precisa ler.
+    Se o texto parecer técnico, troca por uma frase de uso e manda o
+    original para o log do processo; texto já amigável passa intacto.
+    """
+    if any(marcador in texto.lower() for marcador in _MARCADORES_TECNICOS):
+        logger.error("Saída técnica do CLI em %s: %s", contexto, texto[:500])
+        return (
+            "Alguns dados não puderam ser lidos agora. O detalhe técnico "
+            "foi registrado no log do processo — tente novamente."
+        )
+    return texto
 
 
 def cmd_result(result: dict[str, Any]) -> HTMLResponse:
-    """Fragmento HTML (para o HTMX injetar no alvo)."""
+    """Fragmento HTML (para o HTMX injetar no alvo).
+
+    Em falha: a mensagem principal é amigável (linguagem de uso) e o
+    detalhe técnico (exit code + stderr completo, inclusive traceback)
+    vai para um `<details>` "ver detalhes" — acessível, mas fora do
+    caminho de leitura (R2 + ADR-013 P0-2, A3-CONHECIMENTO-02). Tudo é
+    registrado no log do processo; stderr cru nunca aparece na mensagem
+    principal.
+    """
     body = _escape_html(_texto(result))
     ok = result["success"]
+    detalhes = ""
+    if not ok:
+        stderr = (result.get("stderr") or "").strip()
+        logger.error(
+            "CLI falhou (exit=%s): %s",
+            result.get("exit_code"),
+            stderr or result.get("stdout") or "(sem saída)",
+        )
+        if "Traceback (most recent call last)" in stderr or any(
+            marcador in body.lower() for marcador in _MARCADORES_TECNICOS
+        ):
+            logger.error("Mensagem exibida continha saída técnica: %s", body[:300])
+            body = _escape_html(
+                "Ocorreu um erro inesperado ao executar a operação. "
+                "O detalhe técnico foi registrado no log do processo — "
+                "tente novamente."
+            )
+        # Detalhe técnico acessível: quem precisar abre; ninguém é
+        # obrigado a ler traceback para entender o que aconteceu.
+        tecnico = _escape_html(
+            f"exit={result.get('exit_code')}\n{stderr or '(sem detalhe)'}"
+        )
+        detalhes = (
+            '<details class="detalhes-tecnicos">'
+            '<summary>ver detalhes</summary>'
+            f'<pre class="saida">{tecnico}</pre>'
+            "</details>"
+        )
+    # Sem "(exit N)": código de saída é jargão de desenvolvedor, não informação
+    # de uso — o motivo em caso de falha está no corpo abaixo (validação 13/12).
     html = (
         f'<div class="saida-status {"ok" if ok else "erro"}">'
-        f'{"concluído" if ok else "falhou"} (exit {result["exit_code"]})</div>'
+        f'{"concluído" if ok else "falhou"}</div>'
         f'<pre class="saida">{body}</pre>'
+        f"{detalhes}"
     )
     return HTMLResponse(content=html)
+
+
+def _aviso_erro(mensagem: str) -> HTMLResponse:
+    """Aviso amigável no alvo do HTMX (mesmo visual dos resultados do CLI)."""
+    return HTMLResponse(
+        f'<div class="saida-status erro">{_escape_html(mensagem)}</div>'
+    )
+
+
+def _lista_cli(args: list[str]) -> tuple[list[dict[str, Any]], str | None]:
+    """Lista real via CLI (`--json`): a GUI nunca consulta o banco direto."""
+    result = run_cli(args)
+    saida = result["stdout"].strip()
+    if not saida:
+        # falha sem saída: stderr cru (traceback/SQL) nunca vira texto de tela
+        return [], None if result["success"] else _mensagem_de_uso(
+            _texto(result), " ".join(args[:3])
+        )
+    try:
+        dados = json.loads(saida)
+    except json.JSONDecodeError:
+        # pode ser mensagem de uso do CLI (ex.: validação) — mantém; saída
+        # técnica (traceback/SQL) é trocada por frase de uso + log
+        return [], _mensagem_de_uso(saida[:300], " ".join(args[:3]))
+    return (dados if isinstance(dados, list) else []), None
 
 
 def _resumo() -> dict[str, Any]:
@@ -116,20 +440,171 @@ def _resumo() -> dict[str, Any]:
     result = run_cli(["resumo"])
     if result["stdout"].strip():
         try:
-            return json.loads(result["stdout"])
+            payload = json.loads(result["stdout"])
+            if isinstance(payload, dict) and isinstance(payload.get("erros"), list):
+                payload["erros"] = [
+                    _mensagem_de_uso(str(e), "resumo") for e in payload["erros"]
+                ]
+            return payload
         except json.JSONDecodeError:
             pass
-    return {"erros": [_texto(result)]}
+    return {"erros": [_mensagem_de_uso(_texto(result), "resumo")]}
+
+
+def _proximo_passo(
+    resumo: dict[str, Any],
+    ciclo: dict[str, Any],
+    jornada_prioritaria: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Um único próximo passo de estudo, derivado só do que já existe.
+
+    Prioridade determinística: sessão em andamento do ciclo → revisões
+    vencidas → próximo bloco do ciclo → disciplina mais fraca. Sem base
+    em nenhuma fonte, devolve `None` (o dashboard declara a ausência —
+    lacuna D1 da validação de uso real 13/12/2026).
+    """
+    sessao = ciclo.get("sessao_em_andamento") if isinstance(ciclo, dict) else None
+    if sessao:
+        return {
+            "titulo": f"Continue a sessão: {sessao.get('rotulo') or 'bloco em andamento'}",
+            "detalhe": (
+                f"em andamento desde {sessao['inicio']} — é de lá que você continua."
+                if sessao.get("inicio")
+                else "é de lá que você continua."
+            ),
+            # prompt 02, lote 8: o destino de estudo é o /estudar
+            # (espaço único da sessão) — o /ciclo segue gestão da sequência
+            "href": "/estudar",
+            "acao": "Continuar estudando",
+        }
+    revisoes = resumo.get("revisoes") or {}
+    pendentes = revisoes.get("pendentes") or 0
+    if pendentes > 0:
+        detalhe = "Revisão espaçada vencida"
+        if revisoes.get("proxima"):
+            detalhe += f" · próxima em {revisoes['proxima']}"
+        detalhe += "."
+        return {
+            "titulo": f"Faça {pendentes} revisão(ões) vencida(s)",
+            "detalhe": detalhe,
+            "href": "/questoes",
+            "acao": "Revisar questões",
+        }
+    proximo = ciclo.get("proximo") if isinstance(ciclo, dict) else None
+    if proximo:
+        minutos = proximo.get("duracao_planejada_min")
+        detalhe = f"{minutos} min planejados." if minutos else "Bloco pendente na sequência do ciclo."
+        if proximo.get("motivo"):
+            detalhe = f"{proximo['motivo']} {detalhe}"
+        if jornada_prioritaria and jornada_prioritaria.get("nome"):
+            _motivos = jornada_prioritaria.get("motivos") or []
+            _porque = f" — {_motivos[0]}" if _motivos else ""
+            detalhe = (
+                f"Jornada prioritária: {jornada_prioritaria['nome']}{_porque}. "
+                + detalhe
+            )
+        return {
+            "titulo": f"Próximo bloco: {proximo.get('rotulo') or 'bloco do ciclo'}",
+            "detalhe": detalhe,
+            "href": "/estudar",
+            "acao": "Estudar agora",
+        }
+    disciplinas = (resumo.get("desempenho") or {}).get("por_disciplina") or []
+    com_taxa = [d for d in disciplinas if isinstance(d, dict) and d.get("taxa") is not None]
+    if com_taxa:
+        fraca = min(com_taxa, key=lambda d: d["taxa"])
+        return {
+            "titulo": f"Reforce {fraca.get('disciplina')}: {fraca.get('taxa')}% de acerto",
+            "detalhe": f"Menor taxa entre as disciplinas com tentativa · amostra {fraca.get('amostra')} questão(ões).",
+            "href": "/questoes",
+            "acao": "Resolver questões",
+        }
+    return None
 
 
 # ===== Dashboard =====
 
+
+def _tour_primeiro_acesso(resumo: dict[str, Any], ciclo: dict[str, Any]) -> dict | None:
+    """Tour "comece aqui" para quem abre a app pela primeira vez (ADR-013 P0-3).
+
+    Três passos com destino real e estado derivado só do que existe no
+    banco — nenhum dado inventado. Devolve ``None`` quando todos os
+    passos já foram cumpridos (o tour some sozinho; não repete para
+    usuário existente). O usuário também pode fechar pelo botão — o
+    app.js guarda a decisão em localStorage.
+    """
+    conc = resumo.get("concurso")
+    trilhas = (resumo.get("trilhas") or {}).get("total") or 0
+    plano = resumo.get("plano")
+    desempenho = resumo.get("desempenho") or {}
+    tentativas = desempenho.get("tentativas") or 0
+    docs = (resumo.get("conhecimento") or {}).get("documentos") or 0
+
+    sessao = ciclo.get("sessao_em_andamento") if isinstance(ciclo, dict) else None
+    proximo = ciclo.get("proximo") if isinstance(ciclo, dict) else None
+
+    passos = [
+        {
+            "id": "objetivo",
+            "titulo": "Diga seu objetivo",
+            "detalhe": (
+                "Importe o edital do concurso (ou crie uma trilha de estudo livre). "
+                "É daí que sai sua sequência de estudos."
+            ),
+            "href": "/editais",
+            "acao": "Importar edital",
+            "concluido": conc is not None or trilhas > 0,
+        },
+        {
+            "id": "materiais",
+            "titulo": "Leve seus materiais",
+            "detalhe": (
+                "PDFs de aula e de questões viram a base que o Professor cita "
+                "e as buscas usam. Sem material, o sistema organiza mas não ensina."
+            ),
+            "href": "/conhecimento",
+            "acao": "Adicionar materiais",
+            "concluido": docs > 0,
+        },
+        {
+            "id": "primeiro-bloco",
+            "titulo": "Comece o primeiro bloco",
+            "detalhe": (
+                "Com edital e material, o plano monta sua sequência. "
+                "Abra o ciclo e faça o primeiro bloco de verdade."
+            ),
+            "href": "/estudar" if (sessao or proximo) else "/plano",
+            "acao": "Estudar agora" if (sessao or proximo) else "Ver o plano",
+            "concluido": tentativas > 0,
+        },
+    ]
+
+    if all(p["concluido"] for p in passos):
+        return None
+    # Usuário existente não vê: quem já estudou de verdade (tem tentativa
+    # avaliada) não precisa mais do tour — as pendências dele são outras.
+    if tentativas > 0:
+        return None
+    return {"passos": passos, "concluidos": sum(1 for p in passos if p["concluido"])}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
+    resumo = _resumo()
+    ranking = _jornadas_ranking()
+    topo = ranking[0] if ranking else None
+    # Fase 5 (ADR-015 Etapa 3): o passo vem da jornada prioritária do
+    # ranking quando ela tem plano; sem ranking, vale o ciclo global.
+    ciclo = _ciclo_status(topo.get("journey_id") if topo and topo.get("plano_id") else None)
     return templates.TemplateResponse(
         request,
         "dashboard.html",
-        {"r": _resumo()},
+        {
+            "r": resumo,
+            "passo": _proximo_passo(resumo, ciclo, jornada_prioritaria=topo),
+            "tour": _tour_primeiro_acesso(resumo, ciclo),
+        },
     )
 
 
@@ -146,6 +621,8 @@ def _pagina_professor(
     r: dict[str, Any] | None = None,
     pergunta: str = "",
     disciplina: str = "",
+    assunto: str = "",
+    questao: str = "",
     edital: str = "",
 ) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -156,9 +633,71 @@ def _pagina_professor(
             "mensagens": mensagens,
             "pergunta": pergunta,
             "disciplina": disciplina,
+            "assunto": assunto,
+            "questao": questao,
             "edital": edital,
         },
     )
+
+
+def _questao_contexto_valida(bruto: object) -> str:
+    """ID de questão do contexto: só inteiro positivo vira contexto.
+
+    Qualquer outra coisa (texto, zero, negativo) é ignorada — o contexto
+    opcional nunca derruba a conversa nem vaza para o CLI como lixo.
+    """
+    try:
+        valor = int(str(bruto).strip())
+    except (TypeError, ValueError):
+        return ""
+    return str(valor) if valor > 0 else ""
+
+
+def _id_opcional(bruto: object) -> int | None:
+    """ID opcional de formulário (R3): vazio ou inválido vira `None`.
+
+    Aceita `""` vindo do HTMX — campo opcional nunca gera 422 silencioso.
+    """
+    if bruto is None:
+        return None
+    try:
+        valor = int(str(bruto).strip())
+    except (TypeError, ValueError):
+        return None
+    return valor if valor > 0 else None
+
+
+def _inteiro_valido(bruto: object, *, padrao: int, nome: str) -> tuple[int, str | None]:
+    """Inteiro de formulário com validação explícita (ADR-013 P0-2).
+
+    Devolve ``(valor, None)`` quando o campo está vazio (usa o padrão) ou
+    é um inteiro válido. Devolve ``(padrao, mensagem)`` quando o usuário
+    digitou algo impossível (não numérico ou ≤ 0) — a mensagem é para a
+    tela, em linguagem de uso, não jargão. Antes o valor inválido caía no
+    padrão silenciosamente e a busca devolvia "0 resultados" sem explicação
+    (A3-CONHECIMENTO-03).
+    """
+    bruto_str = "" if bruto is None else str(bruto).strip()
+    if not bruto_str:
+        return padrao, None
+    try:
+        valor = int(bruto_str)
+    except ValueError:
+        return padrao, (
+            f"{nome} precisa ser um número inteiro (você digitou "
+            f"“{bruto_str}”). Corrija o valor e tente de novo."
+        )
+    if valor < 1:
+        return padrao, (
+            f"{nome} precisa ser pelo menos 1 (você digitou {valor}). "
+            f"Corrija o valor e tente de novo."
+        )
+    if valor > 100:
+        return padrao, (
+            f"{nome} aceita no máximo 100 (você digitou {valor}). "
+            f"Corrija o valor e tente de novo."
+        )
+    return valor, None
 
 
 def _parse_historico(bruto: str) -> list[dict[str, str]]:
@@ -183,8 +722,22 @@ def _parse_historico(bruto: str) -> list[dict[str, str]]:
 
 
 @app.get("/professor", response_class=HTMLResponse)
-async def professor_page(request: Request):
-    return _pagina_professor(request, [])
+async def professor_page(
+    request: Request, disciplina: str = "", assunto: str = "", questao: str = ""
+):
+    """Conversa com contexto opcional (prompt 02, lote 4).
+
+    O /estudar chega aqui com ?disciplina/&assunto do bloco; ?questao=
+    liga a conversa a uma questão em resolução. O contexto é só
+    preenchimento dos campos — nada é enviado ao modelo na abertura.
+    """
+    return _pagina_professor(
+        request,
+        [],
+        disciplina=disciplina.strip()[:120],
+        assunto=assunto.strip()[:120],
+        questao=_questao_contexto_valida(questao),
+    )
 
 
 def _resolver_fontes_json(fontes_json: str) -> tuple[list[int] | None, str | None]:
@@ -372,6 +925,8 @@ async def professor_conversar(
     pergunta: str = Form(""),
     sugestao: str = Form(""),
     disciplina: str = Form(""),
+    assunto: str = Form(""),
+    questao: str = Form(""),
     edital: str = Form(""),
     historico: str = Form(""),
     fontes_json: str = Form(""),
@@ -380,6 +935,8 @@ async def professor_conversar(
     texto = (pergunta or "").strip() or (sugestao or "").strip()
     texto = texto[:_MAX_PERGUNTA]
     disciplina = (disciplina or "").strip()[:120]
+    assunto = (assunto or "").strip()[:120]
+    questao_ctx = _questao_contexto_valida(questao)
     edital = (edital or "").strip()[:80]
     historico_limpo = _parse_historico(historico)
 
@@ -399,8 +956,10 @@ async def professor_conversar(
         if match_nome:
             nome_prof = match_nome.group(1).strip()
             professor_id_ativo = None
-            # Buscar professor ativo por nome
-            result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
+            # Buscar professor ativo por nome (subprocesso em thread — R5)
+            result = await run_in_threadpool(
+                run_cli, ["conhecimento", "professor", "listar", "--json", "--so-ativos"]
+            )
             if result["success"] and result["stdout"].strip():
                 try:
                     professores = json.loads(result["stdout"])
@@ -420,8 +979,11 @@ async def professor_conversar(
                 )
 
     # Menção por id: valida existência e atividade antes de consultar
+    # (subprocesso em thread — R5, auditoria C1)
     if professor_id_ativo is not None and match is not None:
-        result_prof = run_cli(["conhecimento", "professor", "mostrar", str(professor_id_ativo), "--json"])
+        result_prof = await run_in_threadpool(
+            run_cli, ["conhecimento", "professor", "mostrar", str(professor_id_ativo), "--json"]
+        )
         prof_ok = False
         if result_prof["success"] and result_prof["stdout"].strip():
             try:
@@ -465,11 +1027,18 @@ async def professor_conversar(
             mensagens,
             pergunta="",
             disciplina=disciplina,
+            assunto=assunto,
+            questao=questao_ctx,
             edital=edital,
         )
 
     # Resolver fontes_json para document_ids
-    document_ids, erro_fontes = _resolver_fontes_json(fontes_json)
+    # Resolução de fontes e chamada ao LLM rodam em thread (R5, auditoria C1):
+    # sem isso a rota síncrona congelava o event loop e o servidor inteiro
+    # respondia só depois da resposta do modelo.
+    document_ids, erro_fontes = await run_in_threadpool(
+        _resolver_fontes_json, fontes_json
+    )
     if erro_fontes:
         dados = {
             "pergunta": texto,
@@ -498,6 +1067,8 @@ async def professor_conversar(
             mensagens,
             pergunta="",
             disciplina=disciplina,
+            assunto=assunto,
+            questao=questao_ctx,
             edital=edital,
         )
 
@@ -506,7 +1077,11 @@ async def professor_conversar(
     if document_ids is not None and len(document_ids) == 0:
         dados = {
             "pergunta": texto,
-            "resposta": "Sem trechos na seleção: as fontes mencionadas não possuem documentos indexados.",
+            "resposta": (
+                "Sem trechos na seleção: as fontes mencionadas não possuem "
+                "documentos indexados. Confira os IDs das fontes ou remova "
+                "a seleção para buscar no acervo do professor ativo."
+            ),
             "status": "sem_documentos",
             "fontes": [],
             "consultou_documentos": False,
@@ -531,12 +1106,18 @@ async def professor_conversar(
             mensagens,
             pergunta="",
             disciplina=disciplina,
+            assunto=assunto,
+            questao=questao_ctx,
             edital=edital,
         )
 
     args = ["professor", "conversar", texto, "--json"]
     if disciplina:
         args += ["--disciplina", disciplina]
+    if assunto:
+        args += ["--assunto", assunto]
+    if questao_ctx:
+        args += ["--questao", questao_ctx]
     if edital:
         args += ["--edital", edital]
     if historico_limpo:
@@ -547,7 +1128,9 @@ async def professor_conversar(
     if professor_id_ativo is not None:
         args += ["--professor", str(professor_id_ativo)]
 
-    result = run_cli(args)
+    # LLM em thread: a GUI continua servindo outras abas/páginas durante a
+    # espera (R5, auditoria C1 — padrão já usado em /estudar e /ciclo).
+    result = await run_in_threadpool(run_cli, args)
 
     dados: dict[str, Any] | None = None
     if result["stdout"].strip():
@@ -561,7 +1144,7 @@ async def professor_conversar(
         # O CLI avisa falha por exit != 0; sem JSON utilizável mostramos o motivo.
         dados = {
             "pergunta": texto,
-            "resposta": _texto(result),
+            "resposta": _mensagem_de_uso(_texto(result), "professor conversar"),
             "status": "erro" if not result["success"] else "sem_documentos",
             "fontes": [],
             "consultou_documentos": False,
@@ -571,6 +1154,14 @@ async def professor_conversar(
             "latencia_ms": 0,
             "detalhe": None,
         }
+
+    if dados.get("status") == "erro":
+        # Resposta de erro do CLI: se vier técnica (SQL, jargão de
+        # configuração), o balão mostra frase de uso e o original vai ao log
+        # (ADR-013 P0-2 — o Professor fala com quem está aprendendo).
+        dados["resposta"] = _mensagem_de_uso(
+            str(dados.get("resposta") or ""), "professor conversar"
+        )
 
     mensagens = historico_limpo + [
         {"papel": "aluno", "texto": texto},
@@ -591,6 +1182,8 @@ async def professor_conversar(
         mensagens,
         pergunta="",
         disciplina=disciplina,
+        assunto=assunto,
+        questao=questao_ctx,
         edital=edital,
     )
 
@@ -599,12 +1192,16 @@ async def professor_conversar(
 
 @app.get("/simulado", response_class=HTMLResponse)
 async def simulado_page(request: Request):
+    # Texto para leitura (lista atual) + estrutura para os seletor sem ID digitado
     lista = run_cli(["simulado", "listar"])
-    return templates.TemplateResponse(
-        request,
-        "simulado.html",
-        {"simulados": {"raw": _texto(lista) if lista["success"] else ""}},
-    )
+    estruturada, aviso_json = _lista_cli(["simulado", "listar", "--json"])
+    contexto: dict[str, Any] = {
+        "simulados": {"raw": _texto(lista) if lista["success"] else ""},
+        "simulados_lista": estruturada,
+    }
+    if aviso_json:
+        contexto["aviso"] = aviso_json
+    return templates.TemplateResponse(request, "simulado.html", contexto)
 
 
 @app.post("/simulado/gerar")
@@ -631,18 +1228,38 @@ async def simulado_iniciar(simulado_id: int = Form(...)):
 
 @app.post("/simulado/responder")
 async def simulado_responder(
+    request: Request,
     simulado_id: int = Form(...),
     ordem: int = Form(...),
     resposta: str = Form(...),
     tempo_segundos: int | None = Form(None),
-    confianca: int | None = Form(None),
+    confianca: str | int | None = Form(None),
 ):
     args = ["simulado", "responder", str(simulado_id), str(ordem), resposta]
     if tempo_segundos is not None:
         args += ["--tempo", str(tempo_segundos)]
     if confianca is not None:
-        args += ["--confianca", str(confianca)]
-    return cmd_result(run_cli(args))
+        mapa = {"chutei": 25, "acho": 60, "certeza": 100}
+        confianca_efetiva = mapa.get(str(confianca), confianca)
+        args += ["--confianca", str(confianca_efetiva)]
+    resultado = run_cli(args)
+    if not resultado["success"]:
+        return cmd_result(resultado)
+
+    # Re-ler o item atualizado para manter o container vivo (navegação anterior/próxima)
+    item_result = run_cli(["simulado", "item", str(simulado_id), str(ordem), "--json"])
+    import json
+    item = json.loads(_texto(item_result))
+    return templates.TemplateResponse(
+        request,
+        "_questao_tela.html",
+        {
+            "item": item,
+            "modo": "simulado",
+            "simulado_id": simulado_id,
+            "ordem": ordem,
+        },
+    )
 
 
 @app.post("/simulado/concluir")
@@ -655,15 +1272,331 @@ async def simulado_relatorio(simulado_id: int = Form(...)):
     return cmd_result(run_cli(["simulado", "relatorio", str(simulado_id)]))
 
 
+@app.get("/simulado/{simulado_id}/item/{ordem}", response_class=HTMLResponse)
+async def simulado_item(request: Request, simulado_id: int, ordem: int):
+    """Obtém questão específica do simulado para navegação questão-a-questão."""
+    resultado = run_cli(["simulado", "item", str(simulado_id), str(ordem), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_simulado_item.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    item = json.loads(_texto(resultado))
+    return templates.TemplateResponse(
+        request,
+        "_questao_tela.html",
+        {
+            "item": item,
+            "modo": "simulado",
+            "simulado_id": simulado_id,
+            "ordem": ordem,
+        },
+    )
+
+
+# ===== Diagnóstico =====
+
+@app.get("/diagnostico", response_class=HTMLResponse)
+async def diagnostico_page(request: Request):
+    lista = run_cli(["diagnostico", "--listar"])
+    texto_lista = _texto(lista) if lista["success"] else ""
+    return templates.TemplateResponse(
+        request,
+        "diagnostico.html",
+        {
+            "sessoes": {"raw": texto_lista},
+            "sessao_em_andamento": "⏳" in texto_lista,
+        },
+    )
+
+
+@app.post("/diagnostico/comecar", response_class=HTMLResponse)
+async def diagnostico_comecar(request: Request):
+    """Começa ou continua o diagnóstico sem exigir IDs ou campos técnicos.
+
+    - Se existe sessão em andamento, continua a próxima questão não respondida.
+    - Se não existe, cria sessão nova com o edital conferido mais recente e
+      suas disciplinas, 5 questões por disciplina.
+    """
+    import json
+
+    from sqlalchemy import select
+
+    from athenai.core.database import make_engine, make_session_factory
+    from athenai.questions.models import DiagnosticSession, DiagnosticItem
+
+    engine = make_engine(_DB_PATH)
+    Sessao = make_session_factory(engine)
+    with Sessao() as db:
+        sessoes = list(db.execute(
+            select(DiagnosticSession)
+            .where(DiagnosticSession.estado == "em_andamento")
+            .order_by(DiagnosticSession.criado_em.asc(), DiagnosticSession.id.asc())
+        ).scalars())
+
+        for sessao in sessoes:
+            itens = list(db.execute(
+                select(DiagnosticItem)
+                .where(DiagnosticItem.sessao_id == sessao.id)
+                .order_by(DiagnosticItem.id)
+            ).scalars())
+
+            for idx, item in enumerate(itens, start=1):
+                if not item.resposta:
+                    return RedirectResponse(
+                        url=f"/diagnostico/{sessao.id}/item/{idx}",
+                        status_code=303,
+                    )
+
+    resultado = run_cli([
+        "diagnostico",
+        "--iniciar",
+        "--qtd",
+        "5",
+        "--criar-itens",
+        "--json",
+    ])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "diagnostico.html",
+            {"sessoes": {"raw": ""}, "erro": _texto(resultado), "sessao_em_andamento": False},
+            status_code=400,
+        )
+
+    dados = json.loads(_texto(resultado))
+    sessao_id = int(dados["sessao_id"])
+    return RedirectResponse(
+        url=f"/diagnostico/{sessao_id}/item/1",
+        status_code=303,
+    )
+
+
+@app.post("/diagnostico/iniciar")
+async def diagnostico_iniciar(
+    edital_chave: str = Form(...),
+    disciplinas: list[str] = Form(default=[]),
+    qtd: int = Form(5),
+):
+    import json
+    disc_list: list[str] = []
+    for valor in disciplinas:
+        texto = (valor or "").strip()
+        if not texto:
+            continue
+        if texto.startswith("["):
+            try:
+                parsed = json.loads(texto)
+                if isinstance(parsed, list):
+                    disc_list.extend(str(item).strip() for item in parsed if str(item).strip())
+                    continue
+            except json.JSONDecodeError:
+                pass
+        disc_list.append(texto)
+    args = ["diagnostico", edital_chave, "--iniciar", "--qtd", str(qtd), "--criar-itens", "--json"]
+    if disc_list:
+        args += ["--disciplinas"] + disc_list
+    return cmd_result(run_cli(args))
+
+
+@app.get("/diagnostico/{sessao_id}/item/{ordem}", response_class=HTMLResponse)
+async def diagnostico_item(request: Request, sessao_id: int, ordem: int):
+    """Obtém uma questão pela posição 1-based da sessão."""
+    resultado = run_cli(["diagnostico", "--sessao", str(sessao_id), "--item", str(ordem), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "diagnostico_qconcursos.html",
+            {"erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    import json
+    item = json.loads(_texto(resultado))
+    return templates.TemplateResponse(
+        request,
+        "diagnostico_qconcursos.html",
+        {
+            "item": item,
+            "sessao_id": sessao_id,
+            "questao_atual": item.get("ordem", ordem),
+            "total_questoes": item.get("total_questoes", 5),
+        },
+    )
+
+
+@app.post("/diagnostico/responder")
+async def diagnostico_responder(
+    sessao_id: int = Form(...),
+    item_id: int = Form(...),
+    resposta: str = Form(...),
+    tempo_segundos: int = Form(None),
+    confianca: str | None = Form(None),
+):
+    """Registra resposta de um item do diagnóstico."""
+    args = [
+        "diagnostico",
+        "--responder",
+        str(item_id),
+        "--sessao",
+        str(sessao_id),
+        "--resposta",
+        resposta,
+    ]
+    if tempo_segundos is not None:
+        args += ["--tempo", str(tempo_segundos)]
+    if confianca:
+        args += ["--confianca", confianca]
+    args += ["--json"]
+
+    resultado = run_cli(args)
+    if not resultado["success"]:
+        return JSONResponse(status_code=400, content={"erro": _texto(resultado)})
+
+    import json
+    dados = json.loads(_texto(resultado))
+    return JSONResponse(content=dados)
+
+
+@app.post("/diagnostico/concluir", response_class=JSONResponse)
+async def diagnostico_concluir(sessao_id: int = Form(...)):
+    from sqlalchemy import select
+
+    from athenai.core.database import make_engine, make_session_factory
+    from athenai.questions.models import DiagnosticItem
+
+    engine = make_engine(_DB_PATH)
+    Sessao = make_session_factory(engine)
+    with Sessao() as db:
+        pendentes = list(db.execute(
+            select(DiagnosticItem)
+            .where(
+                DiagnosticItem.sessao_id == sessao_id,
+                DiagnosticItem.resposta.is_(None),
+            )
+        ).scalars())
+
+    if pendentes:
+        return JSONResponse(status_code=409, content={
+            "erro": f"Ainda há {len(pendentes)} questão(ões) pendente(s). Responda ou pule todas antes de concluir.",
+            "pendentes": len(pendentes),
+        })
+
+    resultado = run_cli(["diagnostico", "--concluir", str(sessao_id), "--json"])
+    if not resultado["success"]:
+        return JSONResponse(status_code=400, content={"erro": _texto(resultado)})
+
+    import json
+    return JSONResponse(content=json.loads(_texto(resultado)))
+
+
+@app.get("/diagnostico/{sessao_id}/resultado", response_class=HTMLResponse)
+async def diagnostico_resultado(request: Request, sessao_id: int):
+    resultado = run_cli(["diagnostico", "--relatorio", str(sessao_id)])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "diagnostico.html",
+            {"sessoes": {"raw": ""}, "erro": _texto(resultado)},
+            status_code=404,
+        )
+
+    return templates.TemplateResponse(
+        request,
+        "diagnostico_resultado.html",
+        {
+            "sessao_id": sessao_id,
+            "relatorio_texto": _texto(resultado),
+        },
+    )
+
+
 # ===== Questões =====
 
 @app.get("/questoes", response_class=HTMLResponse)
-async def questoes_page(request: Request):
+async def questoes_page(request: Request, disciplina: str = "", assunto: str = ""):
+    """Lista de questões — com filtro opcional de disciplina/assunto.
+
+    O filtro chega por query string (ex.: link do /estudar apontando para
+    o assunto do bloco em execução) e é repassado ao CLI — a página não
+    filtra por conta própria. Sem filtro, comportamento anterior.
+    """
+    args_listar = ["questoes", "listar", "--json", "--limite", "200"]
+    disciplina = disciplina.strip()
+    assunto = assunto.strip()
+    if disciplina:
+        args_listar += ["--disciplina", disciplina]
+    if assunto:
+        args_listar += ["--assunto", assunto]
+
+    # Leitura: questões sem gabarito (importadas de PDF) — apenas para
+    # consulta, não aparecem em "Responder Questão" nem em métricas.
+    args_leitura = ["questoes", "listar", "--json", "--todas", "--limite", "200"]
+    if disciplina:
+        args_leitura += ["--disciplina", disciplina]
+    if assunto:
+        args_leitura += ["--assunto", assunto]
+
     desempenho = run_cli(["questoes", "desempenho"])
+    questoes, erro_q = _lista_cli(args_listar)
+    leitura, erro_l = _lista_cli(args_leitura)
+    tentativas, erro_t = _lista_cli(
+        ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"]
+    )
+    # Filtrar apenas questões importadas de PDF (sem gabarito, com fonte_arquivo)
+    # para a seção "leitura" — não inclui questões JSON sem gabarito.
+    leitura_sem_gabarito = [
+        q for q in leitura
+        if q.get("gabarito") is None and q.get("fonte_arquivo")
+    ] if leitura else []
+    contexto: dict[str, Any] = {
+        "desempenho": {"raw": _texto(desempenho) if desempenho["success"] else ""},
+        "questoes": questoes,
+        "leitura": leitura_sem_gabarito,
+        "tentativas": tentativas,
+    }
+    if disciplina or assunto:
+        contexto["filtro"] = {"disciplina": disciplina, "assunto": assunto}
+    aviso = erro_q or erro_t or erro_l
+    if aviso:
+        contexto["aviso"] = aviso
+    return templates.TemplateResponse(request, "questoes.html", contexto)
+
+
+@app.get("/questoes/{questao_id}/alternativas", response_class=HTMLResponse)
+async def questoes_alternativas(request: Request, questao_id: int):
+    """Partial HTMX: radio buttons com o texto real das alternativas da questão.
+
+    A identificação é pelo rótulo legível; o ID só existe no value enviado.
+    O JSON do CLI não traz gabarito — o usuário escolhe antes de ver a resposta.
+    """
+    resultado = run_cli(["questoes", "mostrar", str(questao_id), "--json"])
+    if not resultado["success"]:
+        return templates.TemplateResponse(
+            request,
+            "_questao_alternativas.html",
+            {"erro": _mensagem_de_uso(_texto(resultado), "questoes mostrar")},
+            status_code=404,
+        )
+
+    import json
+    dados = json.loads(_texto(resultado))
+    dados_tela = {
+        "enunciado": dados.get("enunciado", ""),
+        "alternativas": dados.get("alternativas"),
+        "texto_apoio": dados.get("texto_apoio"),
+        "anulada": bool(dados.get("anulada", False)),
+        "resposta_usuario": None,
+        "acerto": None,
+    }
     return templates.TemplateResponse(
         request,
-        "questoes.html",
-        {"desempenho": {"raw": _texto(desempenho) if desempenho["success"] else ""}},
+        "_questao_tela.html",
+        {"item": dados_tela, "modo": "questoes", "questao_id": questao_id},
     )
 
 
@@ -672,55 +1605,177 @@ async def questoes_desempenho():
     return cmd_result(run_cli(["questoes", "desempenho"]))
 
 
+@app.get("/questoes/template")
+def questoes_template():
+    """Download do JSON de exemplo (ADR-013, P0-1)."""
+    from fastapi.responses import Response
+
+    from athenai.questions.importador import obter_template_questoes
+
+    conteudo = obter_template_questoes()
+    return Response(
+        content=conteudo,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="questoes_exemplo.json"'
+        },
+    )
+
+
 @app.post("/questoes/importar")
 async def questoes_importar(
-    arquivo: str = Form(...),
+    arquivo: UploadFile = File(...),
     banca: str | None = Form(None),
     ano: int | None = Form(None),
     orgao: str | None = Form(None),
     cargo: str | None = Form(None),
+    disciplina: str = Form("Não especificada"),
+    assunto: str = Form("Não especificada"),
+    academica: bool | None = Form(None),
 ):
-    args = ["questoes", "importar", arquivo]
-    if banca:
-        args += ["--banca-default", banca]
-    if ano is not None:
-        args += ["--ano-default", str(ano)]
-    if orgao:
-        args += ["--orgao-default", orgao]
-    if cargo:
-        args += ["--cargo-default", cargo]
-    return cmd_result(run_cli(args))
+    """Importa questões de JSON ou PDF (upload de arquivo, ADR-013 P0-1).
+
+    Detecta o tipo pelo nome do arquivo: .pdf → extração de PDF;
+    .json → importação JSON. Salva em temporário e despacha para o CLI.
+    """
+    from pathlib import Path as _Path
+    import tempfile
+
+    nome = (arquivo.filename or "").lower()
+    if not nome.endswith((".json", ".pdf")):
+        return cmd_result(
+            {
+                "exit_code": 1,
+                "stdout": "",
+                "stderr": "Formato não suportado. Envie um arquivo .json ou .pdf.",
+                "success": False,
+            }
+        )
+
+    # Salva upload em arquivo temporário
+    conteudo = await arquivo.read()
+    suffix = ".pdf" if nome.endswith(".pdf") else ".json"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(conteudo)
+        caminho_tmp = tmp.name
+
+    try:
+        if suffix == ".pdf":
+            args = [
+                "questoes", "importar-pdf", caminho_tmp,
+                "--disciplina", disciplina,
+                "--assunto", assunto,
+            ]
+        else:
+            args = ["questoes", "importar", caminho_tmp]
+            if academica:
+                args.append("--academica")
+
+        if banca:
+            args += ["--banca-default", banca]
+        if ano is not None:
+            args += ["--ano-default", str(ano)]
+        if orgao:
+            args += ["--orgao-default", orgao]
+        if cargo:
+            args += ["--cargo-default", cargo]
+
+        return cmd_result(run_cli(args))
+    finally:
+        # Limpa temporário
+        try:
+            _Path(caminho_tmp).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _opcoes_tentativas_erro_oob() -> str:
+    """<select> de erros atualizado para swap OOB após responder (saneamento).
+
+    Sem isto, o dropdown "Registrar Erro" só refrescava no reload da página
+    — a tentativa recém-registrada não aparecia (lacuna registrada na
+    validação de uso real 13/12/2026). Mesma fonte da página (`_lista_cli`
+    tentativas apenas-erros), só remontada e marcada para troca fora do
+    alvo principal do HTMX.
+    """
+    tentativas, _erro = _lista_cli(
+        ["questoes", "tentativas", "--json", "--apenas-erros", "--limite", "20"]
+    )
+    if tentativas:
+        opcoes = '<option value="" selected>Selecione a tentativa…</option>' + "".join(
+            '<option value="{}">{}</option>'.format(
+                _escape_html(str(t.get("id", ""))),
+                _escape_html(str(t.get("label", ""))),
+            )
+            for t in tentativas
+        )
+    else:
+        opcoes = '<option value="" selected>Nenhuma resposta errada registrada</option>'
+    return (
+        '<select class="form-select" name="attempt_id" id="erro-aid" '
+        f'hx-swap-oob="true">{opcoes}</select>'
+    )
 
 
 @app.post("/questoes/responder")
 async def questoes_responder(
-    questao_id: int = Form(...),
-    resposta: str = Form(...),
+    questao_id: str = Form(""),
+    resposta: str = Form(""),
     assistencia: str = Form("independente"),
     tempo: int | None = Form(None),
-    confianca: int | None = Form(None),
+    tempo_segundos: int | None = Form(None),
+    confianca: str | int | None = Form(None),
 ):
-    args = ["questoes", "responder", str(questao_id), resposta, "--assistencia", assistencia]
-    if tempo is not None:
-        args += ["--tempo", str(tempo)]
+    # Aceita string para devolver aviso amigável (em vez de 422) quando a
+    # pessoa ainda não escolheu a questão (ou a alternativa) no formulário.
+    try:
+        qid = int(questao_id.strip())
+    except ValueError:
+        return _aviso_erro("Selecione uma questão antes de enviar a resposta.")
+    if not resposta.strip():
+        return _aviso_erro("Marque uma alternativa antes de enviar a resposta.")
+    args = ["questoes", "responder", str(qid), resposta.strip(), "--assistencia", assistencia]
+    tempo_efetivo = tempo if tempo is not None else tempo_segundos
+    if tempo_efetivo is not None:
+        args += ["--tempo", str(tempo_efetivo)]
     if confianca is not None:
-        args += ["--confianca", str(confianca)]
-    return cmd_result(run_cli(args))
+        mapa = {"chutei": 25, "acho": 60, "certeza": 100}
+        confianca_efetiva = mapa.get(str(confianca), confianca)
+        args += ["--confianca", str(confianca_efetiva)]
+    resultado = run_cli(args)
+    resposta_http = cmd_result(resultado)
+    if resultado["success"]:
+        corpo = resposta_http.body
+        if isinstance(corpo, bytes):
+            corpo = corpo.decode()
+        return HTMLResponse(content=corpo + _opcoes_tentativas_erro_oob())
+    return resposta_http
 
 
 @app.post("/questoes/erro")
 async def questoes_erro(
-    attempt_id: int = Form(...),
+    attempt_id: str = Form(""),
     causa: str = Form(...),
     origem: str = Form("inferida"),
 ):
-    return cmd_result(run_cli(["questoes", "erro", str(attempt_id), causa, "--origem", origem]))
+    try:
+        aid = int(attempt_id.strip())
+    except ValueError:
+        return _aviso_erro("Selecione uma tentativa antes de registrar a causa.")
+    return cmd_result(run_cli(["questoes", "erro", str(aid), causa, "--origem", origem]))
 
 
 @app.post("/questoes/revisao")
-async def questoes_revisao(listar: bool = Form(True)):
-    # O CLI usa --listar para listar pendentes.
-    return cmd_result(run_cli(["questoes", "revisao", "--listar"]))
+async def questoes_revisao(listar: bool = Form(True), registrar: int | None = Form(None), qualidade: int | None = Form(None)):
+    """Lista revisões pendentes (--listar) ou registra revisão (--registrar ID --qualidade 0-5)."""
+    args = ["questoes", "revisao"]
+    if listar:
+        args.append("--listar")
+    if registrar is not None:
+        args.extend(["--registrar", str(registrar)])
+        if qualidade is not None:
+            args.extend(["--qualidade", str(qualidade)])
+    return cmd_result(run_cli(args))
 
 
 @app.post("/questoes/grafo")
@@ -748,6 +1803,17 @@ async def questoes_professor(
         args += ["--questao", str(questao)]
     if tipo_desafio:
         args += ["--tipo-desafio", tipo_desafio]
+    # Geração pelo LLM em thread — não congela o servidor (R5, C1).
+    return cmd_result(await run_in_threadpool(run_cli, args))
+
+
+@app.post("/questoes/deletar")
+async def questoes_deletar(questao_id: int = Form(...)):
+    # A confirmação real acontece no navegador (hx-confirm nomeando a questão,
+    # ADR-013 P0-2); `--forcar` apenas informa ao CLI que a pergunta foi
+    # respondida — ele AINDA recusa questões com tentativas, para não apagar
+    # histórico de aprendizagem, e a GUI mostra essa recusa ao usuário.
+    args = ["questoes", "deletar", str(questao_id), "--forcar"]
     return cmd_result(run_cli(args))
 
 
@@ -760,14 +1826,30 @@ async def plano_page(request: Request):
 
 @app.post("/plano/gerar")
 async def plano_gerar(
-    edital_chave: str = Form(...),
-    versao: int | None = Form(None),
+    edital_chave: str = Form(""),
+    versao: str | None = Form(None),
     com_conhecimento: bool = Form(False),
 ):
+    # edital_chave vazio → 422 no formato FastAPI; o app.js (mensagemDeFalha)
+    # extrai o nome do campo, marca o input com aria-invalid e foca.
+    if not edital_chave or not edital_chave.strip():
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {
+                        "type": "value_error",
+                        "loc": ["body", "edital_chave"],
+                        "msg": "selecione ou digite a chave do edital.",
+                    }
+                ]
+            },
+        )
     # `plano` não tem --horas no CLI; horas vêm do perfil/entrevista.
-    args = ["plano", edital_chave]
-    if versao is not None:
-        args += ["--versao", str(versao)]
+    # Versão vazia = deixar o resolvedor escolher a melhor utilizável.
+    args = ["plano", edital_chave.strip()]
+    if versao and versao.strip():
+        args += ["--versao", versao.strip()]
     if com_conhecimento:
         args.append("--com-conhecimento")
     return cmd_result(run_cli(args))
@@ -775,9 +1857,26 @@ async def plano_gerar(
 
 # ===== Ciclo de estudos (ADR-010) =====
 
-def _ciclo_status() -> dict[str, Any]:
+def _jornadas_ranking() -> list[dict[str, Any]]:
+    """Ranking de atenção entre jornadas via CLI (`jornadas listar --json`)."""
+    result = run_cli(["jornadas", "listar", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            dados = json.loads(saida)
+            if isinstance(dados, dict) and isinstance(dados.get("jornadas"), list):
+                return dados["jornadas"]
+        except json.JSONDecodeError:
+            pass
+    return []
+
+
+def _ciclo_status(journey_id: int | None = None) -> dict[str, Any]:
     """Estado do ciclo via `athenai ciclo status --json` (fonte única: o CLI)."""
-    result = run_cli(["ciclo", "status", "--json"])
+    args = ["ciclo", "status", "--json"]
+    if journey_id is not None:
+        args += ["--journey-id", str(journey_id)]
+    result = run_cli(args)
     if result["stdout"].strip():
         try:
             dados = json.loads(result["stdout"])
@@ -806,18 +1905,29 @@ def _painel_ciclo(request: Request, *, mensagem: str | None = None,
     )
 
 
-def _acao_ciclo(request: Request, args: list[str]) -> HTMLResponse:
+async def _acao_ciclo(request: Request, args: list[str]) -> HTMLResponse:
     """Executa uma ação do ciclo e devolve o painel atualizado.
 
     O CLI devolve JSON com a mensagem da ação; quando recusa (exit 2) o
     motivo vem como texto simples e vira alerta de erro — nada é engolido.
+
+    Assíncrono com CLI em thread (`run_in_threadpool`): o caminho
+    `bloco-encerrar` despacha a remoção do foco, que pode pedir senha
+    (sudo/pkexec) e levar minutos — rodar isso síncrono congelava a GUI
+    inteira (validação de uso real 13/12/2026: GET / não respondia durante
+    o POST do "Concluir bloco").
     """
-    result = run_cli([*args, "--json"])
+    result = await run_in_threadpool(run_cli, [*args, "--json"])
     stdout = result["stdout"].strip()
     if result["success"] and stdout:
         try:
             dados = json.loads(stdout)
-            return _painel_ciclo(request, mensagem=dados.get("mensagem"))
+            return _painel_ciclo(
+                request,
+                mensagem=dados.get("mensagem"),
+                # aviso honesto da ação (Etapa 1 da ADR-015) em chip de alerta
+                erro=dados.get("aviso"),
+            )
         except json.JSONDecodeError:
             pass
     return _painel_ciclo(request, erro=_texto(result))
@@ -838,12 +1948,12 @@ async def ciclo_iniciar(
     args = ["ciclo", "iniciar", edital_chave, "--duracao", str(duracao)]
     if cargo.strip():
         args += ["--cargo", cargo.strip()]
-    return _acao_ciclo(request, args)
+    return await _acao_ciclo(request, args)
 
 
 @app.post("/ciclo/bloco/iniciar")
 async def ciclo_bloco_iniciar(request: Request):
-    return _acao_ciclo(request, ["ciclo", "bloco-iniciar"])
+    return await _acao_ciclo(request, ["ciclo", "bloco-iniciar"])
 
 
 @app.post("/ciclo/bloco/encerrar")
@@ -852,7 +1962,7 @@ async def ciclo_bloco_encerrar(request: Request, resultado: str = Form(...),
     args = ["ciclo", "bloco-encerrar", "--resultado", resultado]
     if motivo.strip():
         args += ["--motivo", motivo.strip()]
-    return _acao_ciclo(request, args)
+    return await _acao_ciclo(request, args)
 
 
 @app.post("/ciclo/bloco/adiar")
@@ -860,77 +1970,461 @@ async def ciclo_bloco_adiar(request: Request, motivo: str = Form("")):
     args = ["ciclo", "bloco-adiar"]
     if motivo.strip():
         args += ["--motivo", motivo.strip()]
-    return _acao_ciclo(request, args)
+    return await _acao_ciclo(request, args)
 
 
 @app.post("/ciclo/bloco/pular")
 async def ciclo_bloco_pular(request: Request, motivo: str = Form("")):
-    return _acao_ciclo(request, ["ciclo", "bloco-pular", "--motivo", motivo.strip()])
+    return await _acao_ciclo(request, ["ciclo", "bloco-pular", "--motivo", motivo.strip()])
 
 
 @app.post("/ciclo/concluir")
 async def ciclo_concluir(request: Request):
-    return _acao_ciclo(request, ["ciclo", "concluir"])
+    return await _acao_ciclo(request, ["ciclo", "concluir"])
+
+
+def _args_dificuldade(
+    motivo: str, disciplina: str = "", topico: str = ""
+) -> list[str]:
+    args = ["ciclo", "dificuldade", "--motivo", motivo.strip()]
+    if disciplina.strip():
+        args += ["--disciplina", disciplina.strip()]
+    if topico.strip():
+        args += ["--topico", topico.strip()]
+    return args
+
+
+@app.post("/ciclo/dificuldade")
+async def ciclo_dificuldade(
+    request: Request,
+    motivo: str = Form(...),
+    disciplina: str = Form(""),
+    topico: str = Form(""),
+):
+    """Registra dificuldade na sessão aberta (Etapa 2, cenário 7)."""
+    return await _acao_ciclo(
+        request, _args_dificuldade(motivo, disciplina, topico)
+    )
+
+
+@app.post("/ciclo/revisoes")
+async def ciclo_revisoes(request: Request):
+    """Inclui revisões SM-2 vencidas no ciclo (Etapa 2, cenário 9)."""
+    return await _acao_ciclo(request, ["ciclo", "revisoes"])
+
+
+# ===== Estudar agora — espaço único da sessão (prompt 02, lote 1) =====
+
+def _ctx_estudar(mensagem: str | None = None, erro: str | None = None,
+                 resumo_sessao: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Contexto do /estudar: estado do ciclo + erros recentes do assunto.
+
+    O status do ciclo vem PRIMEIRO (ordem importa para o contrato dos
+    testes e para ler o contexto já atualizado pós-ação); só então os
+    erros recentes do assunto do bloco são buscados via CLI — a GUI
+    nunca lê o banco direto. Sem contexto (Situação B/erro), nenhuma
+    busca extra é feita.
+    """
+    ciclo = _ciclo_status()
+    erros_recentes: list[dict[str, Any]] = []
+    if ciclo.get("ciclo"):
+        contexto = ciclo.get("sessao_em_andamento") or ciclo.get("proximo")
+        if contexto and contexto.get("disciplina"):
+            args_erros = [
+                "questoes", "tentativas", "--json", "--apenas-erros",
+                "--limite", "5", "--disciplina", contexto["disciplina"],
+            ]
+            if contexto.get("topico"):
+                args_erros += ["--assunto", contexto["topico"]]
+            erros_recentes, _ = _lista_cli(args_erros)
+    return {
+        "ciclo": ciclo,
+        "mensagem": mensagem,
+        "erro": erro,
+        "erros_recentes": erros_recentes,
+        # resumo da sessão recém-encerrada (lote 7): só existe na
+        # resposta imediata do encerrar; abertura normal vem None
+        "resumo_sessao": resumo_sessao,
+    }
+
+
+def _pagina_estudar(
+    request: Request, *, mensagem: str | None = None, erro: str | None = None
+) -> HTMLResponse:
+    """Página completa `/estudar` (Situações A/B/C do ADR-010).
+
+    Cabeçalho só com rótulos legíveis (disciplina — tópico, horário):
+    IDs técnicos (block_id, session_id) ficam no JSON do CLI, nunca no
+    HTML. Sem item novo no menu — a página é alcançável pelo card do
+    dashboard e pelo painel do ciclo.
+    """
+    return templates.TemplateResponse(
+        request, "estudar.html", _ctx_estudar(mensagem, erro)
+    )
+
+
+def _fragmento_estudar(
+    request: Request, *, mensagem: str | None = None, erro: str | None = None,
+    resumo_sessao: dict[str, Any] | None = None,
+) -> HTMLResponse:
+    """Fragmento `#estudar-estado` — é o que as ações HTMX devolvem."""
+    return templates.TemplateResponse(
+        request, "_estudar_estado.html",
+        _ctx_estudar(mensagem, erro, resumo_sessao=resumo_sessao),
+    )
+
+
+async def _acao_estudar(request: Request, args: list[str]) -> HTMLResponse:
+    """Executa ação do ciclo e devolve o fragmento `/estudar` atualizado.
+
+    Mesmo contrato de `_acao_ciclo` (CLI em thread; JSON com `mensagem`;
+    exit 2 vira alerta honesto), mas renderizando `_estudar_estado.html`:
+    os botões miram `#estudar-estado`, então estado + seções são trocados
+    juntos e nada fica desatualizado após a ação.
+    """
+    result = await run_in_threadpool(run_cli, [*args, "--json"])
+    stdout = result["stdout"].strip()
+    if result["success"] and stdout:
+        try:
+            dados = json.loads(stdout)
+            return _fragmento_estudar(
+                request, mensagem=dados.get("mensagem"),
+                # aviso honesto da ação (Etapa 1 da ADR-015, ex.: conclusão
+                # convertida em interrupção) — chip de alerta, não status ok
+                erro=dados.get("aviso"),
+                resumo_sessao=dados.get("resumo_sessao"),
+            )
+        except json.JSONDecodeError:
+            pass
+    return _fragmento_estudar(request, erro=_texto(result))
+
+
+@app.get("/estudar", response_class=HTMLResponse)
+async def estudar_page(request: Request):
+    return _pagina_estudar(request)
+
+
+@app.post("/estudar/sessao/iniciar")
+async def estudar_sessao_iniciar(request: Request):
+    return await _acao_estudar(request, ["ciclo", "bloco-iniciar"])
+
+
+@app.post("/estudar/sessao/encerrar")
+async def estudar_sessao_encerrar(
+    request: Request, resultado: str = Form(...), motivo: str = Form("")
+):
+    args = ["ciclo", "bloco-encerrar", "--resultado", resultado]
+    if motivo.strip():
+        args += ["--motivo", motivo.strip()]
+    return await _acao_estudar(request, args)
+
+
+@app.post("/estudar/dificuldade")
+async def estudar_dificuldade(
+    request: Request,
+    motivo: str = Form(...),
+    disciplina: str = Form(""),
+    topico: str = Form(""),
+):
+    """Registra dificuldade na sessão aberta (passo 3 do fluxo)."""
+    return await _acao_estudar(
+        request, _args_dificuldade(motivo, disciplina, topico)
+    )
+
+
+@app.post("/estudar/revisoes")
+async def estudar_revisoes(request: Request):
+    """Inclui revisões SM-2 vencidas no ciclo (passo 4 do fluxo)."""
+    return await _acao_estudar(request, ["ciclo", "revisoes"])
+
+
+# ===== Foco (bloqueio de distrações, integrado ao ciclo) =====
+
+def _foco_estado() -> dict[str, Any]:
+    """Estado do foco via CLI (`--json`): status, perfis e daemon.
+
+    A GUI nunca toca no banco nem no /etc/hosts direto — ela só exibe o que o
+    CLI reporta e dispara ações dele (mesma regra das demais páginas).
+    """
+    result = run_cli(["foco", "status", "--json"])
+    estado: dict[str, Any] = {"status": {}, "perfis": [], "daemon": {"rodando": False}}
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            estado["status"] = json.loads(saida)
+        except json.JSONDecodeError:
+            estado["erro"] = f"saída ilegível do CLI: {saida[:200]}"
+    elif not result["success"]:
+        estado["erro"] = _texto(result)
+
+    result = run_cli(["foco", "perfil", "listar", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            dados = json.loads(saida)
+            estado["perfis"] = dados.get("perfis", [])
+        except json.JSONDecodeError:
+            pass
+
+    result = run_cli(["foco", "daemon", "status", "--json"])
+    saida = result["stdout"].strip()
+    if saida:
+        try:
+            estado["daemon"] = json.loads(saida)
+        except json.JSONDecodeError:
+            pass
+    return estado
+
+
+def _foco_mensagem_ativacao(dados: dict[str, Any]) -> str:
+    """Resumo curto do resultado do `foco ativar` para o chip de status."""
+    partes = [f"Foco ativado — perfil {dados.get('perfil', '?')}"]
+    resultados = dados.get("resultados") or {}
+    camadas = []
+    precisa_reiniciar = False
+    for nome, res in resultados.items():
+        if not isinstance(res, dict):
+            continue
+        if res.get("ok"):
+            camadas.append(f"{nome} ✓")
+            if res.get("precisa_reiniciar"):
+                precisa_reiniciar = True
+        else:
+            motivo = res.get("erro") or res.get("msg") or "falhou"
+            camadas.append(f"{nome} ✗ ({str(motivo)[:60]})")
+    if camadas:
+        partes.append("; ".join(camadas))
+    if precisa_reiniciar:
+        partes.append("⚠ Reinicie Chrome/Firefox para aplicar")
+    return " — ".join(partes)
+
+
+def _foco_mensagem_desativacao(dados: dict[str, Any]) -> str:
+    """Resumo do `foco desativar` para o chip de status.
+
+    O JSON devolve o mesmo `resultados` do ativar; a mensagem antiga era
+    `_foco_mensagem_ativacao` e dizia "Foco ativado" após uma desativação
+    (validação de uso real 13/12/2026).
+    """
+    partes = ["Foco desativado"]
+    resultados = dados.get("resultados") or {}
+    camadas = []
+    falhas = []
+    precisa_reiniciar = False
+    for nome, res in resultados.items():
+        if not isinstance(res, dict):
+            continue
+        if res.get("ok"):
+            camadas.append(f"{nome} ✓")
+            if res.get("precisa_reiniciar"):
+                precisa_reiniciar = True
+        else:
+            falhas.append(nome)
+            motivo = res.get("erro") or res.get("msg") or "falhou"
+            camadas.append(f"{nome} ✗ ({str(motivo)[:60]})")
+    if camadas:
+        partes.append("; ".join(camadas))
+    if precisa_reiniciar:
+        partes.append("⚠ Reinicie Chrome/Firefox para aplicar")
+    if falhas:
+        partes.append(
+            "bloqueio permanece — rode `athenai foco desativar` no terminal"
+        )
+    return " — ".join(partes)
+
+
+def _painel_foco(request: Request, *, mensagem: str | None = None,
+                 erro: str | None = None) -> HTMLResponse:
+    """Fragmento do foco — é o que as ações HTMX devolvem."""
+    return templates.TemplateResponse(
+        request,
+        "_foco_painel.html",
+        {"foco": _foco_estado(), "mensagem": mensagem, "erro": erro},
+    )
+
+
+async def _acao_foco(request: Request, args: list[str], *, timeout: int = 200) -> HTMLResponse:
+    """Executa uma ação do foco e devolve o painel atualizado.
+
+    O bloqueio pode pedir senha (sudo/pkexec) e levar mais que o padrão —
+    timeout maior, com falha honesta quando estoura. CLI em thread para o
+    event loop da GUI continuar respondendo durante a espera (validação
+    13/12/2026).
+    """
+    result = await run_in_threadpool(run_cli, [*args, "--json"], timeout=timeout)
+    stdout = result["stdout"].strip()
+    if result["success"] and stdout:
+        try:
+            dados = json.loads(stdout)
+            if isinstance(dados, dict) and "resultados" in dados:
+                if "perfil" in dados:
+                    return _painel_foco(request, mensagem=_foco_mensagem_ativacao(dados))
+                # `foco desativar` devolve o mesmo "resultados" sem "perfil"
+                # — dizer "Foco ativado" aqui seria mentira (validação 13/12).
+                return _painel_foco(
+                    request, mensagem=_foco_mensagem_desativacao(dados)
+                )
+            if isinstance(dados, dict) and "mensagem" in dados:
+                return _painel_foco(request, mensagem=dados.get("mensagem"))
+        except json.JSONDecodeError:
+            pass
+    return _painel_foco(request, erro=_texto(result))
+
+
+@app.get("/foco", response_class=HTMLResponse)
+async def foco_page(request: Request):
+    return templates.TemplateResponse(request, "foco.html", {"foco": _foco_estado()})
+
+
+@app.post("/foco/ativar")
+async def foco_ativar(request: Request, perfil: int | None = Form(None),
+                      duracao: int | None = Form(None)):
+    """Ativa o modo foco (nível 3: o formulário pede confirmação no navegador)."""
+    args = ["foco", "ativar"]
+    if perfil:
+        args += ["--perfil", str(perfil)]
+    if duracao:
+        args += ["--duracao", str(duracao)]
+    return await _acao_foco(request, args)
+
+
+@app.post("/foco/desativar")
+async def foco_desativar(request: Request):
+    return await _acao_foco(request, ["foco", "desativar"])
+
+
+@app.post("/foco/perfil/criar")
+async def foco_perfil_criar(
+    request: Request,
+    nome: str = Form(...),
+    descricao: str = Form(""),
+    dominios: str = Form(""),
+    processos: str = Form(""),
+    bloquear_chrome: str = Form(""),
+    bloquear_firefox: str = Form(""),
+):
+    args = ["foco", "perfil", "criar", nome.strip()]
+    if descricao.strip():
+        args += ["--descricao", descricao.strip()]
+    if dominios.strip():
+        args += ["--dominios", dominios.strip()]
+    if processos.strip():
+        args += ["--processos", processos.strip()]
+    if not bloquear_chrome:
+        args += ["--sem-chrome"]
+    if not bloquear_firefox:
+        args += ["--sem-firefox"]
+    return await _acao_foco(request, args)
+
+
+@app.post("/foco/perfil/remover")
+async def foco_perfil_remover(request: Request, id: int = Form(...)):
+    """Remover perfil (nível 3 — destrutivo, pede confirmação no navegador)."""
+    return await _acao_foco(request, ["foco", "perfil", "remover", str(id), "--forcar"])
+
+
+@app.post("/foco/config/ciclo")
+async def foco_config_ciclo(request: Request, estado: str = Form(...)):
+    if estado not in ("ligar", "desligar"):
+        return _painel_foco(request, erro="estado inválido (use ligar ou desligar)")
+    return await _acao_foco(request, ["foco", "config", "ciclo", estado])
+
+
+@app.post("/foco/config/whitelist")
+async def foco_config_whitelist(request: Request, dominios: str = Form(...)):
+    return await _acao_foco(request, ["foco", "config", "whitelist", "--adicionar", dominios.strip()])
+
+
+@app.post("/foco/config/definir-padrao")
+async def foco_config_definir_padrao(request: Request, id: int = Form(...)):
+    return await _acao_foco(request, ["foco", "config", "definir-padrao", str(id)])
 
 
 # ===== Conhecimento =====
 
 @app.get("/conhecimento", response_class=HTMLResponse)
 async def conhecimento_page(request: Request):
-    return templates.TemplateResponse(request, "conhecimento.html", {"r": _resumo()})
+    documentos, erro_documentos = _lista_cli(
+        ["conhecimento", "listar", "--json", "--limite", "200"]
+    )
+    return templates.TemplateResponse(
+        request,
+        "conhecimento.html",
+        {"r": _resumo(), "documentos": documentos, "erro_documentos": erro_documentos},
+    )
 
 
 @app.post("/conhecimento/importar")
 async def conhecimento_importar(
     arquivo: str = Form(...),
-    oportunidade: int | None = Form(None),
-    edital: int | None = Form(None),
+    disciplina: str | None = Form(None),
+    assunto: str | None = Form(None),
+    oportunidade: str | None = Form(None),
+    edital: str | None = Form(None),
 ):
+    # IDs opcionais chegam como string (campo vazio = sem filtro): normaliza
+    # aqui para nunca estourar 422 em campo opcional (R3, auditoria C1).
+    oportunidade_id = _id_opcional(oportunidade)
+    edital_id = _id_opcional(edital)
     args = ["conhecimento", "importar", arquivo]
-    if oportunidade is not None:
-        args += ["--oportunidade", str(oportunidade)]
-    if edital is not None:
-        args += ["--edital", str(edital)]
+    if oportunidade_id is not None:
+        args += ["--oportunidade", str(oportunidade_id)]
+    if edital_id is not None:
+        args += ["--edital", str(edital_id)]
+    # Tags ADR-014: campo vazio/whitespace do HTMX vira flag ausente —
+    # nunca `--disciplina ""` (tag vazia não existe; CLI normaliza de novo).
+    if (disciplina or "").strip():
+        args += ["--disciplina", disciplina.strip()]
+    if (assunto or "").strip():
+        args += ["--assunto", assunto.strip()]
     return cmd_result(run_cli(args))
 
 
 @app.post("/conhecimento/buscar")
 async def conhecimento_buscar(
     query: str = Form(...),
-    top_k: int = Form(10),
-    oportunidade: int | None = Form(None),
+    top_k: str | None = Form(None),
+    oportunidade: str | None = Form(None),
 ):
-    args = ["conhecimento", "buscar", query, "--limite", str(top_k)]
-    if oportunidade is not None:
-        args += ["--oportunidade", str(oportunidade)]
+    limite, erro = _inteiro_valido(top_k, padrao=10, nome="Top-K")
+    if erro:
+        return _aviso_erro(erro)
+    oportunidade_id = _id_opcional(oportunidade)
+    args = ["conhecimento", "buscar", query, "--limite", str(limite)]
+    if oportunidade_id is not None:
+        args += ["--oportunidade", str(oportunidade_id)]
     return cmd_result(run_cli(args))
 
 
 @app.post("/conhecimento/perguntar")
 async def conhecimento_perguntar(
     query: str = Form(...),
-    top_k: int = Form(5),
-    oportunidade: int | None = Form(None),
+    top_k: str | None = Form(None),
+    oportunidade: str | None = Form(None),
 ):
-    args = ["conhecimento", "perguntar", query, "--top-k", str(top_k)]
-    if oportunidade is not None:
-        args += ["--oportunidade", str(oportunidade)]
+    top, erro = _inteiro_valido(top_k, padrao=5, nome="Top-K")
+    if erro:
+        return _aviso_erro(erro)
+    oportunidade_id = _id_opcional(oportunidade)
+    args = ["conhecimento", "perguntar", query, "--top-k", str(top)]
+    if oportunidade_id is not None:
+        args += ["--oportunidade", str(oportunidade_id)]
     return cmd_result(run_cli(args))
+
+
+@app.post("/conhecimento/remover")
+async def conhecimento_remover(doc_id: int = Form(...)):
+    # A confirmação real acontece no navegador (hx-confirm nomeando o
+    # arquivo e seus trechos); aqui o `--forcar` só informa ao CLI que a
+    # pergunta interativa já foi respondida — a GUI não é interativa.
+    return cmd_result(run_cli(["conhecimento", "remover", str(doc_id), "--forcar"]))
 
 
 # ===== Editais e Trilhas (ADR-006) =====
 
 def _lista_editais() -> tuple[list[dict[str, Any]], str | None]:
     """Lista real de editais (`athenai edital listar --json`)."""
-    result = run_cli(["edital", "listar", "--json"])
-    saida = result["stdout"].strip()
-    if not saida:
-        return [], None if result["success"] else _texto(result)
-    try:
-        dados = json.loads(saida)
-    except json.JSONDecodeError:
-        return [], f"saída ilegível do CLI: {saida[:200]}"
-    return (dados if isinstance(dados, list) else []), None
+    return _lista_cli(["edital", "listar", "--json"])
 
 
 def _detalhe_editais(chave: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -1008,6 +2502,7 @@ def editais_upload(
             "--extrair",
         ],
         timeout=300,
+        etapa="importação do edital (validação, acervo e extração)",
     )
     texto = _texto(result)
     aviso = ("ok", texto) if result["success"] else ("erro", texto)
@@ -1029,7 +2524,11 @@ async def editais_detalhe(request: Request, chave: str):
 @app.post("/editais/{chave}/extrair")
 def editais_extrair(request: Request, chave: str):
     """Tenta de novo a extração estruturada (falha de provedor, PDF novo)."""
-    result = run_cli(["edital", "extrair", chave], timeout=300)
+    result = run_cli(
+        ["edital", "extrair", chave],
+        timeout=300,
+        etapa="extração estruturada do edital",
+    )
     corpo = cmd_result(result).body.decode("utf-8")
     corpo += (
         '<p style="margin-top:var(--s-3)"><a class="btn btn-sm btn-outline-primary" '
@@ -1180,6 +2679,15 @@ async def trilhas_form_criar(request: Request):
     return templates.TemplateResponse(request, "_trilha_form_criar.html", {"csrf_token": ""})
 
 
+@app.get("/trilhas/_form-editar/{nome}", response_class=HTMLResponse)
+async def trilhas_form_editar(request: Request, nome: str):
+    """Formulário de edição de trilha (para carregar via HTMX)."""
+    dados, erro = _dados_trilha_json(nome)
+    if erro:
+        return templates.TemplateResponse(request, "_trilha_form_editar.html", {"trilha": {"nome": nome, "escolaridade": ""}, "mensagem": "erro", "tipo": "erro", "icone": "alert-triangle", "texto": erro, "csrf_token": ""})
+    return templates.TemplateResponse(request, "_trilha_form_editar.html", {"trilha": dados, "csrf_token": ""})
+
+
 @app.get("/trilhas/posicoes")
 async def trilhas_posicoes(q: str | None = None):
     """API para buscar posições disponíveis (para autocompletar)."""
@@ -1254,6 +2762,42 @@ async def trilhas_criar(
     return templates.TemplateResponse(request, "trilhas.html", contexto)
 
 
+@app.post("/trilhas/{nome}/editar", response_class=HTMLResponse)
+async def trilhas_editar(
+    request: Request,
+    nome: str,  # path parameter (nome atual da URL)
+    nome_atual: str = Form(...),  # hidden field com nome atual
+    novo_nome: str = Form(..., alias="nome"),  # campo do form com novo nome
+    escolaridade: str | None = Form(None),
+):
+    """Editar uma trilha existente.
+
+    Mesmo padrão de `trilhas_criar`: página completa recarregada com a
+    lista atualizada e alerta de sucesso/erro. Devolver o fragmento cru
+    de `cmd_result` como resposta deixava o usuário numa página sem
+    navegação após salvar (validação prompt 01, lote 1.2).
+    """
+    args = ["trilha", "editar", nome_atual]
+    if novo_nome != nome_atual:
+        args += ["--nome", novo_nome]
+    if escolaridade is not None:
+        args += ["--escolaridade", escolaridade]
+    result = run_cli(args)
+    texto = _texto(result)
+
+    contexto = _contexto_trilhas()
+    if result["success"]:
+        contexto["mensagem"] = "sucesso"
+        contexto["tipo"] = "sucesso"
+        contexto["icone"] = "check-circle"
+    else:
+        contexto["mensagem"] = "erro"
+        contexto["tipo"] = "erro"
+        contexto["icone"] = "alert-triangle"
+    contexto["texto"] = texto
+    return templates.TemplateResponse(request, "trilhas.html", contexto)
+
+
 @app.post("/trilhas/{nome}/posicoes/associar")
 async def trilhas_adicionar_posicao(
     nome: str,
@@ -1323,7 +2867,90 @@ async def trilhas_posicoes_disponiveis_page(request: Request, nome: str, q: str 
 
 @app.get("/config", response_class=HTMLResponse)
 async def config_page(request: Request):
-    return templates.TemplateResponse(request, "config.html", {"r": _resumo()})
+    return templates.TemplateResponse(
+        request,
+        "config.html",
+        {"r": _resumo(), "vault": _vault_estado()},
+    )
+
+
+def _vault_estado() -> dict[str, Any]:
+    """Estado do cofre para a página — **leitura pura** (GET nunca escreve)."""
+    from athenai.core.database import get_session
+    from athenai.vault.config import formatar_ultima_sync, obter_config
+
+    try:
+        with get_session() as db:
+            config = obter_config(db, criar=False)
+    except Exception as exc:  # página nunca pode quebrar por isso
+        return {"erro": f"não consegui ler a configuração do cofre: {exc}"}
+    if config is None:
+        return {"vault_path": "", "auto_sync": False, "intervalo": None,
+                "ultima_sync": "nunca"}
+    return {
+        "vault_path": config.vault_path or "",
+        "auto_sync": bool(config.auto_sync),
+        "intervalo": config.sync_interval_minutes,
+        "ultima_sync": formatar_ultima_sync(config.last_sync_at),
+    }
+
+
+def _resposta_cfg(corpo: str) -> HTMLResponse:
+    """Fragmento HTMX padrão da página de configuração."""
+    return HTMLResponse(content=f'<pre class="saida">{_escape_html(corpo)}</pre>')
+
+
+def _testar_cofre(caminho: str) -> str:
+    """Valida o caminho do usuário SEM escrever nele (auditoria A4, B-rotas).
+
+    Antes esta rota rodava `athenai vault exportar --vault <caminho>` direto —
+    ou seja, exportava para o cofre REAL do usuário só de "testar". Agora:
+    1. valida o caminho informado (não destrutivo, sem tocar no disco);
+    2. roda a exportação **real** num cofre temporário (`mkdtemp`) e apaga;
+    3. diz o que aconteceu e que NADA foi gravado no cofre do usuário.
+
+    Exportar de verdade é decisão do usuário, pelo CLI
+    `athenai vault exportar --vault ...` — esta página nunca faz isso.
+    """
+    from athenai.vault.config import dirs_proibidos, validar_vault_path
+
+    try:
+        alvo = validar_vault_path(caminho, proibidos=dirs_proibidos())
+    except ValueError as erro:
+        return (
+            f"caminho INVÁLIDO: {erro}\n"
+            "nada foi gravado no seu cofre (a validação não escreve em lugar nenhum)"
+        )
+
+    temporario = Path(tempfile.mkdtemp(prefix="athenai-vault-teste-"))
+    try:
+        # prova de escrita + exportação de verdade, só no cofre temporário
+        (temporario / ".athenai-prova-de-escrita").write_text("ok", encoding="utf-8")
+        try:
+            r = run_cli(["vault", "exportar", "--vault", str(temporario)])
+        except Exception as erro:  # subprocesso indisponível: honesto, sem inventar
+            r = {"exit_code": -1, "stdout": "", "stderr": str(erro), "success": False}
+        arquivos = sum(1 for p in temporario.rglob("*") if p.is_file())
+        if r["success"]:
+            escrita = (
+                "escrita funcionou: exportação real concluída no cofre temporário "
+                f"({arquivos} arquivo(s))"
+            )
+        else:
+            escrita = (
+                "o caminho é válido e aceita escrita, mas a exportação falhou: "
+                f"{_texto(r)}"
+            )
+    finally:
+        shutil.rmtree(temporario, ignore_errors=True)
+
+    return (
+        f"caminho válido: {alvo}\n"
+        f"{escrita}\n"
+        f"NADA foi gravado no seu cofre ({alvo}) — o teste roda num cofre "
+        "temporário que foi apagado ao final.\n"
+        f"Para exportar de verdade, use o CLI: athenai vault exportar --vault {alvo}"
+    )
 
 
 @app.post("/config/testar")
@@ -1334,17 +2961,185 @@ async def config_testar(
     gemini_key: str | None = Form(None),
 ):
     results: dict[str, Any] = {}
-    if vault_path:
-        r = run_cli(["vault", "exportar", "--vault", vault_path])
-        results["vault"] = "ok" if r["success"] else _texto(r)
+    if vault_path and vault_path.strip():
+        # Nunca escreve no cofre informado: teste em cofre temporário.
+        results["vault"] = _testar_cofre(vault_path.strip())
     if telegram_token and telegram_chat:
         results["telegram"] = "credenciais fornecidas (envio real requer monitor)"
-    if gemini_key:
-        results["gemini"] = "chave fornecida (validação real requer chamada API)"
+    if gemini_key and gemini_key.strip():
+        # Validação de verdade: uma chamada mínima ao Gemini com a chave
+        # informada (mesmo caminho de /config/salvar). Sem chave, nada é
+        # testado — nunca se afirma validação que não foi feita.
+        try:
+            results["gemini"] = _validar_gemini(gemini_key.strip())
+        except Exception as exc:  # o teste nunca pode derrubar a página
+            results["gemini"] = f"não foi possível testar a chave: {exc}"
     if not results:
-        results["aviso"] = "nada para testar"
+        results["aviso"] = "nada para testar (informe a chave do Gemini para validá-la)"
     body = "\n".join(f"{k}: {v}" for k, v in results.items())
     return HTMLResponse(content=f'<pre class="saida">{_escape_html(body)}</pre>')
+
+
+def _validar_gemini(chave: str) -> str:
+    """Valida a chave com uma chamada **real mínima** ao Gemini (honesto).
+
+    Mensagem nunca contém a chave; em recusa (401, cota, rede) devolve o motivo
+    exato do provedor — o usuário vê por que não valeu, sem mistério.
+    """
+    from athenai.llm.erros import ErroProvedor
+    from athenai.llm.provedores import GeminiProvedor
+
+    provedor = GeminiProvedor(api_key=chave)
+    try:
+        resposta = provedor.gerar(
+            modelo="gemini-2.5-flash",
+            prompt="Responda apenas: ok",
+            sistema=None,
+            timeout_s=20.0,
+        )
+    except ErroProvedor as erro:
+        return f"chave recusada pelo Gemini: {erro}"
+    segundos = resposta.latencia_ms / 1000
+    return f"chave válida — gemini-2.5-flash respondeu em {segundos:.1f}s"
+
+
+# valores aceitos para o checkbox `auto_sync` (HTML envia "on")
+_SYNC_LIGADO = {"on", "true", "1", "sim", "yes"}
+
+
+@app.post("/config/salvar")
+async def config_salvar(request: Request):
+    """Salva a configuração do cofre no banco e a chave Gemini no `.env`.
+
+    Cofre (`vault_config`, id=1): caminho validado sem escrever nele, checkbox
+    de sincronização automática e intervalo — persistidos no banco para a fase
+    A3 (worker) usar. Chave Gemini: mantém o comportamento anterior inalterado
+    (`.env` preservando as demais linhas, aplicada no processo e validada com
+    chamada real ao provedor).
+
+    Campos ausentes não são tocados: um POST só com `gemini_key` continua
+    salvando só a chave, como antes. O formulário é lido da `Request` porque
+    Pydantic/FastAPI convertem `""` em `None` em `str | None` — e aqui importa
+    a diferença entre "campo enviado vazio" (recusar com clareza) e "campo não
+    enviado" (não mexer).
+    """
+    form = await request.form()
+
+    def enviado(nome: str) -> bool:
+        return nome in form
+
+    def texto(nome: str) -> str:
+        valor = form.get(nome)
+        return valor if isinstance(valor, str) else ""
+
+    gemini_enviado = enviado("gemini_key")
+    gemini_key = texto("gemini_key")
+    vault_enviado = enviado("vault_path")
+    vault_path = texto("vault_path")
+    auto_enviado = enviado("auto_sync")
+    auto_sync = texto("auto_sync")
+    intervalo_enviado = enviado("sync_interval_minutes")
+    sync_interval_minutes = texto("sync_interval_minutes")
+
+    linhas: list[str] = []
+
+    # ----- cofre Obsidian: banco, nunca o .env -----
+    tem_cofre = vault_enviado or auto_enviado or intervalo_enviado
+    if tem_cofre:
+        from athenai.core.database import get_session
+        from athenai.vault.config import (
+            dirs_proibidos,
+            formatar_ultima_sync,
+            obter_config,
+            salvar_config,
+            validar_vault_path,
+        )
+
+        campos: dict[str, Any] = {}
+        if vault_enviado:
+            try:
+                campos["vault_path"] = str(
+                    validar_vault_path(vault_path, proibidos=dirs_proibidos())
+                )
+            except ValueError as erro:
+                return _resposta_cfg(f"cofre recusado: {erro}\nnada foi salvo.")
+
+        # Checkbox desmarcado NÃO vem no formulário (regra do HTMX). Como o
+        # botão "Salvar cofre" envia sempre os três campos, dentro deste bloco
+        # a ausência de `auto_sync` significa desligar — assim o toggle funciona
+        # nos dois sentidos.
+        ligado = auto_enviado and auto_sync.strip().lower() in _SYNC_LIGADO
+        campos["auto_sync"] = ligado
+
+        if intervalo_enviado and sync_interval_minutes.strip():
+            try:
+                intervalo = int(sync_interval_minutes.strip())
+            except ValueError:
+                intervalo = 0
+            if intervalo < 1:
+                return _resposta_cfg(
+                    "intervalo de sincronização inválido: use um número de "
+                    "minutos maior que zero (ex.: 60)\nnada foi salvo."
+                )
+            campos["sync_interval_minutes"] = intervalo
+
+        try:
+            with get_session() as db:
+                atual = obter_config(db, criar=False)
+                caminho_final = campos.get(
+                    "vault_path", atual.vault_path if atual else None
+                )
+                if ligado and not caminho_final:
+                    return _resposta_cfg(
+                        "informe o caminho do cofre antes de ligar a "
+                        "sincronização automática\nnada foi salvo."
+                    )
+                config = salvar_config(db, **campos)
+                caminho = config.vault_path or "não configurado"
+                ultima = formatar_ultima_sync(config.last_sync_at)
+        except ValueError as erro:
+            return _resposta_cfg(f"cofre recusado: {erro}\nnada foi salvo.")
+        except Exception as erro:  # banco indisponível: dizer, não inventar
+            return _resposta_cfg(
+                f"não consegui salvar a configuração do cofre: {erro}\n"
+                "nada foi salvo."
+            )
+
+        linhas.append(f"cofre salvo no banco (vault_config): {caminho}")
+        linhas.append(
+            "sincronização automática: "
+            f"{'ligada' if config.auto_sync else 'desligada'} — "
+            f"intervalo {config.sync_interval_minutes} min"
+        )
+        linhas.append(f"última sincronização: {ultima}")
+
+    # ----- chave Gemini: .env (comportamento original preservado) -----
+    chave = gemini_key.strip()
+    if not chave:
+        if not tem_cofre:
+            return _resposta_cfg("nenhuma chave informada")
+        if gemini_enviado:
+            linhas.append(
+                "GEMINI_API_KEY: nenhuma chave informada (o .env não foi alterado)"
+            )
+        return _resposta_cfg("\n".join(linhas))
+
+    caminho_env = repo_root() / ".env"
+    try:
+        salvar_env_var(caminho_env, "GEMINI_API_KEY", chave)
+    except OSError as erro:
+        linhas.append(f"não consegui gravar {caminho_env}: {erro}")
+        return _resposta_cfg("\n".join(linhas))
+
+    os.environ["GEMINI_API_KEY"] = chave  # processo atual + subprocessos do run_cli
+    linhas.append(
+        f"GEMINI_API_KEY salva em {caminho_env} (permissão 0600, fora do Git)"
+    )
+    try:
+        linhas.append(f"validação: {_validar_gemini(chave)}")
+    except Exception as exc:  # o teste nunca pode derrubar a página
+        linhas.append(f"validação: não foi possível testar a chave: {exc}")
+    return _resposta_cfg("\n".join(linhas))
 
 
 # ===== Professor CRUD (ADR-007) =====
@@ -1364,20 +3159,38 @@ async def professores_lista_ativos():
 
 
 @app.get("/professores", response_class=HTMLResponse)
-async def professores_page(request: Request):
-    """Página de gerenciamento de professores."""
+async def professores_page(request: Request, materia_filtro: str = ""):
+    """Página de gerenciamento de professores.
+
+    O filtro de matéria é aplicado **no servidor**: o HTMX envia
+    `materia_filtro` e recebe de volta só o conteúdo de `#listaProfessores`
+    (antes o parâmetro era ignorado e a lista nunca filtrava).
+    """
     result = run_cli(["conhecimento", "professor", "listar", "--json", "--so-ativos"])
     professores = []
     if result["success"] and result["stdout"].strip():
         try:
-            professores = json.loads(result["stdout"])
+            dados = json.loads(result["stdout"])
+            if isinstance(dados, list):
+                professores = dados
         except json.JSONDecodeError:
             pass
-    return templates.TemplateResponse(
-        request,
-        "professores.html",
-        {"professores": professores, "materia_filtro": "", "r": _resumo()},
-    )
+
+    filtro = (materia_filtro or "").strip()
+    if filtro:
+        alvo = filtro.lower()
+        professores = [
+            p for p in professores if alvo in str(p.get("materia") or "").lower()
+        ]
+
+    contexto: dict[str, Any] = {
+        "professores": professores,
+        "materia_filtro": filtro,
+        "r": _resumo(),
+    }
+    if (request.headers.get("hx-request") or "").lower() == "true":
+        return templates.TemplateResponse(request, "_professores_lista.html", contexto)
+    return templates.TemplateResponse(request, "professores.html", contexto)
 
 
 @app.get("/professores/_form-criar", response_class=HTMLResponse)
@@ -1659,6 +3472,103 @@ async def api_fontes_buscar(q: str = ""):
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "athenai-gui"}
+
+
+# ===== Coordenador (ADR-011, etapa 1) =====
+# Camada fina: a página só exibe o que `athenai coordenador` reporta e
+# dispara o tick dele — mesma regra das demais páginas, sem regra duplicada.
+
+def _coordenador_dados() -> dict[str, Any]:
+    """Estado da caixa de entrada via CLI `--json` (nunca toca no banco)."""
+    result = run_cli(["coordenador", "caixa", "--json", "--estado", "todos"])
+    saida = result["stdout"].strip()
+    if result["success"] and saida:
+        try:
+            dados = json.loads(saida)
+            dados.setdefault("saude", {})
+            dados.setdefault("propostas", [])
+            return dados
+        except json.JSONDecodeError:
+            pass
+    return {
+        "saude": {"ultima_execucao": None, "pendentes": 0, "erros_recentes": []},
+        "propostas": [],
+        "erro": _texto(result) or "não foi possível ler a caixa de entrada",
+    }
+
+
+def _coordenador_acao(request: Request, args: list[str]) -> HTMLResponse:
+    """Executa um tick e re-renderiza a página com o resultado honesto."""
+    result = run_cli(args, timeout=60)
+    texto = _texto(result).strip()
+    if result["success"]:
+        contexto: dict[str, Any] = {
+            "dados": _coordenador_dados(),
+            "mensagem": texto or "tick executado",
+            "erro": None,
+        }
+    else:
+        contexto = {
+            "dados": _coordenador_dados(),
+            "mensagem": None,
+            "erro": texto or "falha ao executar o tick",
+        }
+    return templates.TemplateResponse(request, "coordenador.html", contexto)
+
+
+@app.get("/coordenador", response_class=HTMLResponse)
+async def coordenador_page(request: Request):
+    return templates.TemplateResponse(
+        request, "coordenador.html", {"dados": _coordenador_dados()}
+    )
+
+
+@app.post("/coordenador/rodar")
+async def coordenador_rodar(request: Request):
+    return _coordenador_acao(request, ["coordenador", "rodar"])
+
+
+@app.post("/coordenador/rodar/dry-run")
+async def coordenador_rodar_dry_run(request: Request):
+    return _coordenador_acao(request, ["coordenador", "rodar", "--dry-run"])
+
+
+@app.post("/coordenador/pausar")
+async def coordenador_pausar(request: Request):
+    return _coordenador_acao(request, ["coordenador", "pausar"])
+
+
+@app.post("/coordenador/retomar")
+async def coordenador_retomar(request: Request):
+    return _coordenador_acao(request, ["coordenador", "retomar"])
+
+
+@app.post("/coordenador/pergunta/responder")
+async def coordenador_pergunta_responder(
+    request: Request,
+    id: int = Form(...),
+    acao: str = Form("responder"),
+    resposta: str = Form(""),
+):
+    """Responde a uma pergunta (etapa 3) via CLI — mesma regra do terminal."""
+    args = ["coordenador", "responder", str(id), "--json"]
+    if acao == "nao_sei":
+        args.append("--nao-sei")
+    elif acao == "pular":
+        args.append("--pular")
+    elif resposta.strip():
+        args += ["--resposta", resposta.strip()]
+    else:
+        return _coordenador_acao(request, ["coordenador", "responder", str(id), "--json"])
+    return _coordenador_acao(request, args)
+
+
+@app.post("/coordenador/desfazer")
+async def coordenador_desfazer(request: Request, id: int = Form(...)):
+    """Desfaz proposta nível 2 (etapa 4) via CLI — recusa honesta se houve conflito."""
+    return _coordenador_acao(
+        request, ["coordenador", "desfazer", str(id), "--json"]
+    )
 
 
 if __name__ == "__main__":
