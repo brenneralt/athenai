@@ -51,7 +51,9 @@ def test_cadeia_atual_e_0032():
     cfg = Config(str(RAIZ / "alembic.ini"))
     cfg.set_main_option("script_location", str(RAIZ / "migrations"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "0033_diagnostic_item_confianca"
+    assert script.get_current_head() == "0034_diagnostic_item_attempt"
+    tentativa = script.get_revision("0034_diagnostic_item_attempt")
+    assert tentativa.down_revision == "0033_diagnostic_item_confianca"
     confianca = script.get_revision("0033_diagnostic_item_confianca")
     assert confianca.down_revision == "0032_attempt_tipo_transferencia"
     revisao = script.get_revision("0032_attempt_tipo_transferencia")
@@ -81,6 +83,8 @@ def test_upgrade_cria_tabelas_do_coordenador(alembic_env):
 def test_downgrade_remove_somente_as_novas_e_recria(alembic_env):
     rodar, db_path = alembic_env
     rodar("upgrade", "head")
+    rodar("downgrade", "-1")              # 0034 → 0033: vínculo diagnóstico→tentativa some
+    assert "attempt_id" not in _cols(db_path, "diagnostic_item")
     rodar("downgrade", "-1")              # 0033 → 0032: confiança do diagnóstico some
     assert "confianca" not in _cols(db_path, "diagnostic_item")
     assert "competency" in _tabelas(db_path)
@@ -207,9 +211,11 @@ def test_0024_coordinator_config_schema_e_defaults(alembic_env):
                for nome in indices)
 
     # downgrade da 0024 remove só a tabela nova; re-upgrade recria.
-    # (head atual é a 0033: -1 volta à 0032, -2 à 0031, -3 à 0030,
-    #  -4 à 0029, -5 à 0028, -6 à 0027, -7 à 0026, -8 à 0025,
-    #  -9 à 0024 e -10 sai da etapa 2)
+    # (head atual é a 0034: -1 volta à 0033, -2 à 0032, -3 à 0031,
+    #  -4 à 0030, -5 à 0029, -6 à 0028, -7 à 0027, -8 à 0026, -9 à 0025,
+    #  -10 à 0024 e -11 sai da etapa 2)
+    rodar("downgrade", "-1")                        # 0034 → 0033 (vínculo diagnóstico)
+    assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0033 → 0032 (confiança)
     assert "coordinator_config" in _tabelas(db_path)
     rodar("downgrade", "-1")                        # 0032 → 0031 (transferência)

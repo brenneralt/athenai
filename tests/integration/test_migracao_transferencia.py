@@ -74,7 +74,7 @@ class TestMigracaoTransferencia:
         rodar("upgrade", "head")
 
         assert _consultar(db_path, "SELECT * FROM alembic_version") == [
-            ("0033_diagnostic_item_confianca",)
+            ("0034_diagnostic_item_attempt",)
         ]
         cols = {r[1]: r for r in _consultar(db_path, "PRAGMA table_info(attempt)")}
         assert "tipo_transferencia" in cols

@@ -316,11 +316,18 @@ class DiagnosticItem(Base):
     # Confiança declarada na resolução ("chutei" | "acho" | "certeza");
     # NULL quando o usuário não declarou (opcional).
     confianca: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Ponte diagnóstico → Attempt persistente (migration 0034): chave de
+    # idempotência da reconciliação — item com attempt_id nunca gera
+    # segunda tentativa. NULL = ainda não reconciliado.
+    attempt_id: Mapped[int | None] = mapped_column(
+        ForeignKey("attempt.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     sessao: Mapped[DiagnosticSession] = relationship(back_populates="itens")
     questao: Mapped[Question] = relationship()
+    tentativa: Mapped["Attempt | None"] = relationship(foreign_keys=[attempt_id])
 
 
 # --- Tabelas que faltavam do GEMINI 8 ---

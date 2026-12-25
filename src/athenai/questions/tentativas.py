@@ -780,6 +780,47 @@ def registrar_item_diagnostico(
     return item
 
 
+def reconciliar_diagnostico_para_tentativas(db: Session, sessao_id: int) -> dict[str, int]:
+    """Converte itens respondidos em tentativas persistentes, uma vez por item.
+
+    Idempotente por `DiagnosticItem.attempt_id` (migration 0034): item já
+    vinculado ou sem resposta é ignorado. Cada conversão usa
+    `registrar_tentativa` (único criador de `Attempt`): nível
+    `avaliacao`, tipo `diagnostico`, confiança e tempo do item — o que
+    dispara versionamento/classificação/intervenção da fundação 0030,
+    análise de erro para erros e cartão de revisão. Resposta `PULEI`
+    vira tentativa `acerto=None` (não conta como acerto nem erro).
+    """
+    sessao = db.get(DiagnosticSession, sessao_id)
+    if sessao is None:
+        raise ErroDiagnostico(f"Sessão {sessao_id} não encontrada")
+
+    itens = list(db.execute(
+        select(DiagnosticItem)
+        .where(DiagnosticItem.sessao_id == sessao_id)
+        .order_by(DiagnosticItem.id)
+    ).scalars())
+    criadas = 0
+    ignoradas = 0
+    for item in itens:
+        if not item.resposta or item.attempt_id is not None or item.questao is None:
+            ignoradas += 1
+            continue
+        tentativa = registrar_tentativa(
+            db,
+            item.question_id,
+            item.resposta,
+            tempo_segundos=item.tempo_segundos,
+            confianca_declarada=item.confianca_declarada,
+            nivel_assistencia="avaliacao",
+            tipo_sessao="diagnostico",
+        )
+        item.attempt_id = tentativa.id
+        criadas += 1
+    db.flush()
+    return {"criadas": criadas, "ignoradas": ignoradas}
+
+
 def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
     """Marca o diagnóstico como concluído e atualiza a prioridade do ciclo.
 
@@ -798,6 +839,14 @@ def concluir_diagnostico(db: Session, sessao_id: int) -> DiagnosticSession:
     sessao.estado = "concluido"
     sessao.concluido_em = _utcnow()
     db.flush()
+
+    # Diagnóstico concluído gera tentativas persistentes uma vez por item
+    # (fundação 0030 lê Attempt, não DiagnosticItem). Falha aqui não
+    # desfaz a conclusão: rodar de novo é seguro (idempotente).
+    try:
+        reconciliar_diagnostico_para_tentativas(db, sessao_id)
+    except Exception:
+        logger.warning("reconciliação diagnóstico→tentativa falhou", exc_info=True)
 
     try:
         from collections import defaultdict
